@@ -1,6 +1,6 @@
 # EdgeExa WhatsApp Bot
 
-WhatsApp candidate-sourcing bot with:
+WhatsApp candidate-sourcing bot with :
 - **QR-based WhatsApp Web login** (`@whiskeysockets/baileys`) inside a secured Admin Dashboard
 - **Employee / Candidate management** with direct **Cloudinary** CV image uploads (JPEG, PNG, WebP up to 5 MB)
 - **MongoDB** persistence for candidates, leads/support queries, and conversation sessions (24h TTL)
