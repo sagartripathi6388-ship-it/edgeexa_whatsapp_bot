@@ -26,6 +26,10 @@ services:
         value: "true"
       - key: SHOW_NAME_IN_SUMMARY
         value: "false"
+      - key: BOT_WAKE_WORDS
+        value: edgeexa,edgexa
+      - key: SESSION_TIMEOUT_SECONDS
+        value: "120"
       - key: SESSION_TTL_HOURS
         value: "24"
       - key: MAX_PROFILES_PER_SEARCH

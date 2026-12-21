@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { computeReplyDelayMs, handleBotMessage, isSafeHttpsUrl } from '../src/bot/flow.js';
 import { matchCandidates } from '../src/bot/matcher.js';
-import { extractCandidateIds, parseRequirementInput } from '../src/bot/parser.js';
+import { extractCandidateIds, matchesWakeWord, parseRequirementInput, stripWakePhrase } from '../src/bot/parser.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const sampleCandidates = JSON.parse(
@@ -25,6 +25,7 @@ const botConfig = {
     email: 'contact@edgeexa.example',
     hours: 'Mon-Fri, 9:30 AM - 6:30 PM IST',
   },
+  wakeWords: ['edgeexa', 'edgexa'],
   showNameInSummary: false,
   maxProfilesPerSearch: 5,
 };
@@ -58,8 +59,42 @@ describe('parser', () => {
     assert.equal(req.experienceMin, 5);
   });
 
-  it('extracts unique employee IDs', () => {
+  it('matches wake-up words cleanly with word boundaries', () => {
+    assert.equal(matchesWakeWord('hi edgeexa', ['edgeexa', 'edgexa']), true);
+    assert.equal(matchesWakeWord('hi edgexa!', ['edgeexa', 'edgexa']), true);
+    assert.equal(matchesWakeWord('EDGEEXA emp-103', ['edgeexa', 'edgexa']), true);
+    assert.equal(matchesWakeWord('hello myedgeexa', ['edgeexa', 'edgexa']), false);
+    assert.equal(matchesWakeWord('bhai kahan ho', ['edgeexa', 'edgexa']), false);
+  });
+
+  it('strips leading greeting + wake word and extracts natural single-line requirements', () => {
+    const stripped = stripWakePhrase(
+      'hi edgexa i need employee details for itsm 5+ years experence',
+      ['edgeexa', 'edgexa'],
+    );
+    assert.equal(stripped, 'i need employee details for itsm 5+ years experence');
+
+    const req = parseRequirementInput(stripped, {
+      knownModules: ['ITSM', 'IRM', 'GRC', 'Now Assist'],
+      knownOnly: true,
+    });
+    assert.deepEqual(req.modules, ['ITSM']);
+    assert.equal(req.experienceMin, 5);
+    assert.equal(req.experienceMax, null);
+
+    // Casual greeting after wake word should not trigger a garbage search.
+    assert.equal(
+      parseRequirementInput('i have a question', { knownModules: ['ITSM'], knownOnly: true }),
+      null,
+    );
+  });
+
+  it('extracts and normalizes unique employee IDs without false positives', () => {
     assert.deepEqual(extractCandidateIds('1 emp-101, EMP-103, emp-101'), ['EMP-101', 'EMP-103']);
+    assert.deepEqual(extractCandidateIds('emp 103'), ['EMP-103']);
+    assert.deepEqual(extractCandidateIds('EMP103'), ['EMP-103']);
+    assert.deepEqual(extractCandidateIds('EMP–103'), ['EMP-103']);
+    assert.deepEqual(extractCandidateIds('emp is great employee empty'), []);
   });
 });
 
@@ -123,8 +158,52 @@ describe('isSafeHttpsUrl', () => {
 });
 
 describe('flowchart state machine', () => {
+  it('silently ignores messages without wake-up word when no session is active', () => {
+    for (const msg of ['hi', 'hello', 'ok', 'bhai kahan ho', 'EMP-103']) {
+      const res = handleBotMessage({ session: null, text: msg, candidates: withUrls, config: botConfig });
+      assert.equal(res.ignore, true);
+      assert.equal(res.replies.length, 0);
+      assert.equal(res.lead, null);
+    }
+  });
+
+  it('opens main menu for bare wake-up word (both spellings) and casual wake phrase', () => {
+    for (const msg of ['edgeexa', 'hi edgeexa', 'hi edgexa', 'hi edgeexa i have a question']) {
+      const res = handleBotMessage({ session: null, text: msg, candidates: withUrls, config: botConfig });
+      assert.equal(res.ignore, undefined);
+      assert.equal(res.nextSession.state, 'MAIN_MENU');
+      assert.match(res.replies[0].text, /Explore Profiles/);
+    }
+  });
+
+  it('supports single-line wake-up + natural requirement search', () => {
+    const res = handleBotMessage({
+      session: null,
+      text: 'hi edgexa i need employee details for itsm 5+ years experence',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(res.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.deepEqual([...res.nextSession.matchedCandidateIds].sort(), ['EMP-101', 'EMP-102', 'EMP-103']);
+    assert.match(res.replies[0].text, /We found \*3\* relevant profiles/);
+  });
+
+  it('supports single-line wake-up + EMP-103 lookup', () => {
+    const res = handleBotMessage({
+      session: null,
+      text: 'edgeexa emp-103',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(res.nextSession.state, 'NEW');
+    assert.equal(res.replies[0].type, 'image');
+    assert.equal(res.replies[0].candidateId, 'EMP-103');
+    assert.match(res.replies[1].text, /Send \*edgeexa\* anytime to start again/i);
+    assert.equal(res.lead.type, 'CV_REQUEST');
+  });
+
   it('walks Explore Profiles -> Request CV with Cloudinary image delivery', () => {
-    const s1 = handleBotMessage({ session: null, text: 'Hi', candidates: withUrls, config: botConfig });
+    const s1 = handleBotMessage({ session: null, text: 'hi edgeexa', candidates: withUrls, config: botConfig });
     assert.equal(s1.nextSession.state, 'MAIN_MENU');
     assert.match(s1.replies[0].text, /Explore Profiles/);
 
@@ -155,16 +234,62 @@ describe('flowchart state machine', () => {
     assert.deepEqual(s4.lead.candidateIds, ['EMP-101']);
   });
 
-  it('prevents requesting unshown candidate IDs outside matched list', () => {
-    const res = handleBotMessage({
+  it('sends active employee data directly when user sends EMP-103 in any non-support state', () => {
+    const fromNextAction = handleBotMessage({
       session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
-      text: '1 EMP-103',
+      text: 'EMP-103',
       candidates: withUrls,
       config: botConfig,
     });
-    assert.equal(res.nextSession.state, 'AWAITING_NEXT_ACTION');
-    assert.equal(res.lead, null);
-    assert.match(res.replies[0].text, /EMP-101/);
+    assert.equal(fromNextAction.nextSession.state, 'NEW');
+    assert.equal(fromNextAction.replies[0].type, 'image');
+    assert.equal(fromNextAction.replies[0].candidateId, 'EMP-103');
+    assert.match(fromNextAction.replies[0].caption, /Nikita Singh/);
+    assert.equal(fromNextAction.lead.type, 'CV_REQUEST');
+    assert.deepEqual(fromNextAction.lead.candidateIds, ['EMP-103']);
+
+    const fromNew = handleBotMessage({
+      session: { state: 'MAIN_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: 'please send emp 103 details',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(fromNew.replies[0].type, 'image');
+    assert.equal(fromNew.replies[0].candidateId, 'EMP-103');
+    assert.ok(fromNew.replies[0].caption.length <= 1000);
+  });
+
+  it('rejects nonexistent or inactive employee IDs cleanly', () => {
+    const missing = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
+      text: 'EMP-999',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(missing.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(missing.lead, null);
+    assert.match(missing.replies[0].text, /No active profile found for \*EMP-999\*/);
+
+    const inactiveList = withUrls.map((c) => (c.candidateId === 'EMP-103' ? { ...c, active: false } : c));
+    const inactive = handleBotMessage({
+      session: { state: 'MAIN_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: 'EMP-103',
+      candidates: inactiveList,
+      config: botConfig,
+    });
+    assert.equal(inactive.lead, null);
+    assert.match(inactive.replies[0].text, /No active profile found/);
+  });
+
+  it('does not hijack support queries that mention an employee ID', () => {
+    const res = handleBotMessage({
+      session: { state: 'AWAITING_SUPPORT_QUERY', requirement: {}, matchedCandidateIds: [] },
+      text: 'When is EMP-103 available for a call?',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(res.lead.type, 'HELP_SUPPORT');
+    assert.match(res.lead.queryText, /EMP-103/);
   });
 
   it('falls back cleanly when cvImageUrl is missing', () => {
@@ -176,7 +301,8 @@ describe('flowchart state machine', () => {
       config: botConfig,
     });
     assert.equal(res.replies.some((r) => r.type === 'image'), false);
-    assert.match(res.replies[0].text, /representative will share the CV/i);
+    assert.match(res.replies[0].text, /EMP-101/);
+    assert.match(res.replies[res.replies.length - 1].text, /representative will share the CV/i);
     assert.equal(res.lead.type, 'CV_REQUEST');
   });
 
@@ -211,6 +337,7 @@ describe('flowchart state machine', () => {
     assert.equal(s2.lead.type, 'HELP_SUPPORT');
     assert.equal(s2.lead.queryText, 'Do you support contract-to-hire for Europe?');
     assert.match(s2.replies[0].text, /executive will connect with you shortly over a call/i);
+    assert.match(s2.replies[0].text, /Send \*edgeexa\* anytime to start again/i);
   });
 
   it('handles no-match search cleanly and offers Need Assistance', () => {

@@ -1,4 +1,11 @@
-import { extractCandidateIds, isGreetingOrReset, normalizeText, parseRequirementInput } from './parser.js';
+import {
+  extractCandidateIds,
+  isGreetingOrReset,
+  matchesWakeWord,
+  normalizeText,
+  parseRequirementInput,
+  stripWakePhrase,
+} from './parser.js';
 import { matchCandidates } from './matcher.js';
 
 export const SHORT_REPLY_DELAY_MS = 5000;
@@ -64,7 +71,11 @@ function buildRequirementPromptText() {
   ].join('\n');
 }
 
-function buildContactUsText(rep) {
+function buildClosingFooter(primaryWakeWord = 'edgeexa') {
+  return `_Thank you for connecting with EdgeExa! Send *${primaryWakeWord}* anytime to start again._`;
+}
+
+function buildContactUsText(rep, primaryWakeWord) {
   const header = rep.role ? `*${rep.name}* (${rep.role})` : `*${rep.name}*`;
   const lines = [
     'You can reach our representative directly:',
@@ -74,7 +85,7 @@ function buildContactUsText(rep) {
   ];
   if (rep.email) lines.push(`Email: ${rep.email}`);
   if (rep.hours) lines.push(`Hours: ${rep.hours}`);
-  lines.push('', '_Type *menu* anytime to start again._');
+  lines.push('', buildClosingFooter(primaryWakeWord));
   return lines.join('\n');
 }
 
@@ -125,23 +136,285 @@ function emptySession() {
   };
 }
 
+function buildCandidateImageCaption(candidate) {
+  const lines = [
+    `*${candidate.candidateId} — ${candidate.name}*`,
+    candidate.title || candidate.roleLabel || '',
+    `Modules: ${(candidate.modules || []).join(', ') || 'N/A'}`,
+    `Exp: ${candidate.serviceNowExperience || `${candidate.experienceYearsMin}+ Years`} | Availability: ${candidate.availability || 'On request'}`,
+    `Location: ${candidate.location || 'Remote'} | Shift: ${candidate.workShift || 'Flexible'}`,
+  ].filter(Boolean);
+
+  if (candidate.certifications?.length) {
+    lines.push(`Certifications: ${candidate.certifications.join(', ')}`);
+  }
+  if (candidate.summary) {
+    lines.push('', candidate.summary);
+  }
+
+  const caption = lines.join('\n');
+  // WhatsApp image captions have a 1024-character hard limit.
+  return caption.length > 1000 ? `${caption.slice(0, 997)}...` : caption;
+}
+
+function buildCvDeliveryResult({
+  selectedIds,
+  candidates,
+  requirement,
+  maxProfiles = 5,
+  primaryWakeWord = 'edgeexa',
+}) {
+  const candidateMap = new Map(
+    (Array.isArray(candidates) ? candidates : []).map((c) => [
+      String(c.candidateId).toUpperCase(),
+      c,
+    ]),
+  );
+
+  const replies = [];
+  const missingImageIds = [];
+  const sentImageIds = [];
+  const notFoundIds = [];
+
+  for (const id of selectedIds.slice(0, maxProfiles)) {
+    const candidate = candidateMap.get(id);
+    if (!candidate || candidate.active === false) {
+      notFoundIds.push(id);
+      continue;
+    }
+
+    if (isSafeHttpsUrl(candidate.cvImageUrl)) {
+      sentImageIds.push(id);
+      replies.push({
+        type: 'image',
+        candidateId: id,
+        url: candidate.cvImageUrl.trim(),
+        caption: buildCandidateImageCaption(candidate),
+      });
+    } else {
+      missingImageIds.push(id);
+      replies.push({
+        type: 'text',
+        text: formatCandidateCard({ candidate, matchType: 'EXACT', matchedCertTerms: [] }, { showName: true }),
+      });
+    }
+  }
+
+  const deliveredIds = [...sentImageIds, ...missingImageIds];
+  if (deliveredIds.length === 0) {
+    return {
+      found: false,
+      replies: [
+        {
+          type: 'text',
+          text: `No active profile found for *${notFoundIds.join(', ')}*.\n\n_Send *${primaryWakeWord}* anytime to explore available profiles._`,
+        },
+      ],
+      lead: null,
+    };
+  }
+
+  const closingParts = [];
+  if (sentImageIds.length > 0) {
+    closingParts.push(
+      `Shared CV profile image${sentImageIds.length > 1 ? 's' : ''} for *${sentImageIds.join(', ')}*.`,
+    );
+  }
+  if (missingImageIds.length > 0) {
+    closingParts.push(
+      `Our representative will share the CV image for *${missingImageIds.join(', ')}* shortly.`,
+    );
+  } else {
+    closingParts.push('Our representative has been notified if you need any additional details.');
+  }
+  if (notFoundIds.length > 0) {
+    closingParts.push(`(No active profile found for: ${notFoundIds.join(', ')})`);
+  }
+  closingParts.push('', buildClosingFooter(primaryWakeWord));
+
+  replies.push({ type: 'text', text: closingParts.join('\n') });
+
+  return {
+    found: true,
+    nextSession: emptySession(),
+    replies,
+    lead: {
+      type: 'CV_REQUEST',
+      requirement: requirement || emptySession().requirement,
+      candidateIds: deliveredIds,
+      queryText: '',
+    },
+  };
+}
+
+function collectKnownModules(candidates) {
+  const modules = [];
+  for (const c of Array.isArray(candidates) ? candidates : []) {
+    if (!c || c.active === false) continue;
+    if (Array.isArray(c.modules)) {
+      modules.push(...c.modules);
+    }
+  }
+  return modules;
+}
+
+function runRequirementSearch({ parsedReq, candidates, config }) {
+  const matches = matchCandidates(candidates, parsedReq, {
+    limit: config.maxProfilesPerSearch || 5,
+  });
+
+  if (matches.length === 0) {
+    return {
+      nextSession: {
+        state: 'AWAITING_NO_MATCH_ACTION',
+        requirement: parsedReq,
+        matchedCandidateIds: [],
+      },
+      replies: [
+        {
+          type: 'text',
+          text: [
+            `No active profiles matched *${formatRequirementSummary(parsedReq)}* right now.`,
+            '',
+            'What would you like to do?',
+            '1. Try another search',
+            '2. Need Assistance (our representative will contact you)',
+            '0. Main Menu',
+          ].join('\n'),
+        },
+      ],
+      lead: {
+        type: 'NO_MATCH_REQUIREMENT',
+        requirement: parsedReq,
+        candidateIds: [],
+        queryText: '',
+      },
+    };
+  }
+
+  const cards = matches.map((m) =>
+    formatCandidateCard(m, { showName: Boolean(config.showNameInSummary) }),
+  );
+  const matchedIds = matches.map((m) => m.candidate.candidateId);
+
+  const intro = `We found *${matches.length}* relevant profile${matches.length > 1 ? 's' : ''} for *${formatRequirementSummary(parsedReq)}*:`;
+  const nextAction = [
+    '*Select Next Action:*',
+    matchedIds.length > 1
+      ? `1. Request CV _(reply *1* for all, or send an ID like *${matchedIds[0]}*)_`
+      : `1. Request CV _(or reply *${matchedIds[0]}*)_`,
+    '2. Need Assistance',
+    '0. Main Menu',
+  ].join('\n');
+
+  return {
+    nextSession: {
+      state: 'AWAITING_NEXT_ACTION',
+      requirement: parsedReq,
+      matchedCandidateIds: matchedIds,
+    },
+    replies: [
+      {
+        type: 'text',
+        text: [intro, '', ...cards.flatMap((card) => [card, '']), nextAction].join('\n'),
+      },
+    ],
+    lead: null,
+  };
+}
+
 /**
- * Pure state-machine transition handler implementing the EdgeExa WhatsApp flowchart.
+ * Pure state-machine transition handler implementing the EdgeExa WhatsApp flowchart
+ * with wake-up word gating and one-shot natural search support.
  *
  * @param {object} params
  * @param {object} params.session - Current persisted session state
  * @param {string} params.text - Raw incoming message text
  * @param {Array<object>} params.candidates - Active candidate records
- * @param {object} params.config - Bot config ({ rep, showNameInSummary, maxProfilesPerSearch })
- * @returns {{ nextSession: object, replies: Array<object>, lead: object|null }}
+ * @param {object} params.config - Bot config ({ rep, showNameInSummary, maxProfilesPerSearch, wakeWords })
+ * @returns {{ ignore?: boolean, nextSession: object|null, replies: Array<object>, lead: object|null }}
  */
 export function handleBotMessage({ session, text, candidates, config }) {
   const current = session?.state ? session : emptySession();
   const clean = normalizeText(text);
   const lower = clean.toLowerCase();
+  const wakeWords =
+    Array.isArray(config?.wakeWords) && config.wakeWords.length > 0
+      ? config.wakeWords
+      : ['edgeexa', 'edgexa'];
+  const primaryWakeWord = wakeWords[0] || 'edgeexa';
+  const knownModules = collectKnownModules(candidates);
+  const hasWakeWord = matchesWakeWord(clean, wakeWords);
 
-  // Always allow greeting/menu/0 reset from any state (except capturing a genuine support message starting with text).
-  if (current.state === 'NEW' || isGreetingOrReset(clean)) {
+  // When no session is active, silently ignore anything without the wake-up word.
+  if (current.state === 'NEW' && !hasWakeWord) {
+    return {
+      ignore: true,
+      nextSession: null,
+      replies: [],
+      lead: null,
+    };
+  }
+
+  // Wake-up word handler (works for new sessions and restarts/one-shot queries mid-session
+  // except while capturing a freeform Help & Support message).
+  if (current.state === 'NEW' || (hasWakeWord && current.state !== 'AWAITING_SUPPORT_QUERY')) {
+    const afterWake = stripWakePhrase(clean, wakeWords);
+
+    const oneShotIds = extractCandidateIds(afterWake);
+    if (oneShotIds.length > 0) {
+      const result = buildCvDeliveryResult({
+        selectedIds: oneShotIds,
+        candidates,
+        requirement: emptySession().requirement,
+        maxProfiles: config.maxProfilesPerSearch || 5,
+        primaryWakeWord,
+      });
+      return {
+        nextSession: result.found ? result.nextSession : { ...emptySession(), state: 'MAIN_MENU' },
+        replies: result.replies,
+        lead: result.lead,
+      };
+    }
+
+    const oneShotReq = parseRequirementInput(afterWake, { knownModules, knownOnly: true });
+    if (oneShotReq) {
+      return runRequirementSearch({ parsedReq: oneShotReq, candidates, config });
+    }
+
+    return {
+      nextSession: { ...emptySession(), state: 'MAIN_MENU' },
+      replies: [{ type: 'text', text: buildMainMenuText() }],
+      lead: null,
+    };
+  }
+
+  // Direct employee ID lookup (e.g. "EMP-103") works inside any active state except support query capture.
+  const directRequestedIds = extractCandidateIds(clean);
+  if (current.state !== 'AWAITING_SUPPORT_QUERY' && directRequestedIds.length > 0) {
+    const result = buildCvDeliveryResult({
+      selectedIds: directRequestedIds,
+      candidates,
+      requirement: current.requirement,
+      maxProfiles: config.maxProfilesPerSearch || 5,
+      primaryWakeWord,
+    });
+    if (result.found) {
+      return {
+        nextSession: result.nextSession,
+        replies: result.replies,
+        lead: result.lead,
+      };
+    }
+    return {
+      nextSession: current,
+      replies: result.replies,
+      lead: null,
+    };
+  }
+
+  // Allow greeting/menu/0 reset inside an active session.
+  if (isGreetingOrReset(clean)) {
     return {
       nextSession: { ...emptySession(), state: 'MAIN_MENU' },
       replies: [{ type: 'text', text: buildMainMenuText() }],
@@ -162,7 +435,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     if (lower === '2' || lower.includes('contact')) {
       return {
         nextSession: emptySession(),
-        replies: [{ type: 'text', text: buildContactUsText(config.rep) }],
+        replies: [{ type: 'text', text: buildContactUsText(config.rep, primaryWakeWord) }],
         lead: {
           type: 'CONTACT_US',
           requirement: emptySession().requirement,
@@ -204,7 +477,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // Branch 1 — Step 3/4/5: Collect requirement, search candidates, display results
   if (current.state === 'AWAITING_REQUIREMENT') {
-    const parsedReq = parseRequirementInput(clean);
+    const parsedReq = parseRequirementInput(clean, { knownModules });
     if (!parsedReq) {
       return {
         nextSession: current,
@@ -222,68 +495,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
     }
 
-    const matches = matchCandidates(candidates, parsedReq, {
-      limit: config.maxProfilesPerSearch || 5,
-    });
-
-    if (matches.length === 0) {
-      return {
-        nextSession: {
-          state: 'AWAITING_NO_MATCH_ACTION',
-          requirement: parsedReq,
-          matchedCandidateIds: [],
-        },
-        replies: [
-          {
-            type: 'text',
-            text: [
-              `No active profiles matched *${formatRequirementSummary(parsedReq)}* right now.`,
-              '',
-              'What would you like to do?',
-              '1. Try another search',
-              '2. Need Assistance (our representative will contact you)',
-              '0. Main Menu',
-            ].join('\n'),
-          },
-        ],
-        lead: {
-          type: 'NO_MATCH_REQUIREMENT',
-          requirement: parsedReq,
-          candidateIds: [],
-          queryText: '',
-        },
-      };
-    }
-
-    const cards = matches.map((m) =>
-      formatCandidateCard(m, { showName: Boolean(config.showNameInSummary) }),
-    );
-    const matchedIds = matches.map((m) => m.candidate.candidateId);
-
-    const intro = `We found *${matches.length}* relevant profile${matches.length > 1 ? 's' : ''} for *${formatRequirementSummary(parsedReq)}*:`;
-    const nextAction = [
-      '*Select Next Action:*',
-      matchedIds.length > 1
-        ? `1. Request CV _(reply *1* for all, or *1 ${matchedIds[0]}* for a specific profile)_`
-        : `1. Request CV (${matchedIds[0]})`,
-      '2. Need Assistance',
-      '0. Main Menu',
-    ].join('\n');
-
-    return {
-      nextSession: {
-        state: 'AWAITING_NEXT_ACTION',
-        requirement: parsedReq,
-        matchedCandidateIds: matchedIds,
-      },
-      replies: [
-        {
-          type: 'text',
-          text: [intro, '', ...cards.flatMap((card) => [card, '']), nextAction].join('\n'),
-        },
-      ],
-      lead: null,
-    };
+    return runRequirementSearch({ parsedReq, candidates, config });
   }
 
   // No-match follow-up menu
@@ -301,7 +513,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: 'Thank you! Our representative has received your requirement and will contact you shortly.\n\n_Type *menu* anytime to start again._',
+            text: `Thank you! Our representative has received your requirement and will contact you shortly.\n\n${buildClosingFooter(primaryWakeWord)}`,
           },
         ],
         lead: {
@@ -326,86 +538,42 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // Branch 1 — Step 6: Request CV or Need Assistance
   if (current.state === 'AWAITING_NEXT_ACTION') {
-    const requestedIds = extractCandidateIds(clean);
     const wantsCv =
       lower === '1' ||
       lower.startsWith('1 ') ||
       lower.includes('request cv') ||
-      lower.includes('cv') ||
-      requestedIds.length > 0;
+      lower.includes('cv');
 
     if (wantsCv) {
-      const allowedSet = new Set((current.matchedCandidateIds || []).map((id) => id.toUpperCase()));
-      const selectedIds =
-        requestedIds.length > 0
-          ? requestedIds.filter((id) => allowedSet.has(id))
-          : [...allowedSet];
-
-      if (selectedIds.length === 0) {
+      const allowedIds = (current.matchedCandidateIds || []).map((id) => id.toUpperCase());
+      if (allowedIds.length === 0) {
         return {
-          nextSession: current,
-          replies: [
-            {
-              type: 'text',
-              text: `Please choose from the matched profile IDs: ${[...allowedSet].join(', ')}. Example: *1 ${[...allowedSet][0]}*`,
-            },
-          ],
+          nextSession: { ...emptySession(), state: 'AWAITING_REQUIREMENT' },
+          replies: [{ type: 'text', text: buildRequirementPromptText() }],
           lead: null,
         };
       }
 
-      const candidateMap = new Map(
-        (Array.isArray(candidates) ? candidates : []).map((c) => [
-          String(c.candidateId).toUpperCase(),
-          c,
-        ]),
-      );
+      const result = buildCvDeliveryResult({
+        selectedIds: allowedIds,
+        candidates,
+        requirement: current.requirement,
+        maxProfiles: config.maxProfilesPerSearch || 5,
+        primaryWakeWord,
+      });
 
-      const replies = [];
-      const missingImageIds = [];
-      const sentImageIds = [];
-
-      for (const id of selectedIds.slice(0, config.maxProfilesPerSearch || 5)) {
-        const candidate = candidateMap.get(id);
-        if (candidate && candidate.active !== false && isSafeHttpsUrl(candidate.cvImageUrl)) {
-          sentImageIds.push(id);
-          replies.push({
-            type: 'image',
-            candidateId: id,
-            url: candidate.cvImageUrl.trim(),
-            caption: `*${candidate.candidateId} — ${candidate.name}*\n${candidate.title || candidate.roleLabel || ''}\nModules: ${(candidate.modules || []).join(', ')} | Exp: ${candidate.serviceNowExperience || `${candidate.experienceYearsMin}+ Years`} | Availability: ${candidate.availability || 'On request'}`,
-          });
-        } else {
-          missingImageIds.push(id);
-        }
+      if (!result.found) {
+        return {
+          nextSession: current,
+          replies: result.replies,
+          lead: null,
+        };
       }
-
-      const closingParts = [];
-      if (sentImageIds.length > 0) {
-        closingParts.push(
-          `Shared CV profile image${sentImageIds.length > 1 ? 's' : ''} for *${sentImageIds.join(', ')}*.`,
-        );
-      }
-      if (missingImageIds.length > 0) {
-        closingParts.push(
-          `Our representative will share the CV for *${missingImageIds.join(', ')}* shortly.`,
-        );
-      } else {
-        closingParts.push('Our representative has been notified if you need any additional details.');
-      }
-      closingParts.push('', '_Type *menu* anytime to start again._');
-
-      replies.push({ type: 'text', text: closingParts.join('\n') });
 
       return {
-        nextSession: emptySession(),
-        replies,
-        lead: {
-          type: 'CV_REQUEST',
-          requirement: current.requirement,
-          candidateIds: [...sentImageIds, ...missingImageIds],
-          queryText: '',
-        },
+        nextSession: result.nextSession,
+        replies: result.replies,
+        lead: result.lead,
       };
     }
 
@@ -415,7 +583,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: 'Thank you! Our representative will contact you shortly to assist with your requirement.\n\n_Type *menu* anytime to start again._',
+            text: `Thank you! Our representative will contact you shortly to assist with your requirement.\n\n${buildClosingFooter(primaryWakeWord)}`,
           },
         ],
         lead: {
@@ -459,7 +627,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       replies: [
         {
           type: 'text',
-          text: 'Your query has been noted. Our executive will connect with you shortly over a call.\n\n_Type *menu* anytime to start again._',
+          text: `Your query has been noted. Our executive will connect with you shortly over a call.\n\n${buildClosingFooter(primaryWakeWord)}`,
         },
       ],
       lead: {

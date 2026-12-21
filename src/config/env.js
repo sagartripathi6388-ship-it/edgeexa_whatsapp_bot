@@ -24,6 +24,9 @@ const envSchema = z.object({
   WA_AUTH_DIR: z.string().trim().default('./auth_info'),
   WA_AUTO_START: booleanString.transform((v) => v ?? true),
   SHOW_NAME_IN_SUMMARY: booleanString.transform((v) => v ?? false),
+  BOT_WAKE_WORDS: z.string().trim().default('edgeexa,edgexa'),
+  SESSION_TIMEOUT_SECONDS: z.coerce.number().int().min(30).max(3600).default(120),
+  SESSION_TIMEOUT_MESSAGE: z.string().trim().max(500).default(''),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   MAX_PROFILES_PER_SEARCH: z.coerce.number().int().min(1).max(10).default(5),
   REP_NAME: z.string().trim().default('EdgeExa Representative'),
@@ -55,6 +58,17 @@ export function loadEnv(source = process.env) {
   // Generate an ephemeral CSPRNG secret in non-production when SESSION_SECRET is unset
   // (sessions invalidate cleanly on restart rather than using a hardcoded weak secret).
   const sessionSecret = data.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+  const wakeWords = [
+    ...new Set(
+      data.BOT_WAKE_WORDS.split(',')
+        .map((w) => w.trim().toLowerCase().replace(/\s+/g, ' '))
+        .filter(Boolean),
+    ),
+  ];
+  const primaryWakeWord = wakeWords[0] || 'edgeexa';
+  const sessionTimeoutMessage =
+    data.SESSION_TIMEOUT_MESSAGE ||
+    `Your session has expired due to inactivity. Thank you for connecting with EdgeExa! Send *${primaryWakeWord}* anytime to start again.`;
 
   return {
     port: data.PORT,
@@ -69,6 +83,9 @@ export function loadEnv(source = process.env) {
     waAuthDir: data.WA_AUTH_DIR,
     waAutoStart: data.WA_AUTO_START,
     showNameInSummary: data.SHOW_NAME_IN_SUMMARY,
+    wakeWords: wakeWords.length > 0 ? wakeWords : ['edgeexa', 'edgexa'],
+    sessionTimeoutSeconds: data.SESSION_TIMEOUT_SECONDS,
+    sessionTimeoutMessage,
     sessionTtlHours: data.SESSION_TTL_HOURS,
     maxProfilesPerSearch: data.MAX_PROFILES_PER_SEARCH,
     rep: {

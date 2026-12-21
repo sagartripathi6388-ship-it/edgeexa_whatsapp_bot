@@ -21,13 +21,17 @@ const sessionSchema = new mongoose.Schema(
       role: { type: String, default: '' },
     },
     matchedCandidateIds: { type: [String], default: [] },
+    // Logical inactivity expiry checked by the bot sweeper (triggers Thank You message).
     expiresAt: { type: Date, required: true },
+    // Longer TTL deadline for MongoDB cleanup so docs aren't deleted before the expiry message sends.
+    cleanupAt: { type: Date, required: true },
   },
   {
     timestamps: true,
   },
 );
 
-sessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+sessionSchema.index({ state: 1, expiresAt: 1 });
+sessionSchema.index({ cleanupAt: 1 }, { expireAfterSeconds: 0 });
 
 export const Session = mongoose.models.Session || mongoose.model('Session', sessionSchema);

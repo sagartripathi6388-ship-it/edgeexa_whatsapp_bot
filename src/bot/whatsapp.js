@@ -17,10 +17,22 @@ import { Candidate } from '../models/Candidate.js';
 import { Lead } from '../models/Lead.js';
 import { Session } from '../models/Session.js';
 import { computeReplyDelayMs, handleBotMessage } from './flow.js';
+import { matchesWakeWord } from './parser.js';
 
 const MAX_SEEN_IDS = 1000;
 const SEEN_TTL_MS = 5 * 60 * 1000;
 const MAX_BACKOFF_MS = 30000;
+const EXPIRY_SWEEP_INTERVAL_MS = 10_000;
+const STALE_EXPIRY_SKIP_MS = 10 * 60 * 1000;
+const DELAY_GRACE_MS = 60_000;
+
+const EMPTY_REQUIREMENT = {
+  raw: '',
+  modules: [],
+  experienceMin: null,
+  experienceMax: null,
+  role: '',
+};
 
 function extractIncomingText(message) {
   if (!message || typeof message !== 'object') return '';
@@ -74,6 +86,8 @@ export class WhatsAppBotManager {
     this.lastError = null;
     this.reconnectAttempts = 0;
     this.reconnectTimer = null;
+    this.expirySweepTimer = null;
+    this.sweepInFlight = false;
     this.stopping = false;
     this.delayAbortController = new AbortController();
     this.startPromise = null;
@@ -100,6 +114,92 @@ export class WhatsAppBotManager {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  startExpirySweep() {
+    if (this.expirySweepTimer) return;
+    this.expirySweepTimer = setInterval(() => {
+      this.expireInactiveSessions().catch((err) => {
+        logger.error({ err: err.message }, 'Session expiry sweep failed');
+      });
+    }, EXPIRY_SWEEP_INTERVAL_MS);
+    this.expirySweepTimer.unref?.();
+  }
+
+  stopExpirySweep() {
+    if (this.expirySweepTimer) {
+      clearInterval(this.expirySweepTimer);
+      this.expirySweepTimer = null;
+    }
+  }
+
+  async expireInactiveSessions() {
+    if (this.sweepInFlight || this.stopping || this.status !== 'connected') {
+      return;
+    }
+    const sock = this.sock;
+    if (!sock || !getDbStatus().connected) {
+      return;
+    }
+
+    this.sweepInFlight = true;
+    try {
+      const now = new Date();
+      const expired = await Session.find({
+        state: { $ne: 'NEW' },
+        expiresAt: { $lte: now },
+      })
+        .select('_id jid expiresAt')
+        .limit(25)
+        .lean();
+
+      const cleanupMs = this.config.sessionTtlHours * 60 * 60 * 1000;
+
+      for (const doc of expired) {
+        if (this.stopping || this.sock !== sock) break;
+
+        await this.enqueueForJid(doc.jid, async () => {
+          if (this.stopping || this.sock !== sock) return;
+
+          const claimNow = new Date();
+          const claimed = await Session.findOneAndUpdate(
+            {
+              _id: doc._id,
+              state: { $ne: 'NEW' },
+              expiresAt: { $lte: claimNow },
+            },
+            {
+              $set: {
+                state: 'NEW',
+                requirement: EMPTY_REQUIREMENT,
+                matchedCandidateIds: [],
+                cleanupAt: new Date(claimNow.getTime() + cleanupMs),
+              },
+            },
+          ).lean();
+
+          if (!claimed) {
+            // User replied before we claimed it — skip sending expiry message.
+            return;
+          }
+
+          const overdueMs = claimNow.getTime() - (claimed.expiresAt?.getTime?.() || claimNow.getTime());
+          if (overdueMs > STALE_EXPIRY_SKIP_MS) {
+            logger.info({ jid: doc.jid, overdueMs }, 'Reset stale expired session silently');
+            return;
+          }
+
+          try {
+            await sock.sendMessage(doc.jid, { text: this.config.sessionTimeoutMessage });
+            logger.info({ jid: doc.jid }, 'Sent session expiry Thank You message');
+          } catch (err) {
+            logger.warn({ err: err.message, jid: doc.jid }, 'Failed to send session expiry message');
+          }
+        });
+      }
+    } finally {
+      this.sweepInFlight = false;
     }
   }
 
@@ -238,6 +338,7 @@ export class WhatsAppBotManager {
         phone: jidToPhone(id ? jidNormalizedUser(id) : ''),
         name: this.sock?.user?.name || '',
       };
+      this.startExpirySweep();
       logger.info({ phone: this.connectedUser.phone }, 'WhatsApp session connected');
       return;
     }
@@ -306,6 +407,9 @@ export class WhatsAppBotManager {
 
     await this.enqueueForJid(sessionJid, async () => {
       if (!getDbStatus().connected) {
+        if (!matchesWakeWord(text, this.config.wakeWords)) {
+          return;
+        }
         logger.warn({ jid: sessionJid }, 'Skipping bot reply because MongoDB is disconnected');
         await sock.sendMessage(remoteJid, {
           text: 'Our service is temporarily unavailable. Please try again in a moment.',
@@ -314,12 +418,14 @@ export class WhatsAppBotManager {
       }
 
       const now = Date.now();
-      const ttlMs = this.config.sessionTtlHours * 60 * 60 * 1000;
-      const expiresAt = new Date(now + ttlMs);
+      const timeoutMs = (this.config.sessionTimeoutSeconds || 120) * 1000;
+      const cleanupMs = this.config.sessionTtlHours * 60 * 60 * 1000;
 
       const existingSession = await Session.findOne({ jid: sessionJid }).lean();
       const activeSession =
-        existingSession && (!existingSession.expiresAt || existingSession.expiresAt.getTime() > now)
+        existingSession &&
+        existingSession.state !== 'NEW' &&
+        (!existingSession.expiresAt || existingSession.expiresAt.getTime() > now)
           ? existingSession
           : null;
 
@@ -328,30 +434,54 @@ export class WhatsAppBotManager {
         getRepresentativeContact(this.config.rep),
       ]);
 
-      const { nextSession, replies, lead } = handleBotMessage({
+      const { ignore, nextSession, replies, lead } = handleBotMessage({
         session: activeSession,
         text,
         candidates,
         config: {
           rep,
+          wakeWords: this.config.wakeWords,
           showNameInSummary: this.config.showNameInSummary,
           maxProfilesPerSearch: this.config.maxProfilesPerSearch,
         },
       });
 
+      if (ignore) {
+        return;
+      }
+
       // Persist updated conversation state.
-      await Session.findOneAndUpdate(
-        { jid: sessionJid },
-        {
-          $set: {
-            state: nextSession.state,
-            requirement: nextSession.requirement,
-            matchedCandidateIds: nextSession.matchedCandidateIds,
-            expiresAt,
+      // Give active sessions temporary grace during the 5s/10s typing delay; refresh after sending.
+      if (nextSession.state === 'NEW') {
+        if (existingSession) {
+          await Session.findOneAndUpdate(
+            { jid: sessionJid },
+            {
+              $set: {
+                state: 'NEW',
+                requirement: EMPTY_REQUIREMENT,
+                matchedCandidateIds: [],
+                expiresAt: new Date(now),
+                cleanupAt: new Date(now + cleanupMs),
+              },
+            },
+          );
+        }
+      } else {
+        await Session.findOneAndUpdate(
+          { jid: sessionJid },
+          {
+            $set: {
+              state: nextSession.state,
+              requirement: nextSession.requirement,
+              matchedCandidateIds: nextSession.matchedCandidateIds,
+              expiresAt: new Date(now + timeoutMs + DELAY_GRACE_MS),
+              cleanupAt: new Date(now + cleanupMs),
+            },
           },
-        },
-        { upsert: true },
-      );
+          { upsert: true },
+        );
+      }
 
       // Persist lead event before sending closing replies so nothing is lost on transient send failure.
       if (lead) {
@@ -424,6 +554,20 @@ export class WhatsAppBotManager {
           }
         }
       }
+
+      // Start the 2-minute inactivity clock once the bot finishes sending its reply.
+      if (nextSession.state !== 'NEW' && !this.stopping && this.sock === sock) {
+        const sentAt = Date.now();
+        await Session.findOneAndUpdate(
+          { jid: sessionJid, state: nextSession.state },
+          {
+            $set: {
+              expiresAt: new Date(sentAt + timeoutMs),
+              cleanupAt: new Date(sentAt + cleanupMs),
+            },
+          },
+        );
+      }
     });
   }
 
@@ -444,6 +588,7 @@ export class WhatsAppBotManager {
   async logout() {
     this.stopping = true;
     this.cancelReconnect();
+    this.stopExpirySweep();
     this.delayAbortController.abort();
     const currentSock = this.sock;
     this.sock = null;
@@ -476,6 +621,7 @@ export class WhatsAppBotManager {
   async stop() {
     this.stopping = true;
     this.cancelReconnect();
+    this.stopExpirySweep();
     this.delayAbortController.abort();
     this._teardownSocket();
     if (this.status !== 'logged_out') {
