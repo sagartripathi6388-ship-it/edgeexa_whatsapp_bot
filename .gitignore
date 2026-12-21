@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.*
+!.env.example
+auth_info/
+*.log
+.DS_Store
+Thumbs.db
+atlas-credentials(1).env
+atlas-credentials.env

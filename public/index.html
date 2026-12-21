@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EdgeExa WhatsApp Bot — Admin Console</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="login-view" class="login-shell hidden">
+      <div class="login-card">
+        <div class="brand-mark">EX</div>
+        <h1>EdgeExa Bot Admin</h1>
+        <p class="muted">Sign in to connect WhatsApp via QR, manage candidate profiles, and review leads.</p>
+        <form id="login-form" autocomplete="off">
+          <label>
+            Username
+            <input type="text" id="login-username" name="username" required autocomplete="username" />
+          </label>
+          <label>
+            Password
+            <input type="password" id="login-password" name="password" required autocomplete="current-password" />
+          </label>
+          <div id="login-error" class="alert alert-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-full">Sign In</button>
+        </form>
+      </div>
+    </div>
+
+    <div id="app-view" class="app-shell hidden">
+      <header class="topbar">
+        <div class="topbar-brand">
+          <div class="brand-mark brand-sm">EX</div>
+          <div>
+            <h1>EdgeExa WhatsApp Bot</h1>
+            <span class="subtitle">Admin Console</span>
+          </div>
+        </div>
+        <div class="health-strip">
+          <span id="health-wa" class="pill pill-muted">WhatsApp: —</span>
+          <span id="health-db" class="pill pill-muted">MongoDB: —</span>
+          <span id="health-cloud" class="pill pill-muted">Cloudinary: —</span>
+          <button id="btn-admin-logout" class="btn btn-ghost btn-sm" type="button">Sign Out</button>
+        </div>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="whatsapp" type="button">WhatsApp Login (QR)</button>
+        <button class="tab" data-tab="candidates" type="button">Employees &amp; CVs</button>
+        <button class="tab" data-tab="leads" type="button">Leads &amp; Support</button>
+      </nav>
+
+      <main class="container">
+        <div id="global-toast" class="toast hidden" role="status"></div>
+
+        <!-- TAB 1: WHATSAPP QR -->
+        <section id="tab-whatsapp" class="tab-panel">
+          <div class="grid-two">
+            <div class="card">
+              <div class="card-header">
+                <h2>WhatsApp Web Connection</h2>
+                <span id="wa-status-badge" class="pill pill-muted">idle</span>
+              </div>
+              <p id="wa-instructions" class="muted">
+                Open WhatsApp on your phone → <strong>Linked Devices</strong> → <strong>Link a Device</strong>, then scan the QR code below.
+              </p>
+
+              <div id="wa-qr-box" class="qr-box">
+                <p id="wa-qr-placeholder" class="muted">Loading WhatsApp status…</p>
+                <img id="wa-qr-image" class="qr-image hidden" alt="WhatsApp login QR code" />
+              </div>
+
+              <div id="wa-connected-info" class="info-box hidden">
+                <div><strong>Connected Number:</strong> <span id="wa-phone"></span></div>
+                <div><strong>Account Name:</strong> <span id="wa-name"></span></div>
+              </div>
+
+              <div id="wa-error-box" class="alert alert-error hidden"></div>
+
+              <div class="actions-row">
+                <button id="btn-wa-connect" class="btn btn-primary" type="button">Start / Generate QR</button>
+                <button id="btn-wa-logout" class="btn btn-danger" type="button">Logout WhatsApp</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Bot Flowchart &amp; Representative Info</h2>
+              <ul class="flow-list">
+                <li><strong>1. Greeting &amp; Menu:</strong> 1) Explore Profiles, 2) Contact Us, 3) Help &amp; Support</li>
+                <li><strong>2. Explore Profiles:</strong> Collects Modules, Experience &amp; Role → matches active candidates</li>
+                <li><strong>3. Request CV:</strong> Sends uploaded Cloudinary CV image directly in WhatsApp &amp; logs lead</li>
+                <li><strong>4. Need Assistance / Support:</strong> Captures requirement or query for representative callback</li>
+              </ul>
+              <div class="divider"></div>
+              <div class="card-header">
+                <h3>Representative Contact (Branch 2)</h3>
+                <button id="btn-edit-rep" class="btn btn-ghost btn-sm" type="button">Edit</button>
+              </div>
+              <dl id="rep-details" class="details-list"></dl>
+
+              <form id="rep-form" class="hidden" novalidate>
+                <div class="form-grid">
+                  <label>
+                    Name *
+                    <input type="text" id="rep-name" maxlength="120" required />
+                  </label>
+                  <label>
+                    Role
+                    <input type="text" id="rep-role" maxlength="120" placeholder="Client Partnerships" />
+                  </label>
+                  <label>
+                    Phone / WhatsApp *
+                    <input type="text" id="rep-phone" maxlength="40" placeholder="+91-XXXXXXXXXX" required />
+                  </label>
+                  <label>
+                    Email
+                    <input type="text" id="rep-email" maxlength="160" placeholder="contact@edgeexa.com" />
+                  </label>
+                </div>
+                <label>
+                  Business Hours
+                  <input type="text" id="rep-hours" maxlength="160" placeholder="Mon-Fri, 9:30 AM - 6:30 PM IST" />
+                </label>
+                <div id="rep-form-error" class="alert alert-error hidden"></div>
+                <div class="actions-row" style="margin-top: 12px">
+                  <button type="submit" id="btn-save-rep" class="btn btn-primary btn-sm">Save Contact</button>
+                  <button type="button" id="btn-cancel-rep" class="btn btn-ghost btn-sm">Cancel</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: CANDIDATES -->
+        <section id="tab-candidates" class="tab-panel hidden">
+          <div class="section-header">
+            <div>
+              <h2>Employee / Candidate Profiles</h2>
+              <p class="muted">Upload the employee CV image (JPEG, PNG, or WebP, max 5 MB) — stored on Cloudinary and sent automatically when a WhatsApp user taps Request CV.</p>
+            </div>
+            <button id="btn-new-candidate" class="btn btn-primary" type="button">+ Add Employee</button>
+          </div>
+
+          <div id="candidate-form-card" class="card hidden">
+            <div class="card-header">
+              <h3 id="candidate-form-title">Add Employee</h3>
+              <button id="btn-close-form" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+            </div>
+            <form id="candidate-form" novalidate>
+              <input type="hidden" id="cand-db-id" />
+              <div class="form-grid">
+                <label>
+                  Candidate ID *
+                  <input type="text" id="cand-id" placeholder="EX-104" required />
+                </label>
+                <label>
+                  Full Name *
+                  <input type="text" id="cand-name" placeholder="Aarav Sharma" required />
+                </label>
+                <label>
+                  Title / Headline
+                  <input type="text" id="cand-title" placeholder="ITSM/ITAM" />
+                </label>
+                <label>
+                  Role Label
+                  <input type="text" id="cand-role-label" placeholder="ServiceNow Specialist" />
+                </label>
+                <label>
+                  Modules (comma-separated) *
+                  <input type="text" id="cand-modules" placeholder="ITSM, ITAM, Now Assist" required />
+                </label>
+                <label>
+                  Min Experience (Years) *
+                  <input type="number" id="cand-exp-min" min="0" max="60" step="1" placeholder="5" required />
+                </label>
+                <label>
+                  Experience Display Label
+                  <input type="text" id="cand-exp-label" placeholder="5+ Years" />
+                </label>
+                <label>
+                  Availability
+                  <input type="text" id="cand-availability" placeholder="Immediate / 15 Days" />
+                </label>
+                <label>
+                  Location
+                  <input type="text" id="cand-location" placeholder="Remote (IND)" />
+                </label>
+                <label>
+                  Work Shift
+                  <input type="text" id="cand-shift" placeholder="European/IST Business Hours" />
+                </label>
+                <label>
+                  Certifications (comma-separated)
+                  <input type="text" id="cand-certs" placeholder="CSA, CAD, CIS-ITSM" />
+                </label>
+                <label>
+                  Role Tags (comma-separated)
+                  <input type="text" id="cand-role-tags" placeholder="specialist, developer, implementation" />
+                </label>
+              </div>
+
+              <label>
+                Short Summary (shown in WhatsApp Step 5)
+                <textarea id="cand-summary" rows="3" placeholder="Concise overview of modules, industry, and outcomes."></textarea>
+              </label>
+
+              <div class="form-grid">
+                <label>
+                  Upload CV / Profile Image (max 5 MB)
+                  <input type="file" id="cand-image" accept="image/jpeg,image/png,image/webp" />
+                </label>
+                <label>
+                  Or Direct HTTPS Image URL
+                  <input type="url" id="cand-image-url" placeholder="https://res.cloudinary.com/..." />
+                </label>
+              </div>
+
+              <div id="cand-preview-wrap" class="preview-wrap hidden">
+                <img id="cand-preview-img" class="preview-img" alt="CV preview" />
+                <span id="cand-preview-note" class="muted"></span>
+              </div>
+
+              <label class="checkbox-row">
+                <input type="checkbox" id="cand-active" checked />
+                Active (included in WhatsApp search results)
+              </label>
+
+              <div id="cand-form-error" class="alert alert-error hidden"></div>
+
+              <div class="actions-row">
+                <button type="submit" id="btn-save-candidate" class="btn btn-primary">Save Employee</button>
+                <button type="button" id="btn-cancel-candidate" class="btn btn-ghost">Cancel</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="candidates-list" class="candidate-grid"></div>
+        </section>
+
+        <!-- TAB 3: LEADS -->
+        <section id="tab-leads" class="tab-panel hidden">
+          <div class="section-header">
+            <div>
+              <h2>Captured Leads &amp; Support Queries</h2>
+              <p class="muted">CV requests, assistance callbacks, support inquiries, and unmatched searches from WhatsApp.</p>
+            </div>
+            <div class="actions-row">
+              <select id="lead-filter-type" class="select">
+                <option value="">All Types</option>
+                <option value="CV_REQUEST">CV Requests</option>
+                <option value="NEED_ASSISTANCE">Need Assistance</option>
+                <option value="HELP_SUPPORT">Help &amp; Support</option>
+                <option value="CONTACT_US">Contact Us</option>
+                <option value="NO_MATCH_REQUIREMENT">No Match Searches</option>
+              </select>
+              <button id="btn-refresh-leads" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+            </div>
+          </div>
+
+          <div class="card table-card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Type</th>
+                  <th>User / Phone</th>
+                  <th>Details / Query</th>
+                  <th>Candidates</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="leads-tbody"></tbody>
+            </table>
+            <p id="leads-empty" class="muted center-pad hidden">No leads captured yet.</p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

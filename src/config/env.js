@@ -1,0 +1,82 @@
+import crypto from 'node:crypto';
+import dotenv from 'dotenv';
+import { z } from 'zod';
+
+dotenv.config({ quiet: true });
+
+const booleanString = z
+  .string()
+  .optional()
+  .transform((val) => {
+    if (val === undefined || val === '') return undefined;
+    return ['true', '1', 'yes'].includes(val.toLowerCase());
+  });
+
+const envSchema = z.object({
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  MONGODB_URI: z.string().trim().default(''),
+  CLOUDINARY_URL: z.string().trim().default(''),
+  CLOUDINARY_FOLDER: z.string().trim().default('edgeexa/candidates'),
+  ADMIN_USERNAME: z.string().trim().min(1).default('admin'),
+  ADMIN_PASSWORD: z.string().default(''),
+  SESSION_SECRET: z.string().default(''),
+  WA_AUTH_DIR: z.string().trim().default('./auth_info'),
+  WA_AUTO_START: booleanString.transform((v) => v ?? true),
+  SHOW_NAME_IN_SUMMARY: booleanString.transform((v) => v ?? false),
+  SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+  MAX_PROFILES_PER_SEARCH: z.coerce.number().int().min(1).max(10).default(5),
+  REP_NAME: z.string().trim().default('EdgeExa Representative'),
+  REP_ROLE: z.string().trim().default('Client Partnerships'),
+  REP_PHONE: z.string().trim().default('+91-XXXXXXXXXX'),
+  REP_EMAIL: z.string().trim().default('contact@edgeexa.example'),
+  REP_HOURS: z.string().trim().default('Mon-Fri, 9:30 AM - 6:30 PM IST'),
+});
+
+export function loadEnv(source = process.env) {
+  const parsed = envSchema.safeParse(source);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ');
+    throw new Error(`Invalid environment configuration: ${details}`);
+  }
+
+  const data = parsed.data;
+
+  // Fail closed in production when admin password or session secret is absent.
+  if (data.NODE_ENV === 'production' && (!data.ADMIN_PASSWORD || data.ADMIN_PASSWORD.length < 10)) {
+    throw new Error('ADMIN_PASSWORD must be set (at least 10 characters) when NODE_ENV=production.');
+  }
+  if (data.NODE_ENV === 'production' && (!data.SESSION_SECRET || data.SESSION_SECRET.length < 32)) {
+    throw new Error('SESSION_SECRET must be set (at least 32 characters) when NODE_ENV=production.');
+  }
+
+  // Generate an ephemeral CSPRNG secret in non-production when SESSION_SECRET is unset
+  // (sessions invalidate cleanly on restart rather than using a hardcoded weak secret).
+  const sessionSecret = data.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+  return {
+    port: data.PORT,
+    nodeEnv: data.NODE_ENV,
+    mongoUri: data.MONGODB_URI,
+    cloudinaryUrl: data.CLOUDINARY_URL,
+    cloudinaryFolder: data.CLOUDINARY_FOLDER,
+    adminUsername: data.ADMIN_USERNAME,
+    adminPassword: data.ADMIN_PASSWORD,
+    sessionSecret,
+    ephemeralSessionSecret: !data.SESSION_SECRET,
+    waAuthDir: data.WA_AUTH_DIR,
+    waAutoStart: data.WA_AUTO_START,
+    showNameInSummary: data.SHOW_NAME_IN_SUMMARY,
+    sessionTtlHours: data.SESSION_TTL_HOURS,
+    maxProfilesPerSearch: data.MAX_PROFILES_PER_SEARCH,
+    rep: {
+      name: data.REP_NAME,
+      role: data.REP_ROLE,
+      phone: data.REP_PHONE,
+      email: data.REP_EMAIL,
+      hours: data.REP_HOURS,
+    },
+  };
+}

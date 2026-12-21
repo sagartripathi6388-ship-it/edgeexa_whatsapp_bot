@@ -1,0 +1,166 @@
+[
+  {
+    "candidateId": "EX-101",
+    "name": "Narendra Reddy",
+    "title": "ITSM/Now Assist",
+    "roleLabel": "ServiceNow Now Assist Specialist",
+    "roleTags": [
+      "specialist",
+      "implementation"
+    ],
+    "modules": [
+      "ITSM",
+      "Now Assist"
+    ],
+    "modulesNormalized": [
+      "itsm",
+      "now assist"
+    ],
+    "itExperience": "5+ Years",
+    "serviceNowExperience": "5+ Years",
+    "experienceYearsMin": 5,
+    "availability": "Immediate",
+    "location": "Remote (IND)",
+    "workShift": "European/IST Business Hours",
+    "certifications": [
+      "CSA",
+      "CAD"
+    ],
+    "keyProject": {
+      "clientLocation": "Europe",
+      "industry": "Healthcare",
+      "products": [
+        "ServiceNow Now Assist",
+        "ITSM"
+      ],
+      "implementations": "Implemented ServiceNow Now Assist features using Generative AI for incident summarization, resolution recommendations, knowledge article generation, and case summarization. Configured AI-powered workflows to help agents resolve issues faster and reduce manual efforts."
+    },
+    "businessOutcomes": [
+      {
+        "module": "Now Assist",
+        "description": "Implemented ServiceNow Now Assist capabilities to automate routine tasks and improve overall agent productivity. Integrated AI-powered features to generate incident summaries, suggest resolutions, and provide relevant knowledge articles. Helped reduce manual efforts, improve response time, and enhance the overall user and support team experience."
+      },
+      {
+        "module": "ITSM",
+        "description": "Improved IT service operations by implementing customized ITSM solutions to manage incidents, service requests, and change processes more efficiently. Streamlined ticket handling, automated repetitive activities, and improved coordination between support teams through workflow automation."
+      }
+    ],
+    "summary": "ServiceNow Now Assist & ITSM specialist (5+ yrs) with Healthcare experience in Europe; GenAI incident/case summarization, resolution recommendations, and ITSM workflow automation.",
+    "cvImageUrl": "https://res.cloudinary.com/o2u475xg/image/upload/v1797836656/edgeexa/candidates/ex-101.jpg",
+    "cvMediaType": "image/jpeg",
+    "localSourceFile": "WhatsApp Image 2026-12-17 at 12.03.35 PM.jpeg",
+    "active": true
+  },
+  {
+    "candidateId": "EX-102",
+    "name": "Kunal Rathore",
+    "title": "IRM/ITSM",
+    "roleLabel": "ServiceNow IRM Specialist",
+    "roleTags": [
+      "specialist",
+      "implementation"
+    ],
+    "modules": [
+      "IRM",
+      "ITSM"
+    ],
+    "modulesNormalized": [
+      "irm",
+      "itsm"
+    ],
+    "itExperience": "5+ Years",
+    "serviceNowExperience": "5+ Years",
+    "experienceYearsMin": 5,
+    "availability": "Immediate",
+    "location": "Remote (IND)",
+    "workShift": "European/IST Business Hours",
+    "certifications": [
+      "CSA",
+      "CAD",
+      "CIS-ITSM",
+      "CIS-SAM",
+      "Discovery Fundamentals / CSDM-CMDB"
+    ],
+    "keyProject": {
+      "clientLocation": "Asia Pacific",
+      "industry": "Banking & Financial Services",
+      "products": [
+        "ServiceNow IRM",
+        "ITSM"
+      ],
+      "implementations": "IRM implementation, including Risk Management, Policy and Compliance Management, Audit Management, and Third-Party Risk Management. Implemented risk assessment processes to identify, evaluate, and monitor business and IT risks."
+    },
+    "businessOutcomes": [
+      {
+        "module": "IRM",
+        "description": "Successfully implemented ServiceNow IRM solutions to improve risk visibility, compliance monitoring, and audit management across business processes. Automated risk assessments, control testing, policy approvals, and issue tracking, reducing manual efforts and improving compliance tracking. Helped the organization identify potential risks, maintain regulatory compliance, and improve overall risk management through centralized dashboards and automated workflows."
+      },
+      {
+        "module": "ITSM",
+        "description": "Implemented ServiceNow ITSM solutions to streamline incident, problem, change, and request management processes. Automated ticket assignment, SLA tracking, approvals, and escalations, reducing manual efforts and improving resolution time. Improved overall IT service delivery through customized workflows, service catalog enhancements, and performance [cropped in source image]."
+      }
+    ],
+    "summary": "ServiceNow IRM & ITSM specialist (5+ yrs) with Banking & Financial Services experience in Asia Pacific; Risk, Policy/Compliance, Audit, TPRM, and ITSM automation. Holds CIS-ITSM & CIS-SAM.",
+    "cvImageUrl": "https://res.cloudinary.com/o2u475xg/image/upload/v1797836657/edgeexa/candidates/ex-102.jpg",
+    "cvMediaType": "image/jpeg",
+    "localSourceFile": "WhatsApp Image 2026-12-17 at 12.04.07 PM.jpeg",
+    "active": true
+  },
+  {
+    "candidateId": "EX-103",
+    "name": "Nikita Singh",
+    "title": "GRC/IRM",
+    "roleLabel": "ServiceNow GRC/IRM Specialist",
+    "roleTags": [
+      "specialist",
+      "implementation"
+    ],
+    "modules": [
+      "GRC",
+      "IRM",
+      "ITSM"
+    ],
+    "modulesNormalized": [
+      "grc",
+      "irm",
+      "itsm"
+    ],
+    "itExperience": "9+ Years",
+    "serviceNowExperience": "9+ Years",
+    "experienceYearsMin": 9,
+    "availability": "15 Days",
+    "location": "Remote (IND)",
+    "workShift": "European/IST Business Hours",
+    "certifications": [
+      "CSA",
+      "CSM",
+      "DF"
+    ],
+    "keyProject": {
+      "clientLocation": "Hyderabad",
+      "industry": "Security",
+      "products": [
+        "ServiceNow IRM",
+        "GRC",
+        "ITSM"
+      ],
+      "implementations": "Implemented ServiceNow IRM/GRC solutions to streamline risk assessment, policy compliance, control monitoring, and audit readiness.",
+      "domainExpertise": "GRC - Client Domain: Configured Domain Separation and security rules using ACLs, Business Rules and UI Policies to enforce data isolation across client domains and prevent cross-domain access."
+    },
+    "businessOutcomes": [
+      {
+        "module": "GRC",
+        "description": "Automated compliance workflows, improved audit readiness, centralized risk visibility, reduced manual effort, and faster risk remediation."
+      },
+      {
+        "module": "IRM",
+        "description": "Implemented ServiceNow Integrated Risk Management (IRM) for a healthcare organization to streamline risk assessments, strengthen regulatory compliance, and improve governance across clinical and IT operations. Automated risk identification, control assessments, policy compliance, and audit workflows to support healthcare regulatory requirements such as HIPAA."
+      }
+    ],
+    "summary": "ServiceNow GRC/IRM & ITSM specialist (9+ yrs) with Security & Healthcare (HIPAA) experience; Domain Separation, ACLs, policy compliance, audit readiness, and risk workflows.",
+    "cvImageUrl": "https://res.cloudinary.com/o2u475xg/image/upload/v1797836658/edgeexa/candidates/ex-103.jpg",
+    "cvMediaType": "image/jpeg",
+    "localSourceFile": "WhatsApp Image 2026-12-17 at 12.04.38 PM.jpeg",
+    "active": true
+  }
+]

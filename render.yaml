@@ -1,0 +1,54 @@
+# Render Blueprint for EdgeExa WhatsApp Bot
+# Note: Use a paid "starter" instance + persistent disk.
+# Render's free tier sleeps after 15 minutes and cannot attach a persistent disk,
+# which drops the WhatsApp WebSocket and wipes the QR login session on every restart.
+services:
+  - type: web
+    name: edgeexa-whatsapp-bot
+    runtime: node
+    plan: starter
+    numInstances: 1
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: whatsapp-auth
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: WA_AUTH_DIR
+        value: /var/data/auth_info
+      - key: WA_AUTO_START
+        value: "true"
+      - key: SHOW_NAME_IN_SUMMARY
+        value: "false"
+      - key: SESSION_TTL_HOURS
+        value: "24"
+      - key: MAX_PROFILES_PER_SEARCH
+        value: "5"
+      - key: CLOUDINARY_FOLDER
+        value: edgeexa/candidates
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false
+      - key: CLOUDINARY_URL
+        sync: false
+      - key: REP_NAME
+        value: EdgeExa Representative
+      - key: REP_ROLE
+        value: Client Partnerships
+      - key: REP_PHONE
+        value: "+91-XXXXXXXXXX"
+      - key: REP_EMAIL
+        value: contact@edgeexa.example
+      - key: REP_HOURS
+        value: "Mon-Fri, 9:30 AM - 6:30 PM IST"
