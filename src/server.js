@@ -56,6 +56,16 @@ async function bootstrap() {
     next();
   });
 
+  // Lightweight unauthenticated endpoint for UptimeRobot / keep-alive monitors.
+  app.get('/ping', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      status: 'alive',
+      uptimeSeconds: Math.floor(process.uptime()),
+    });
+  });
+
   app.get('/api/health', (req, res) => {
     res.json({
       ok: true,

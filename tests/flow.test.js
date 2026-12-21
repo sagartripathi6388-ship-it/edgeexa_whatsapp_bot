@@ -58,8 +58,8 @@ describe('parser', () => {
     assert.equal(req.experienceMin, 5);
   });
 
-  it('extracts unique candidate IDs', () => {
-    assert.deepEqual(extractCandidateIds('1 ex-101, EX-103, ex-101'), ['EX-101', 'EX-103']);
+  it('extracts unique employee IDs', () => {
+    assert.deepEqual(extractCandidateIds('1 emp-101, EMP-103, emp-101'), ['EMP-101', 'EMP-103']);
   });
 });
 
@@ -71,11 +71,11 @@ describe('matcher', () => {
       experienceMax: 7,
       role: '',
     });
-    assert.equal(matches[0].candidate.candidateId, 'EX-102');
+    assert.equal(matches[0].candidate.candidateId, 'EMP-102');
     assert.equal(matches[0].matchType, 'EXACT');
-    // EX-103 is 9+ yrs so excluded by max=7; EX-101 is partial ITSM match.
+    // EMP-103 is 9+ yrs so excluded by max=7; EMP-101 is partial ITSM match.
     assert.equal(
-      matches.some((m) => m.candidate.candidateId === 'EX-103'),
+      matches.some((m) => m.candidate.candidateId === 'EMP-103'),
       false,
     );
   });
@@ -88,7 +88,7 @@ describe('matcher', () => {
       role: '',
     });
     assert.equal(matches.length, 1);
-    assert.equal(matches[0].candidate.candidateId, 'EX-102');
+    assert.equal(matches[0].candidate.candidateId, 'EMP-102');
     assert.equal(matches[0].matchType, 'RELATED_CERT');
   });
 
@@ -105,7 +105,7 @@ describe('computeReplyDelayMs', () => {
     assert.equal(computeReplyDelayMs({ type: 'text', text: 'x'.repeat(249) }), 5000);
     assert.equal(computeReplyDelayMs({ type: 'text', text: 'x'.repeat(250) }), 10000);
     assert.equal(
-      computeReplyDelayMs({ type: 'image', candidateId: 'EX-101', url: 'https://example.com/a.jpg' }),
+      computeReplyDelayMs({ type: 'image', candidateId: 'EMP-101', url: 'https://example.com/a.jpg' }),
       10000,
     );
   });
@@ -138,39 +138,39 @@ describe('flowchart state machine', () => {
       config: botConfig,
     });
     assert.equal(s3.nextSession.state, 'AWAITING_NEXT_ACTION');
-    assert.ok(s3.nextSession.matchedCandidateIds.includes('EX-101'));
+    assert.ok(s3.nextSession.matchedCandidateIds.includes('EMP-101'));
     // Privacy check: name hidden by default in Step 5 summary
     assert.doesNotMatch(s3.replies[0].text, /Narendra Reddy/);
 
     const s4 = handleBotMessage({
       session: s3.nextSession,
-      text: '1 EX-101',
+      text: '1 EMP-101',
       candidates: withUrls,
       config: botConfig,
     });
     assert.equal(s4.nextSession.state, 'NEW');
     assert.equal(s4.replies[0].type, 'image');
-    assert.equal(s4.replies[0].candidateId, 'EX-101');
+    assert.equal(s4.replies[0].candidateId, 'EMP-101');
     assert.equal(s4.lead.type, 'CV_REQUEST');
-    assert.deepEqual(s4.lead.candidateIds, ['EX-101']);
+    assert.deepEqual(s4.lead.candidateIds, ['EMP-101']);
   });
 
   it('prevents requesting unshown candidate IDs outside matched list', () => {
     const res = handleBotMessage({
-      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EX-101'] },
-      text: '1 EX-103',
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
+      text: '1 EMP-103',
       candidates: withUrls,
       config: botConfig,
     });
     assert.equal(res.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.equal(res.lead, null);
-    assert.match(res.replies[0].text, /EX-101/);
+    assert.match(res.replies[0].text, /EMP-101/);
   });
 
   it('falls back cleanly when cvImageUrl is missing', () => {
     const withoutUrls = sampleCandidates.map((c) => ({ ...c, cvImageUrl: null }));
     const res = handleBotMessage({
-      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EX-101'] },
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
       text: '1',
       candidates: withoutUrls,
       config: botConfig,

@@ -1,6 +1,6 @@
 [
   {
-    "candidateId": "EX-101",
+    "candidateId": "EMP-101",
     "name": "Narendra Reddy",
     "title": "ITSM/Now Assist",
     "roleLabel": "ServiceNow Now Assist Specialist",
@@ -52,7 +52,7 @@
     "active": true
   },
   {
-    "candidateId": "EX-102",
+    "candidateId": "EMP-102",
     "name": "Kunal Rathore",
     "title": "IRM/ITSM",
     "roleLabel": "ServiceNow IRM Specialist",
@@ -107,7 +107,7 @@
     "active": true
   },
   {
-    "candidateId": "EX-103",
+    "candidateId": "EMP-103",
     "name": "Nikita Singh",
     "title": "GRC/IRM",
     "roleLabel": "ServiceNow GRC/IRM Specialist",

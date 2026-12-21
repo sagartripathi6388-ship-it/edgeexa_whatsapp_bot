@@ -86,7 +86,7 @@ const candidateCreateSchema = z.object({
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^EX-[A-Z0-9]{2,12}$/, 'Candidate ID must look like EX-101'),
+    .regex(/^EMP-[A-Z0-9]{2,12}$/, 'Employee ID must look like EMP-101'),
   name: z.string().trim().min(2).max(120),
   title: z.string().trim().max(120).default(''),
   roleLabel: z.string().trim().max(120).default(''),

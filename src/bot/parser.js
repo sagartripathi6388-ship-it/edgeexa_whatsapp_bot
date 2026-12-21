@@ -213,9 +213,9 @@ export function parseRequirementInput(input) {
 }
 
 /**
- * Extracts explicit candidate IDs (e.g. "1 EX-101, EX-103") from a reply.
+ * Extracts explicit employee IDs (e.g. "1 EMP-101, EMP-103") from a reply.
  */
 export function extractCandidateIds(text) {
-  const matches = String(text ?? '').toUpperCase().match(/\bEX-\d+\b/g);
+  const matches = String(text ?? '').toUpperCase().match(/\bEMP-[A-Z0-9]{2,12}\b/g);
   return matches ? [...new Set(matches)] : [];
 }
