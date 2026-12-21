@@ -72,6 +72,114 @@ export function isGreetingOrReset(text) {
   return GREETING_WORDS.has(clean);
 }
 
+const BUILTIN_MODULE_ALIASES = [
+  'Now Assist',
+  'Discovery',
+  'SecOps',
+  'ITSM',
+  'ITAM',
+  'CMDB',
+  'CSDM',
+  'HRSD',
+  'IRM',
+  'GRC',
+  'SAM',
+  'HAM',
+  'CSM',
+];
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function sortedUniqueLower(items) {
+  return [
+    ...new Set(
+      (Array.isArray(items) ? items : [])
+        .map((item) => normalizeText(item).toLowerCase())
+        .filter(Boolean),
+    ),
+  ].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Checks whether the incoming message contains any configured wake-up word/phrase
+ * as a standalone word boundary match (case-insensitive).
+ */
+export function matchesWakeWord(text, wakeWords = ['edgeexa', 'edgexa']) {
+  const clean = normalizeText(text);
+  if (!clean) return false;
+  for (const word of sortedUniqueLower(wakeWords)) {
+    const regex = new RegExp(`\\b${escapeRegex(word)}\\b`, 'i');
+    if (regex.test(clean)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Removes an optional greeting + wake-up phrase (e.g. "hi edgeexa, ...") so
+ * single-line queries like "hi edgexa i need itsm 5+ years" parse cleanly.
+ */
+export function stripWakePhrase(text, wakeWords = ['edgeexa', 'edgexa']) {
+  let result = normalizeText(text);
+  for (const word of sortedUniqueLower(wakeWords)) {
+    const leadingGreetingAndWake = new RegExp(
+      `^(?:(?:hi|hello|hey|helo|hola|namaste)[\\s,!.:;-]+)?${escapeRegex(word)}[\\s,!.:;-]*`,
+      'i',
+    );
+    if (leadingGreetingAndWake.test(result)) {
+      return normalizeText(result.replace(leadingGreetingAndWake, ' '));
+    }
+    const inlineWake = new RegExp(`\\b${escapeRegex(word)}\\b[\\s,!.:;-]*`, 'i');
+    if (inlineWake.test(result)) {
+      result = normalizeText(result.replace(inlineWake, ' '));
+    }
+  }
+  return result;
+}
+
+function extractKnownModules(text, knownModules = []) {
+  const catalog = new Map();
+  for (const mod of [...BUILTIN_MODULE_ALIASES, ...(Array.isArray(knownModules) ? knownModules : [])]) {
+    const clean = normalizeText(mod);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!catalog.has(key)) {
+      catalog.set(key, clean);
+    }
+  }
+
+  const ordered = [...catalog.entries()].sort((a, b) => b[0].length - a[0].length);
+  let remaining = text;
+  const matches = [];
+  for (const [norm, label] of ordered) {
+    const regex = new RegExp(`\\b${escapeRegex(norm)}\\b`, 'i');
+    const hit = regex.exec(remaining);
+    if (hit) {
+      matches.push({ index: hit.index, label });
+      // Blank out matched span with equal-length spaces so indices stay aligned
+      // and shorter substrings inside multi-word modules never double-match.
+      remaining =
+        remaining.slice(0, hit.index) +
+        ' '.repeat(hit[0].length) +
+        remaining.slice(hit.index + hit[0].length);
+    }
+  }
+  return matches.sort((a, b) => a.index - b.index).map((m) => m.label);
+}
+
+function extractKnownRole(text) {
+  for (const roleWord of KNOWN_ROLE_KEYWORDS) {
+    const regex = new RegExp(`\\b${escapeRegex(roleWord)}\\b`, 'i');
+    if (regex.test(text)) {
+      return roleWord;
+    }
+  }
+  return '';
+}
+
 function splitTokens(raw) {
   return String(raw ?? '')
     .split(/[,;/|&+]+|\band\b/i)
@@ -118,10 +226,14 @@ function parseExperience(text) {
 }
 
 /**
- * Parses either structured ("Modules: ITSM, IRM\nExperience: 5-7\nRole: Specialist")
- * or freeform ("ITSM, Now Assist, 5+ yrs, specialist") requirement text.
+ * Parses structured ("Modules: ITSM, IRM\nExperience: 5-7\nRole: Specialist"),
+ * comma-separated ("ITSM, Now Assist, 5+ yrs"), or natural single-line queries
+ * ("i need employee details for itsm 5+ years experence").
+ *
+ * When `knownOnly` is true (used for one-shot wake-word detection), returns a
+ * requirement only if a known module or explicit experience filter was found.
  */
-export function parseRequirementInput(input) {
+export function parseRequirementInput(input, { knownModules = [], knownOnly = false } = {}) {
   const raw = normalizeText(input);
   if (!raw || raw.length < 2) {
     return null;
@@ -163,28 +275,39 @@ export function parseRequirementInput(input) {
   if (modulesRaw) {
     modules = splitTokens(modulesRaw);
   } else if (!foundStructured) {
-    // Strip the matched experience fragment before tokenizing modules.
-    let remainder = raw;
-    if (matchedText) {
-      remainder = remainder.replace(matchedText, ' ');
-    }
-
-    for (const token of splitTokens(remainder)) {
-      const lower = token.toLowerCase();
-      if (!role && KNOWN_ROLE_KEYWORDS.some((rk) => lower === rk || lower.endsWith(` ${rk}`))) {
-        role = token;
-        continue;
+    const matchedKnown = extractKnownModules(raw, knownModules);
+    if (matchedKnown.length > 0) {
+      modules = matchedKnown;
+      if (!role) {
+        role = extractKnownRole(raw);
+      }
+    } else if (knownOnly) {
+      if (experienceMin === null) {
+        return null;
+      }
+      role = extractKnownRole(raw);
+    } else {
+      // Strip the matched experience fragment before tokenizing unknown/custom modules.
+      let remainder = raw;
+      if (matchedText) {
+        remainder = remainder.replace(matchedText, ' ');
       }
 
-      // Remove standalone role words and generic noise words only when safe
-      // (preserve multi-word module names like "Now Assist").
-      if (NOISE_WORDS.has(lower)) {
-        continue;
-      }
+      for (const token of splitTokens(remainder)) {
+        const lower = token.toLowerCase();
+        if (!role && KNOWN_ROLE_KEYWORDS.some((rk) => lower === rk || lower.endsWith(` ${rk}`))) {
+          role = token;
+          continue;
+        }
 
-      const cleanedToken = stripEdgeNoiseWords(token.replace(/\s+/g, ' ').trim());
-      if (cleanedToken.length >= 2) {
-        modules.push(cleanedToken);
+        if (NOISE_WORDS.has(lower)) {
+          continue;
+        }
+
+        const cleanedToken = stripEdgeNoiseWords(token.replace(/\s+/g, ' ').trim());
+        if (cleanedToken.length >= 2) {
+          modules.push(cleanedToken);
+        }
       }
     }
   }
@@ -213,9 +336,23 @@ export function parseRequirementInput(input) {
 }
 
 /**
- * Extracts explicit employee IDs (e.g. "1 EMP-101, EMP-103") from a reply.
+ * Extracts explicit employee IDs (e.g. "EMP-101", "emp 103", "EMP103", "EMP–103")
+ * and normalizes them to "EMP-<CODE>". Requires at least one digit to avoid
+ * false positives like "emp is".
  */
 export function extractCandidateIds(text) {
-  const matches = String(text ?? '').toUpperCase().match(/\bEMP-[A-Z0-9]{2,12}\b/g);
-  return matches ? [...new Set(matches)] : [];
+  const upper = String(text ?? '').toUpperCase();
+  const pattern = /\bEMP(?:[\s\-–—](?=[A-Z0-9]*\d)([A-Z0-9]{2,12})|(\d{2,6}))\b/g;
+  const ids = [];
+  const seen = new Set();
+  for (const match of upper.matchAll(pattern)) {
+    const suffix = match[1] || match[2];
+    if (!suffix) continue;
+    const normalized = `EMP-${suffix}`;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      ids.push(normalized);
+    }
+  }
+  return ids;
 }
