@@ -24,25 +24,37 @@ export function createGroupsRouter(botManager) {
 
   router.get('/', async (req, res) => {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const waStatus = botManager.getStatus();
+    const isConnected = waStatus.status === 'connected';
+    const ownerPhone = waStatus.connectedUser?.phone || '';
     let liveGroups = [];
     let fetchError = null;
 
-    if (botManager.getStatus().status === 'connected') {
-      try {
-        liveGroups = await botManager.fetchParticipatingGroups({ force: forceRefresh });
-      } catch (err) {
-        fetchError = err.message;
-        logger.warn({ err: err.message }, 'Failed to fetch participating WhatsApp groups');
-      }
+    if (!isConnected || !ownerPhone) {
+      return res.json({
+        groups: [],
+        groupMenuMessage: await getGroupMenuMessage(),
+        whatsappConnected: false,
+        ownerPhone: '',
+        mailerConfigured: isMailerConfigured(),
+        fetchError: null,
+      });
     }
 
-    const savedConfigs = getDbStatus().connected ? await GroupConfig.find().lean() : [];
+    try {
+      liveGroups = await botManager.fetchParticipatingGroups({ force: forceRefresh });
+    } catch (err) {
+      fetchError = err.message;
+      logger.warn({ err: err.message }, 'Failed to fetch participating WhatsApp groups');
+    }
+
+    const savedConfigs = getDbStatus().connected
+      ? await GroupConfig.find({ ownerPhone }).lean()
+      : [];
     const savedMap = new Map(savedConfigs.map((cfg) => [cfg.jid, cfg]));
     const merged = [];
-    const seen = new Set();
 
     for (const lg of liveGroups) {
-      seen.add(lg.jid);
       const saved = savedMap.get(lg.jid);
       merged.push({
         jid: lg.jid,
@@ -57,26 +69,12 @@ export function createGroupsRouter(botManager) {
       });
     }
 
-    for (const saved of savedConfigs) {
-      if (seen.has(saved.jid)) continue;
-      merged.push({
-        jid: saved.jid,
-        name: saved.name || saved.jid,
-        size: 0,
-        online: false,
-        enabled: Boolean(saved.enabled),
-        replyMode: saved.replyMode || 'dm',
-        showAllCandidates: saved.showAllCandidates !== false,
-        assignedCandidateIds: saved.assignedCandidateIds || [],
-        ccEmails: saved.ccEmails || [],
-      });
-    }
-
     const groupMenuMessage = await getGroupMenuMessage();
     res.json({
       groups: merged,
       groupMenuMessage,
-      whatsappConnected: botManager.getStatus().status === 'connected',
+      whatsappConnected: true,
+      ownerPhone,
       mailerConfigured: isMailerConfigured(),
       fetchError,
     });
@@ -133,11 +131,20 @@ export function createGroupsRouter(botManager) {
     ];
     const cleanCc = sanitizeEmailList(parsed.data.ccEmails);
 
+    const waStatus = botManager.getStatus();
+    const ownerPhone = waStatus.connectedUser?.phone || '';
+    if (waStatus.status !== 'connected' || !ownerPhone) {
+      return res.status(409).json({
+        error: 'WhatsApp must be connected to save settings for a group.',
+      });
+    }
+
     try {
       const updated = await GroupConfig.findOneAndUpdate(
-        { jid: groupJid },
+        { ownerPhone, jid: groupJid },
         {
           $set: {
+            ownerPhone,
             jid: groupJid,
             name: parsed.data.name || '',
             enabled: parsed.data.enabled,

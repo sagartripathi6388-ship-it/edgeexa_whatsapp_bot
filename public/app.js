@@ -478,7 +478,7 @@
 
     const warnings = [];
     if (!data.whatsappConnected) {
-      warnings.push('WhatsApp is not connected. Showing saved groups only — scan the QR code to fetch live groups.');
+      warnings.push('Connect WhatsApp via QR to view and manage groups for that account.');
     }
     if (!data.mailerConfigured) {
       warnings.push('Gmail SMTP is not configured yet (set SMTP_USER and SMTP_PASS in env to enable email delivery).');

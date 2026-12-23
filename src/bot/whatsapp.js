@@ -17,6 +17,7 @@ import { Candidate } from '../models/Candidate.js';
 import { GroupConfig } from '../models/GroupConfig.js';
 import { Lead } from '../models/Lead.js';
 import { Session } from '../models/Session.js';
+import { Settings } from '../models/Settings.js';
 import { renderCandidateListPng } from '../services/listImage.js';
 import { sendCandidateProfileEmail } from '../services/mailer.js';
 import { computeReplyDelayMs, handleBotMessage } from './flow.js';
@@ -459,11 +460,16 @@ export class WhatsAppBotManager {
       this.reconnectAttempts = 0;
 
       const id = this.sock?.user?.id || '';
+      const connectedPhone = jidToPhone(id ? jidNormalizedUser(id) : '');
       this.connectedUser = {
         id,
-        phone: jidToPhone(id ? jidNormalizedUser(id) : ''),
+        phone: connectedPhone,
         name: this.sock?.user?.name || this.sock?.authState?.creds?.me?.name || '',
       };
+      this.groupCache = { fetchedAt: 0, groups: [] };
+      this._syncConnectedAccount(connectedPhone).catch((err) => {
+        logger.warn({ err: err.message }, 'Connected account sync warning');
+      });
       this.startExpirySweep();
       logger.info({ phone: this.connectedUser.phone }, 'WhatsApp session connected');
       return;
@@ -509,6 +515,73 @@ export class WhatsAppBotManager {
           logger.error({ err: err.message }, 'WhatsApp reconnect attempt failed');
         });
       }, delayMs);
+    }
+  }
+
+  async _syncConnectedAccount(connectedPhone) {
+    if (!connectedPhone || !getDbStatus().connected) return;
+
+    const settings = await Settings.findOne({ key: 'default' })
+      .select('lastConnectedPhone')
+      .lean();
+    const prevPhone = settings?.lastConnectedPhone || '';
+
+    if (prevPhone && prevPhone !== connectedPhone) {
+      // Clear stale active sessions from the previous WhatsApp account so the new
+      // account never sends an expiry message to the previous account's chats.
+      const now = new Date();
+      const cleanupMs = this.config.sessionTtlHours * 60 * 60 * 1000;
+      const resetRes = await Session.updateMany(
+        { state: { $ne: 'NEW' } },
+        {
+          $set: {
+            state: 'NEW',
+            targetJid: '',
+            sourceGroupJid: '',
+            replyMode: 'dm',
+            requirement: EMPTY_REQUIREMENT,
+            matchedCandidateIds: [],
+            selectedCandidateIds: [],
+            includeInterviewSlots: false,
+            preferredInterviewSlot: '',
+            expiresAt: now,
+            cleanupAt: new Date(now.getTime() + cleanupMs),
+          },
+        },
+      );
+      logger.info(
+        { prevPhone, connectedPhone, resetSessions: resetRes.modifiedCount },
+        'Switched WhatsApp account; reset stale active sessions',
+      );
+    }
+
+    await Settings.findOneAndUpdate(
+      { key: 'default' },
+      { $set: { lastConnectedPhone: connectedPhone } },
+      { upsert: true },
+    );
+
+    // One-time backfill for legacy GroupConfig docs saved without ownerPhone:
+    // claim them ONLY if the group actually belongs to this connected account.
+    const legacyCount = await GroupConfig.countDocuments({
+      $or: [{ ownerPhone: '' }, { ownerPhone: { $exists: false } }],
+    });
+    if (legacyCount > 0 && this.status === 'connected' && this.sock) {
+      try {
+        const liveGroups = await this.fetchParticipatingGroups({ force: true });
+        const liveJids = liveGroups.map((g) => g.jid);
+        if (liveJids.length > 0) {
+          await GroupConfig.updateMany(
+            {
+              jid: { $in: liveJids },
+              $or: [{ ownerPhone: '' }, { ownerPhone: { $exists: false } }],
+            },
+            { $set: { ownerPhone: connectedPhone } },
+          );
+        }
+      } catch (err) {
+        logger.debug({ err: err.message }, 'Legacy group owner backfill skipped');
+      }
     }
   }
 
@@ -676,8 +749,13 @@ export class WhatsAppBotManager {
     let sendDmRedirectNotice = false;
     let explicitlyTriggeredInGroup = false;
 
+    const ownerPhone = this.connectedUser?.phone || '';
+
     if (fromGroup) {
-      groupConfig = await GroupConfig.findOne({ jid: remoteJid }).lean();
+      if (!ownerPhone) {
+        return;
+      }
+      groupConfig = await GroupConfig.findOne({ ownerPhone, jid: remoteJid }).lean();
       if (!groupConfig || !groupConfig.enabled) {
         return;
       }
@@ -729,8 +807,11 @@ export class WhatsAppBotManager {
       // If a DM reply continues a session that started inside a group (replyMode='dm'),
       // preserve that group's employee filter, menu text, and CC emails across the whole flow.
       let effectiveGroupConfig = groupConfig;
-      if (!fromGroup && activeSession?.sourceGroupJid) {
-        effectiveGroupConfig = await GroupConfig.findOne({ jid: activeSession.sourceGroupJid }).lean();
+      if (!fromGroup && activeSession?.sourceGroupJid && ownerPhone) {
+        effectiveGroupConfig = await GroupConfig.findOne({
+          ownerPhone,
+          jid: activeSession.sourceGroupJid,
+        }).lean();
       }
 
       const [candidates, rep, groupMenuMessage] = await Promise.all([
