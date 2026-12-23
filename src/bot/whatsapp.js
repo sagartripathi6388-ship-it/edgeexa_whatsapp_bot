@@ -12,12 +12,15 @@ import makeWASocket, {
 import QRCode from 'qrcode';
 import { getDbStatus } from '../config/db.js';
 import { logger, waLogger } from '../config/logger.js';
-import { getRepresentativeContact } from '../config/settings.js';
+import { getGroupMenuMessage, getRepresentativeContact } from '../config/settings.js';
 import { Candidate } from '../models/Candidate.js';
+import { GroupConfig } from '../models/GroupConfig.js';
 import { Lead } from '../models/Lead.js';
 import { Session } from '../models/Session.js';
+import { renderCandidateListPng } from '../services/listImage.js';
+import { sendCandidateProfileEmail } from '../services/mailer.js';
 import { computeReplyDelayMs, handleBotMessage } from './flow.js';
-import { matchesWakeWord } from './parser.js';
+import { matchesWakeWord, stripMentionIds } from './parser.js';
 
 const MAX_SEEN_IDS = 1000;
 const SEEN_TTL_MS = 5 * 60 * 1000;
@@ -25,6 +28,7 @@ const MAX_BACKOFF_MS = 30000;
 const EXPIRY_SWEEP_INTERVAL_MS = 10_000;
 const STALE_EXPIRY_SKIP_MS = 10 * 60 * 1000;
 const DELAY_GRACE_MS = 60_000;
+const GROUP_CACHE_TTL_MS = 30_000;
 
 const EMPTY_REQUIREMENT = {
   raw: '',
@@ -34,15 +38,21 @@ const EMPTY_REQUIREMENT = {
   role: '',
 };
 
-function extractIncomingText(message) {
-  if (!message || typeof message !== 'object') return '';
+function unwrapMessageContent(message) {
+  if (!message || typeof message !== 'object') return null;
   const type = getContentType(message);
-  if (!type) return '';
-
+  if (!type) return null;
   const content = message[type];
   if (type === 'ephemeralMessage' || type === 'viewOnceMessage' || type === 'viewOnceMessageV2') {
-    return extractIncomingText(content?.message);
+    return unwrapMessageContent(content?.message);
   }
+  return { type, content };
+}
+
+function extractIncomingText(message) {
+  const unwrapped = unwrapMessageContent(message);
+  if (!unwrapped) return '';
+  const { type, content } = unwrapped;
   if (type === 'conversation') return String(content || '');
   if (type === 'extendedTextMessage') return String(content?.text || '');
   if (type === 'imageMessage' || type === 'videoMessage' || type === 'documentMessage') {
@@ -55,6 +65,46 @@ function extractIncomingText(message) {
     return String(content?.title || content?.singleSelectReply?.selectedRowId || '');
   }
   return '';
+}
+
+function extractMentionedJids(message) {
+  const unwrapped = unwrapMessageContent(message);
+  if (!unwrapped || !unwrapped.content || typeof unwrapped.content !== 'object') {
+    return [];
+  }
+  const mentioned = unwrapped.content?.contextInfo?.mentionedJid;
+  return Array.isArray(mentioned) ? mentioned : [];
+}
+
+function normalizeBareId(jid) {
+  if (!jid || typeof jid !== 'string') return '';
+  const normalized = jidNormalizedUser(jid);
+  const [userPart, domain] = normalized.split('@');
+  if (!userPart || !domain) return '';
+  return `${userPart.split(':')[0]}@${domain}`;
+}
+
+function getBotBareIds(sock) {
+  return [sock?.user?.id, sock?.user?.lid]
+    .filter(Boolean)
+    .map((id) => normalizeBareId(id))
+    .filter(Boolean);
+}
+
+function getBotNumericIds(sock) {
+  return getBotBareIds(sock)
+    .map((id) => id.split('@')[0])
+    .filter(Boolean);
+}
+
+function isBotMentioned(msg, sock) {
+  const mentioned = extractMentionedJids(msg?.message);
+  if (mentioned.length === 0) return false;
+
+  const botIds = new Set(getBotBareIds(sock));
+  if (botIds.size === 0) return false;
+
+  return mentioned.some((jid) => botIds.has(normalizeBareId(jid)));
 }
 
 function jidToPhone(jid, altJid) {
@@ -72,6 +122,24 @@ function isDirectUserJid(jid) {
     return false;
   }
   return jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid');
+}
+
+function isGroupJid(jid) {
+  return typeof jid === 'string' && jid.endsWith('@g.us');
+}
+
+async function getScopedCandidates(groupConfig) {
+  if (!groupConfig || groupConfig.showAllCandidates !== false) {
+    return Candidate.find({ active: true }).lean();
+  }
+  const assigned = Array.isArray(groupConfig.assignedCandidateIds)
+    ? groupConfig.assignedCandidateIds.map((id) => String(id).trim().toUpperCase()).filter(Boolean)
+    : [];
+  // Never fall back to all candidates when Selected Only mode has 0 assigned IDs.
+  if (assigned.length === 0) {
+    return [];
+  }
+  return Candidate.find({ active: true, candidateId: { $in: assigned } }).lean();
 }
 
 export class WhatsAppBotManager {
@@ -93,17 +161,50 @@ export class WhatsAppBotManager {
     this.startPromise = null;
     this.seenMessageIds = new Map();
     this.userQueues = new Map();
+    this.groupCache = { fetchedAt: 0, groups: [] };
   }
 
   getStatus() {
+    const liveName =
+      this.connectedUser?.name ||
+      this.sock?.user?.name ||
+      this.sock?.authState?.creds?.me?.name ||
+      '';
     return {
       status: this.status,
       qrDataUrl: this.status === 'qr' ? this.qrDataUrl : null,
       qrUpdatedAt: this.status === 'qr' ? this.qrUpdatedAt : null,
-      connectedUser: this.status === 'connected' ? this.connectedUser : null,
+      connectedUser:
+        this.status === 'connected' && this.connectedUser
+          ? { ...this.connectedUser, name: liveName }
+          : null,
       lastError: this.lastError,
       reconnectAttempts: this.reconnectAttempts,
     };
+  }
+
+  async fetchParticipatingGroups({ force = false } = {}) {
+    if (this.status !== 'connected' || !this.sock) {
+      throw new Error('WhatsApp is not connected. Scan the QR code first.');
+    }
+
+    const now = Date.now();
+    if (!force && this.groupCache.groups.length > 0 && now - this.groupCache.fetchedAt < GROUP_CACHE_TTL_MS) {
+      return this.groupCache.groups;
+    }
+
+    const map = await this.sock.groupFetchAllParticipating();
+    const groups = Object.values(map || {})
+      .filter((g) => g?.id && isGroupJid(g.id))
+      .map((g) => ({
+        jid: g.id,
+        name: String(g.subject || 'Unnamed Group').trim(),
+        size: Number(g.size || (Array.isArray(g.participants) ? g.participants.length : 0)),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    this.groupCache = { fetchedAt: now, groups };
+    return groups;
   }
 
   async clearAuthDir() {
@@ -150,7 +251,7 @@ export class WhatsAppBotManager {
         state: { $ne: 'NEW' },
         expiresAt: { $lte: now },
       })
-        .select('_id jid expiresAt')
+        .select('_id jid targetJid replyMode expiresAt')
         .limit(25)
         .lean();
 
@@ -172,15 +273,30 @@ export class WhatsAppBotManager {
             {
               $set: {
                 state: 'NEW',
+                targetJid: '',
+                sourceGroupJid: '',
+                replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
+                selectedCandidateIds: [],
+                includeInterviewSlots: false,
+                preferredInterviewSlot: '',
                 cleanupAt: new Date(claimNow.getTime() + cleanupMs),
               },
             },
           ).lean();
 
           if (!claimed) {
-            // User replied before we claimed it — skip sending expiry message.
+            return;
+          }
+
+          // Do not spam noisy expiry messages inside WhatsApp groups.
+          if (
+            claimed.replyMode === 'group' ||
+            isGroupJid(claimed.targetJid || claimed.jid) ||
+            String(claimed.jid || '').includes('@g.us')
+          ) {
+            logger.info({ jid: doc.jid }, 'Silently expired inactive group session');
             return;
           }
 
@@ -190,11 +306,16 @@ export class WhatsAppBotManager {
             return;
           }
 
+          const notifyJid = claimed.targetJid || claimed.jid;
+          if (!isDirectUserJid(notifyJid)) {
+            return;
+          }
+
           try {
-            await sock.sendMessage(doc.jid, { text: this.config.sessionTimeoutMessage });
-            logger.info({ jid: doc.jid }, 'Sent session expiry Thank You message');
+            await sock.sendMessage(notifyJid, { text: this.config.sessionTimeoutMessage });
+            logger.info({ jid: notifyJid }, 'Sent session expiry Thank You message');
           } catch (err) {
-            logger.warn({ err: err.message, jid: doc.jid }, 'Failed to send session expiry message');
+            logger.warn({ err: err.message, jid: notifyJid }, 'Failed to send session expiry message');
           }
         });
       }
@@ -207,7 +328,6 @@ export class WhatsAppBotManager {
     if (!msgId) return false;
     const now = Date.now();
 
-    // Evict stale entries and bound memory footprint.
     if (this.seenMessageIds.size >= MAX_SEEN_IDS) {
       for (const [id, ts] of this.seenMessageIds) {
         if (now - ts > SEEN_TTL_MS || this.seenMessageIds.size >= MAX_SEEN_IDS) {
@@ -285,6 +405,12 @@ export class WhatsAppBotManager {
     this.sock = sock;
 
     sock.ev.on('creds.update', () => {
+      if (this.sock === sock && this.connectedUser) {
+        const updatedName = sock?.user?.name || sock?.authState?.creds?.me?.name || '';
+        if (updatedName && updatedName !== this.connectedUser.name) {
+          this.connectedUser.name = updatedName;
+        }
+      }
       saveCreds().catch((err) => {
         logger.error({ err: err.message }, 'Failed to save WhatsApp credentials');
       });
@@ -336,7 +462,7 @@ export class WhatsAppBotManager {
       this.connectedUser = {
         id,
         phone: jidToPhone(id ? jidNormalizedUser(id) : ''),
-        name: this.sock?.user?.name || '',
+        name: this.sock?.user?.name || this.sock?.authState?.creds?.me?.name || '',
       };
       this.startExpirySweep();
       logger.info({ phone: this.connectedUser.phone }, 'WhatsApp session connected');
@@ -349,6 +475,7 @@ export class WhatsAppBotManager {
       this.qrDataUrl = null;
       this.qrUpdatedAt = null;
       this.connectedUser = null;
+      this.groupCache = { fetchedAt: 0, groups: [] };
 
       if (this.stopping) {
         this.status = 'disconnected';
@@ -385,9 +512,124 @@ export class WhatsAppBotManager {
     }
   }
 
+  async _sendReplies({ sock, targetJid, replies, quotedMsg, mentionJid, candidates }) {
+    const baseOptions = quotedMsg ? { quoted: quotedMsg } : undefined;
+    const mentionList = mentionJid && isGroupJid(targetJid) ? [mentionJid] : undefined;
+
+    for (const reply of replies) {
+      if (this.stopping || this.sock !== sock) {
+        return;
+      }
+
+      const waitMs = computeReplyDelayMs(reply);
+      logger.debug(
+        { jid: targetJid, replyType: reply.type, waitMs },
+        'Applying reply delay before sending WhatsApp message',
+      );
+
+      try {
+        await sock.sendPresenceUpdate('composing', targetJid);
+      } catch (err) {
+        logger.debug({ err: err.message }, 'Typing presence update failed');
+      }
+
+      try {
+        await delay(waitMs, undefined, { signal: this.delayAbortController.signal });
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          return;
+        }
+        throw err;
+      }
+
+      if (this.stopping || this.sock !== sock) {
+        return;
+      }
+
+      try {
+        if (reply.type === 'full_list_image') {
+          try {
+            const pngBuffer = renderCandidateListPng(candidates, { heading: reply.heading });
+            await sock.sendMessage(
+              targetJid,
+              {
+                image: pngBuffer,
+                mimetype: 'image/png',
+                caption: reply.caption,
+                ...(mentionList ? { mentions: mentionList } : {}),
+              },
+              baseOptions,
+            );
+          } catch (err) {
+            logger.error({ err: err.message }, 'Failed to render/send full list PNG');
+            const fallbackLines = candidates
+              .map(
+                (c) =>
+                  `• *${c.candidateId}* — ${c.title || c.roleLabel || 'Specialist'} | ${(c.modules || []).join(', ')} | ${c.serviceNowExperience || `${c.experienceYearsMin}+ yrs`}`,
+              )
+              .join('\n');
+            await sock.sendMessage(
+              targetJid,
+              {
+                text: `${reply.heading || 'Available Profiles'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
+                ...(mentionList ? { mentions: mentionList } : {}),
+              },
+              baseOptions,
+            );
+          }
+        } else if (reply.type === 'image') {
+          try {
+            await sock.sendMessage(
+              targetJid,
+              {
+                image: { url: reply.url },
+                caption: reply.caption,
+                ...(mentionList ? { mentions: mentionList } : {}),
+              },
+              baseOptions,
+            );
+          } catch (err) {
+            logger.error(
+              { err: err.message, candidateId: reply.candidateId },
+              'Failed to send candidate CV image on WhatsApp',
+            );
+            await sock.sendMessage(
+              targetJid,
+              {
+                text: `We could not load the CV image for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
+                ...(mentionList ? { mentions: mentionList } : {}),
+              },
+              baseOptions,
+            );
+          }
+        } else if (reply.type === 'text' && reply.text) {
+          await sock.sendMessage(
+            targetJid,
+            {
+              text: reply.text,
+              ...(mentionList ? { mentions: mentionList } : {}),
+            },
+            baseOptions,
+          );
+        }
+      } finally {
+        try {
+          await sock.sendPresenceUpdate('paused', targetJid);
+        } catch {
+          // Non-critical cleanup
+        }
+      }
+    }
+  }
+
   async _handleIncomingMessage(sock, msg) {
     const remoteJid = msg?.key?.remoteJid;
-    if (!remoteJid || msg?.key?.fromMe || !isDirectUserJid(remoteJid)) {
+    if (!remoteJid || msg?.key?.fromMe) {
+      return;
+    }
+
+    const fromGroup = isGroupJid(remoteJid);
+    if (!fromGroup && !isDirectUserJid(remoteJid)) {
       return;
     }
 
@@ -396,32 +638,87 @@ export class WhatsAppBotManager {
       return;
     }
 
-    const text = extractIncomingText(msg.message).trim();
-    if (!text) {
+    const rawText = extractIncomingText(msg.message).trim();
+    const mentioned = fromGroup ? isBotMentioned(msg, sock) : false;
+    if (!rawText && !mentioned) {
       return;
     }
+    const text = fromGroup && mentioned ? stripMentionIds(rawText, getBotNumericIds(sock)) : rawText;
 
-    const sessionJid = remoteJid;
-    const phone = jidToPhone(remoteJid, msg?.key?.remoteJidAlt);
     const pushName = String(msg?.pushName || '').trim().slice(0, 120);
 
-    await this.enqueueForJid(sessionJid, async () => {
-      if (!getDbStatus().connected) {
-        if (!matchesWakeWord(text, this.config.wakeWords)) {
-          return;
-        }
-        logger.warn({ jid: sessionJid }, 'Skipping bot reply because MongoDB is disconnected');
+    // Resolve sender identity cleanly (prefer @s.whatsapp.net alt JID when available).
+    const rawParticipant = fromGroup ? msg?.key?.participant : remoteJid;
+    const altParticipant = fromGroup ? msg?.key?.participantAlt : msg?.key?.remoteJidAlt;
+    if (!rawParticipant) {
+      return;
+    }
+    const senderJid =
+      typeof altParticipant === 'string' && altParticipant.endsWith('@s.whatsapp.net')
+        ? altParticipant
+        : rawParticipant;
+    const phone = jidToPhone(rawParticipant, altParticipant);
+
+    // In groups, ignore silently when DB is offline (never spam unconfigured groups).
+    if (!getDbStatus().connected) {
+      if (!fromGroup && matchesWakeWord(text, this.config.wakeWords)) {
         await sock.sendMessage(remoteJid, {
           text: 'Our service is temporarily unavailable. Please try again in a moment.',
         });
+      }
+      return;
+    }
+
+    let groupConfig = null;
+    let sessionKey = senderJid;
+    let targetReplyJid = remoteJid;
+    let replyMode = 'dm';
+    let sendDmRedirectNotice = false;
+    let explicitlyTriggeredInGroup = false;
+
+    if (fromGroup) {
+      groupConfig = await GroupConfig.findOne({ jid: remoteJid }).lean();
+      if (!groupConfig || !groupConfig.enabled) {
         return;
       }
 
+      const hasWake = matchesWakeWord(text, this.config.wakeWords);
+      explicitlyTriggeredInGroup = mentioned || hasWake;
+      replyMode = groupConfig.replyMode === 'group' ? 'group' : 'dm';
+
+      if (replyMode === 'dm') {
+        if (!explicitlyTriggeredInGroup) {
+          return;
+        }
+        targetReplyJid = senderJid;
+        sessionKey = senderJid;
+        sendDmRedirectNotice = true;
+      } else {
+        targetReplyJid = remoteJid;
+        sessionKey = `${remoteJid}::${senderJid}`;
+        if (!explicitlyTriggeredInGroup) {
+          // Allow follow-up replies ("1", "2", "EMP-103", slot, email) without re-tagging
+          // only while this sender already has an active session in this group.
+          const existingGroupSession = await Session.findOne({
+            jid: sessionKey,
+            state: { $ne: 'NEW' },
+            expiresAt: { $gt: new Date() },
+          })
+            .select('_id')
+            .lean();
+          if (!existingGroupSession) {
+            return;
+          }
+        }
+      }
+    }
+
+    await this.enqueueForJid(sessionKey, async () => {
       const now = Date.now();
       const timeoutMs = (this.config.sessionTimeoutSeconds || 120) * 1000;
       const cleanupMs = this.config.sessionTtlHours * 60 * 60 * 1000;
 
-      const existingSession = await Session.findOne({ jid: sessionJid }).lean();
+      const existingSession = await Session.findOne({ jid: sessionKey }).lean();
       const activeSession =
         existingSession &&
         existingSession.state !== 'NEW' &&
@@ -429,12 +726,20 @@ export class WhatsAppBotManager {
           ? existingSession
           : null;
 
-      const [candidates, rep] = await Promise.all([
-        Candidate.find({ active: true }).lean(),
+      // If a DM reply continues a session that started inside a group (replyMode='dm'),
+      // preserve that group's employee filter, menu text, and CC emails across the whole flow.
+      let effectiveGroupConfig = groupConfig;
+      if (!fromGroup && activeSession?.sourceGroupJid) {
+        effectiveGroupConfig = await GroupConfig.findOne({ jid: activeSession.sourceGroupJid }).lean();
+      }
+
+      const [candidates, rep, groupMenuMessage] = await Promise.all([
+        getScopedCandidates(effectiveGroupConfig),
         getRepresentativeContact(this.config.rep),
+        effectiveGroupConfig ? getGroupMenuMessage() : Promise.resolve(''),
       ]);
 
-      const { ignore, nextSession, replies, lead } = handleBotMessage({
+      const { ignore, nextSession, replies, lead, emailAction } = handleBotMessage({
         session: activeSession,
         text,
         candidates,
@@ -443,6 +748,10 @@ export class WhatsAppBotManager {
           wakeWords: this.config.wakeWords,
           showNameInSummary: this.config.showNameInSummary,
           maxProfilesPerSearch: this.config.maxProfilesPerSearch,
+          groupTriggered: explicitlyTriggeredInGroup,
+          isGroupSession: Boolean(effectiveGroupConfig),
+          groupName: effectiveGroupConfig?.name || '',
+          groupMenuMessage,
         },
       });
 
@@ -450,17 +759,25 @@ export class WhatsAppBotManager {
         return;
       }
 
-      // Persist updated conversation state.
-      // Give active sessions temporary grace during the 5s/10s typing delay; refresh after sending.
+      const sourceGroupJid = effectiveGroupConfig?.jid || '';
+      const groupName = effectiveGroupConfig?.name || '';
+      const finalReplyMode = fromGroup ? replyMode : activeSession?.replyMode || 'dm';
+
       if (nextSession.state === 'NEW') {
         if (existingSession) {
           await Session.findOneAndUpdate(
-            { jid: sessionJid },
+            { jid: sessionKey },
             {
               $set: {
                 state: 'NEW',
+                targetJid: '',
+                sourceGroupJid: '',
+                replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
+                selectedCandidateIds: [],
+                includeInterviewSlots: false,
+                preferredInterviewSlot: '',
                 expiresAt: new Date(now),
                 cleanupAt: new Date(now + cleanupMs),
               },
@@ -469,12 +786,18 @@ export class WhatsAppBotManager {
         }
       } else {
         await Session.findOneAndUpdate(
-          { jid: sessionJid },
+          { jid: sessionKey },
           {
             $set: {
               state: nextSession.state,
+              targetJid: targetReplyJid,
+              sourceGroupJid,
+              replyMode: finalReplyMode,
               requirement: nextSession.requirement,
               matchedCandidateIds: nextSession.matchedCandidateIds,
+              selectedCandidateIds: nextSession.selectedCandidateIds || [],
+              includeInterviewSlots: Boolean(nextSession.includeInterviewSlots),
+              preferredInterviewSlot: nextSession.preferredInterviewSlot || '',
               expiresAt: new Date(now + timeoutMs + DELAY_GRACE_MS),
               cleanupAt: new Date(now + cleanupMs),
             },
@@ -483,13 +806,14 @@ export class WhatsAppBotManager {
         );
       }
 
-      // Persist lead event before sending closing replies so nothing is lost on transient send failure.
       if (lead) {
         await Lead.create({
           type: lead.type,
           phone,
-          jid: sessionJid,
+          jid: senderJid,
           pushName,
+          groupJid: sourceGroupJid,
+          groupName,
           requirement: lead.requirement,
           candidateIds: lead.candidateIds,
           queryText: lead.queryText,
@@ -497,69 +821,100 @@ export class WhatsAppBotManager {
         });
       }
 
-      for (const reply of replies) {
-        if (this.stopping || this.sock !== sock) {
-          return;
-        }
-
-        const waitMs = computeReplyDelayMs(reply);
-        logger.debug(
-          { jid: remoteJid, replyType: reply.type, waitMs },
-          'Applying reply delay before sending WhatsApp message',
-        );
-
+      if (sendDmRedirectNotice) {
         try {
-          await sock.sendPresenceUpdate('composing', remoteJid);
+          const senderTag = rawParticipant.split('@')[0].split(':')[0];
+          await sock.sendMessage(
+            remoteJid,
+            {
+              text: `@${senderTag} Please check your DM! I have sent the details to you privately.`,
+              mentions: [rawParticipant],
+            },
+            { quoted: msg },
+          );
         } catch (err) {
-          logger.debug({ err: err.message }, 'Typing presence update failed');
-        }
-
-        try {
-          await delay(waitMs, undefined, { signal: this.delayAbortController.signal });
-        } catch (err) {
-          if (err?.name === 'AbortError') {
-            return;
-          }
-          throw err;
-        }
-
-        if (this.stopping || this.sock !== sock) {
-          return;
-        }
-
-        try {
-          if (reply.type === 'image') {
-            try {
-              await sock.sendMessage(remoteJid, {
-                image: { url: reply.url },
-                caption: reply.caption,
-              });
-            } catch (err) {
-              logger.error(
-                { err: err.message, candidateId: reply.candidateId },
-                'Failed to send candidate CV image on WhatsApp',
-              );
-              await sock.sendMessage(remoteJid, {
-                text: `We could not load the CV image for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
-              });
-            }
-          } else if (reply.type === 'text' && reply.text) {
-            await sock.sendMessage(remoteJid, { text: reply.text });
-          }
-        } finally {
-          try {
-            await sock.sendPresenceUpdate('paused', remoteJid);
-          } catch {
-            // Non-critical cleanup
-          }
+          logger.warn({ err: err.message }, 'Failed to send DM redirect notice in group');
         }
       }
 
-      // Start the 2-minute inactivity clock once the bot finishes sending its reply.
+      const outgoingReplies = [...replies];
+
+      if (emailAction) {
+        const candidateMap = new Map(
+          candidates.map((c) => [String(c.candidateId).toUpperCase(), c]),
+        );
+        const selectedCandidates = (emailAction.candidateIds || [])
+          .map((id) => candidateMap.get(String(id).toUpperCase()))
+          .filter(Boolean);
+
+        const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
+          ? effectiveGroupConfig.ccEmails
+          : [];
+
+        const emailResult = await sendCandidateProfileEmail({
+          to: emailAction.to,
+          ccEmails,
+          candidates: selectedCandidates,
+          groupName,
+          includeInterviewSlots: emailAction.includeInterviewSlots,
+          preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
+        });
+
+        await Lead.create({
+          type: emailAction.includeInterviewSlots ? 'INTERVIEW_REQUEST' : 'EMAIL_CV_REQUEST',
+          phone,
+          jid: senderJid,
+          pushName,
+          groupJid: sourceGroupJid,
+          groupName,
+          email: emailAction.to,
+          ccEmails: emailResult.ccEmails || ccEmails,
+          includeInterviewSlots: emailAction.includeInterviewSlots,
+          preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
+          emailStatus: emailResult.status,
+          requirement: emailAction.requirement || EMPTY_REQUIREMENT,
+          candidateIds: selectedCandidates.map((c) => c.candidateId),
+          queryText: '',
+          status: 'NEW',
+        });
+
+        const footer = `_Thank you for connecting with EdgeExa! Send *${emailAction.primaryWakeWord || 'edgeexa'}* anytime to start again._`;
+        if (emailResult.status === 'SENT') {
+          outgoingReplies.push({
+            type: 'text',
+            text: [
+              emailAction.includeInterviewSlots
+                ? `We have emailed the employee details, CV, and your requested interview slot (*${emailAction.preferredInterviewSlot}*) to *${emailAction.to}*.`
+                : `We have emailed the employee details and CV to *${emailAction.to}*.`,
+              '',
+              footer,
+            ].join('\n'),
+          });
+        } else {
+          outgoingReplies.push({
+            type: 'text',
+            text: [
+              `We noted your email (*${emailAction.to}*), and our representative will share the requested details shortly.`,
+              '',
+              footer,
+            ].join('\n'),
+          });
+        }
+      }
+
+      await this._sendReplies({
+        sock,
+        targetJid: targetReplyJid,
+        replies: outgoingReplies,
+        quotedMsg: fromGroup && replyMode === 'group' ? msg : null,
+        mentionJid: fromGroup && replyMode === 'group' ? rawParticipant : null,
+        candidates,
+      });
+
       if (nextSession.state !== 'NEW' && !this.stopping && this.sock === sock) {
         const sentAt = Date.now();
         await Session.findOneAndUpdate(
-          { jid: sessionJid, state: nextSession.state },
+          { jid: sessionKey, state: nextSession.state },
           {
             $set: {
               expiresAt: new Date(sentAt + timeoutMs),
@@ -614,6 +969,7 @@ export class WhatsAppBotManager {
     this.qrDataUrl = null;
     this.qrUpdatedAt = null;
     this.connectedUser = null;
+    this.groupCache = { fetchedAt: 0, groups: [] };
     this.reconnectAttempts = 0;
     this.lastError = null;
   }

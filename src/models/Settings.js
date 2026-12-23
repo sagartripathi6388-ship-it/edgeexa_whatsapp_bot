@@ -14,7 +14,8 @@ const repContactSubSchema = new mongoose.Schema(
 const settingsSchema = new mongoose.Schema(
   {
     key: { type: String, required: true, unique: true, default: 'default' },
-    rep: { type: repContactSubSchema, required: true },
+    rep: { type: repContactSubSchema, required: false },
+    groupMenuMessage: { type: String, default: '', trim: true, maxlength: 1500 },
   },
   {
     timestamps: true,

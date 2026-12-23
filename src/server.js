@@ -9,8 +9,10 @@ import { logger } from './config/logger.js';
 import { checkSameOrigin, requireAuth } from './middleware/auth.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createCandidatesRouter } from './routes/candidates.js';
+import { createGroupsRouter } from './routes/groups.js';
 import { createLeadsRouter } from './routes/leads.js';
 import { createWhatsAppRouter } from './routes/whatsapp.js';
+import { configureMailer, isMailerConfigured } from './services/mailer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '..', 'public');
@@ -26,6 +28,7 @@ async function bootstrap() {
   }
 
   configureCloudinary(config.cloudinaryUrl, config.cloudinaryFolder);
+  configureMailer(config.smtp);
 
   if (config.mongoUri) {
     try {
@@ -71,6 +74,7 @@ async function bootstrap() {
       ok: true,
       db: getDbStatus(),
       cloudinaryConfigured: isCloudinaryConfigured(),
+      mailerConfigured: isMailerConfigured(),
       whatsappStatus: botManager.getStatus().status,
       adminConfigured: Boolean(config.adminPassword),
     });
@@ -82,6 +86,7 @@ async function bootstrap() {
   const authGate = requireAuth(config);
   app.use('/api/whatsapp', authGate, createWhatsAppRouter(botManager, config));
   app.use('/api/candidates', authGate, createCandidatesRouter());
+  app.use('/api/groups', authGate, createGroupsRouter(botManager));
   app.use('/api/leads', authGate, createLeadsRouter());
 
   app.use('/api', (req, res) => {

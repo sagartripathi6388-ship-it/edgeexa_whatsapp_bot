@@ -40,6 +40,7 @@
           <span id="health-wa" class="pill pill-muted">WhatsApp: —</span>
           <span id="health-db" class="pill pill-muted">MongoDB: —</span>
           <span id="health-cloud" class="pill pill-muted">Cloudinary: —</span>
+          <span id="health-mail" class="pill pill-muted">Email: —</span>
           <button id="btn-admin-logout" class="btn btn-ghost btn-sm" type="button">Sign Out</button>
         </div>
       </header>
@@ -47,6 +48,7 @@
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="whatsapp" type="button">WhatsApp Login (QR)</button>
         <button class="tab" data-tab="candidates" type="button">Employees &amp; CVs</button>
+        <button class="tab" data-tab="groups" type="button">Groups</button>
         <button class="tab" data-tab="leads" type="button">Leads &amp; Support</button>
       </nav>
 
@@ -237,17 +239,54 @@
           <div id="candidates-list" class="candidate-grid"></div>
         </section>
 
-        <!-- TAB 3: LEADS -->
+        <!-- TAB 3: GROUPS -->
+        <section id="tab-groups" class="tab-panel hidden">
+          <div class="section-header">
+            <div>
+              <h2>WhatsApp Groups</h2>
+              <p class="muted">
+                Enable specific groups, choose whether replies go in the group or via DM, assign employees dynamically or selectively, and set CC emails for interview slot emails.
+              </p>
+            </div>
+            <button id="btn-refresh-groups" class="btn btn-primary btn-sm" type="button">Refresh Groups</button>
+          </div>
+          <div id="groups-status-note" class="alert hidden"></div>
+
+          <details class="card advanced-box" style="margin-bottom: 16px">
+            <summary>Common Group Menu Message (applies to all enabled groups)</summary>
+            <p class="muted" style="margin: 0 0 10px">
+              Leave blank to use the built-in 2-option default. Keep option <strong>1 = Full List</strong> and <strong>2 = Specific Profile</strong> so replies match the bot flow.
+            </p>
+            <form id="common-group-menu-form" novalidate>
+              <textarea
+                id="common-group-menu-input"
+                rows="4"
+                maxlength="1500"
+                placeholder="Welcome to *EdgeExa*! How can we help you?&#10;&#10;1. Full List&#10;2. Specific Profile&#10;&#10;_Reply with 1 or 2._"
+              ></textarea>
+              <div id="common-group-menu-error" class="alert alert-error hidden" style="margin-top: 8px"></div>
+              <div class="actions-row" style="margin-top: 10px">
+                <button type="submit" id="btn-save-common-menu" class="btn btn-primary btn-sm">Save Common Menu</button>
+              </div>
+            </form>
+          </details>
+
+          <div id="groups-list" class="groups-stack"></div>
+        </section>
+
+        <!-- TAB 4: LEADS -->
         <section id="tab-leads" class="tab-panel hidden">
           <div class="section-header">
             <div>
               <h2>Captured Leads &amp; Support Queries</h2>
-              <p class="muted">CV requests, assistance callbacks, support inquiries, and unmatched searches from WhatsApp.</p>
+              <p class="muted">CV requests, email/interview requests, assistance callbacks, support inquiries, and unmatched searches from WhatsApp.</p>
             </div>
             <div class="actions-row">
               <select id="lead-filter-type" class="select">
                 <option value="">All Types</option>
                 <option value="CV_REQUEST">CV Requests</option>
+                <option value="INTERVIEW_REQUEST">Interview Slot Emails</option>
+                <option value="EMAIL_CV_REQUEST">CV Emails</option>
                 <option value="NEED_ASSISTANCE">Need Assistance</option>
                 <option value="HELP_SUPPORT">Help &amp; Support</option>
                 <option value="CONTACT_US">Contact Us</option>
@@ -275,6 +314,39 @@
           </div>
         </section>
       </main>
+    </div>
+
+    <!-- Shared searchable modal for assigning employees to a group (scales to 100+ employees) -->
+    <div id="emp-picker-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="emp-picker-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h3 id="emp-picker-title">Assign Employees</h3>
+            <span id="emp-picker-subtitle" class="muted"></span>
+          </div>
+          <button id="btn-picker-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close">✕</button>
+        </div>
+
+        <div class="picker-toolbar">
+          <input type="text" id="emp-picker-search" placeholder="Search by ID, name, specialty, or module…" autocomplete="off" />
+          <div id="emp-picker-modules" class="chip-row"></div>
+          <div class="picker-bulk-row">
+            <span id="emp-picker-count" class="muted">Selected: 0 / 0</span>
+            <div class="actions-row">
+              <button id="btn-picker-select-visible" class="btn btn-ghost btn-sm" type="button">Select Visible</button>
+              <button id="btn-picker-clear-visible" class="btn btn-ghost btn-sm" type="button">Clear Visible</button>
+              <button id="btn-picker-clear-all" class="btn btn-danger btn-sm" type="button">Clear All</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="emp-picker-list" class="picker-list"></div>
+
+        <div class="modal-footer">
+          <button id="btn-picker-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+          <button id="btn-picker-apply" class="btn btn-primary btn-sm" type="button">Apply Selection</button>
+        </div>
+      </div>
     </div>
 
     <script src="/app.js"></script>

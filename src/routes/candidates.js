@@ -7,6 +7,7 @@ import { getDbStatus } from '../config/db.js';
 import { logger } from '../config/logger.js';
 import { isSafeHttpsUrl } from '../bot/flow.js';
 import { Candidate } from '../models/Candidate.js';
+import { GroupConfig } from '../models/GroupConfig.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -292,6 +293,11 @@ export function createCandidatesRouter() {
     if (deleted.cvImagePublicId) {
       await deleteImage(deleted.cvImagePublicId);
     }
+
+    await GroupConfig.updateMany(
+      { assignedCandidateIds: deleted.candidateId },
+      { $pull: { assignedCandidateIds: deleted.candidateId } },
+    );
 
     return res.json({ ok: true, candidateId: deleted.candidateId });
   });

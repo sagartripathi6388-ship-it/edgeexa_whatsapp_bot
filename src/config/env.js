@@ -34,6 +34,11 @@ const envSchema = z.object({
   REP_PHONE: z.string().trim().default('+91-XXXXXXXXXX'),
   REP_EMAIL: z.string().trim().default('contact@edgeexa.example'),
   REP_HOURS: z.string().trim().default('Mon-Fri, 9:30 AM - 6:30 PM IST'),
+  SMTP_HOST: z.string().trim().default('smtp.gmail.com'),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+  SMTP_USER: z.string().trim().default(''),
+  SMTP_PASS: z.string().default(''),
+  MAIL_FROM: z.string().trim().default(''),
 });
 
 export function loadEnv(source = process.env) {
@@ -94,6 +99,13 @@ export function loadEnv(source = process.env) {
       phone: data.REP_PHONE,
       email: data.REP_EMAIL,
       hours: data.REP_HOURS,
+    },
+    smtp: {
+      host: data.SMTP_HOST,
+      port: data.SMTP_PORT,
+      user: data.SMTP_USER,
+      pass: data.SMTP_PASS,
+      from: data.MAIL_FROM || data.SMTP_USER,
     },
   };
 }
