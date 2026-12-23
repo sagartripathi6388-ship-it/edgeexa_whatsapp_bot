@@ -64,5 +64,3 @@ services:
         sync: false
       - key: SMTP_PASS
         sync: false
-      - key: MAIL_FROM
-        sync: false

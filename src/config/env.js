@@ -38,7 +38,6 @@ const envSchema = z.object({
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
   SMTP_USER: z.string().trim().default(''),
   SMTP_PASS: z.string().default(''),
-  MAIL_FROM: z.string().trim().default(''),
 });
 
 export function loadEnv(source = process.env) {
@@ -105,7 +104,6 @@ export function loadEnv(source = process.env) {
       port: data.SMTP_PORT,
       user: data.SMTP_USER,
       pass: data.SMTP_PASS,
-      from: data.MAIL_FROM || data.SMTP_USER,
     },
   };
 }

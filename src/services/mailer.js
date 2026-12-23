@@ -6,7 +6,7 @@ const MAX_CV_FETCH_BYTES = 5 * 1024 * 1024;
 const CV_FETCH_TIMEOUT_MS = 10_000;
 
 let transporter = null;
-let mailFrom = '';
+let smtpUser = '';
 
 export function isValidEmail(value) {
   if (typeof value !== 'string') return false;
@@ -40,7 +40,7 @@ export function escapeHtml(value) {
 export function configureMailer(smtpConfig) {
   if (!smtpConfig?.user || !smtpConfig?.pass) {
     transporter = null;
-    mailFrom = '';
+    smtpUser = '';
     logger.warn('SMTP_USER / SMTP_PASS not set. Email sending (CV & interview slots) is disabled.');
     return false;
   }
@@ -55,12 +55,12 @@ export function configureMailer(smtpConfig) {
       pass: smtpConfig.pass,
     },
   });
-  mailFrom = smtpConfig.from || smtpConfig.user;
+  smtpUser = smtpConfig.user;
   return true;
 }
 
 export function isMailerConfigured() {
-  return Boolean(transporter && mailFrom);
+  return Boolean(transporter && smtpUser);
 }
 
 async function fetchCvAttachment(candidate, cid) {
@@ -233,7 +233,7 @@ export async function sendCandidateProfileEmail({
 
   try {
     const info = await transporter.sendMail({
-      from: mailFrom,
+      from: smtpUser,
       to: cleanTo,
       cc: ccList.length > 0 ? ccList : undefined,
       subject,
