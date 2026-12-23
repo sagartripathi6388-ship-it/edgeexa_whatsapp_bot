@@ -4,9 +4,11 @@ import { logger } from '../config/logger.js';
 
 const MAX_CV_FETCH_BYTES = 5 * 1024 * 1024;
 const CV_FETCH_TIMEOUT_MS = 10_000;
+const BRIDGE_TIMEOUT_MS = 20_000;
 
 let transporter = null;
 let smtpUser = '';
+let bridgeConfig = null;
 
 export function isValidEmail(value) {
   if (typeof value !== 'string') return false;
@@ -37,11 +39,31 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-export function configureMailer(smtpConfig) {
+export function configureMailer(smtpConfig, gmailBridgeConfig) {
+  bridgeConfig = null;
+  transporter = null;
+  smtpUser = '';
+
+  if (gmailBridgeConfig?.url && gmailBridgeConfig?.secret) {
+    let parsed;
+    try {
+      parsed = new URL(gmailBridgeConfig.url);
+    } catch {
+      throw new Error('GMAIL_BRIDGE_URL must be a valid https:// URL.');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('GMAIL_BRIDGE_URL must use https://.');
+    }
+    bridgeConfig = {
+      url: gmailBridgeConfig.url.trim(),
+      secret: gmailBridgeConfig.secret,
+    };
+    logger.info('Configured Google Apps Script HTTPS email bridge (port 443)');
+    return true;
+  }
+
   if (!smtpConfig?.user || !smtpConfig?.pass) {
-    transporter = null;
-    smtpUser = '';
-    logger.warn('SMTP_USER / SMTP_PASS not set. Email sending (CV & interview slots) is disabled.');
+    logger.warn('Neither GMAIL_BRIDGE_URL/SECRET nor SMTP_USER/SMTP_PASS is set. Email sending is disabled.');
     return false;
   }
 
@@ -50,6 +72,9 @@ export function configureMailer(smtpConfig) {
     host: smtpConfig.host || 'smtp.gmail.com',
     port,
     secure: port === 465,
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
     auth: {
       user: smtpConfig.user,
       pass: smtpConfig.pass,
@@ -60,7 +85,7 @@ export function configureMailer(smtpConfig) {
 }
 
 export function isMailerConfigured() {
-  return Boolean(transporter && smtpUser);
+  return Boolean(bridgeConfig || (transporter && smtpUser));
 }
 
 async function fetchCvAttachment(candidate, cid) {
@@ -219,7 +244,9 @@ export async function sendCandidateProfileEmail({
     const att = await fetchCvAttachment(c, cid);
     if (att) {
       attachments.push(att);
-      attachmentCids.set(String(c.candidateId).toUpperCase(), cid);
+      if (!bridgeConfig) {
+        attachmentCids.set(String(c.candidateId).toUpperCase(), cid);
+      }
     }
   }
 
@@ -231,6 +258,44 @@ export async function sendCandidateProfileEmail({
     attachmentCids,
   });
 
+  if (bridgeConfig) {
+    try {
+      const res = await fetch(bridgeConfig.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
+        body: JSON.stringify({
+          secret: bridgeConfig.secret,
+          to: cleanTo,
+          cc: ccList,
+          subject,
+          text,
+          html,
+          attachments: attachments.map((a) => ({
+            filename: a.filename,
+            contentType: a.contentType,
+            contentBase64: a.content.toString('base64'),
+          })),
+        }),
+      });
+      const rawBody = await res.text();
+      let payload = {};
+      try {
+        payload = JSON.parse(rawBody);
+      } catch {
+        throw new Error(`Unexpected response from email bridge (HTTP ${res.status})`);
+      }
+      if (!res.ok || payload?.ok !== true) {
+        throw new Error(payload?.error || `Email bridge failed (HTTP ${res.status})`);
+      }
+      logger.info({ to: cleanTo, ccCount: ccList.length, via: 'apps-script' }, 'Sent candidate email');
+      return { status: 'SENT', ccEmails: ccList };
+    } catch (err) {
+      logger.error({ err: err.message, to: cleanTo, via: 'apps-script' }, 'Failed to send candidate email');
+      return { status: 'FAILED', error: err.message, ccEmails: ccList };
+    }
+  }
+
   try {
     const info = await transporter.sendMail({
       from: smtpUser,
@@ -241,10 +306,10 @@ export async function sendCandidateProfileEmail({
       html,
       attachments,
     });
-    logger.info({ to: cleanTo, ccCount: ccList.length, messageId: info.messageId }, 'Sent candidate email');
+    logger.info({ to: cleanTo, ccCount: ccList.length, messageId: info.messageId, via: 'smtp' }, 'Sent candidate email');
     return { status: 'SENT', messageId: info.messageId, ccEmails: ccList };
   } catch (err) {
-    logger.error({ err: err.message, to: cleanTo }, 'Failed to send candidate email');
+    logger.error({ err: err.message, to: cleanTo, via: 'smtp' }, 'Failed to send candidate email');
     return { status: 'FAILED', error: err.message, ccEmails: ccList };
   }
 }

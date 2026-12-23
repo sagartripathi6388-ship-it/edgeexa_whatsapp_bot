@@ -64,3 +64,7 @@ services:
         sync: false
       - key: SMTP_PASS
         sync: false
+      - key: GMAIL_BRIDGE_URL
+        sync: false
+      - key: GMAIL_BRIDGE_SECRET
+        sync: false

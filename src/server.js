@@ -28,7 +28,7 @@ async function bootstrap() {
   }
 
   configureCloudinary(config.cloudinaryUrl, config.cloudinaryFolder);
-  configureMailer(config.smtp);
+  configureMailer(config.smtp, config.gmailBridge);
 
   if (config.mongoUri) {
     try {

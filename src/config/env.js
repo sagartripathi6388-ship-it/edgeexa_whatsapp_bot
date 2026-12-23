@@ -38,6 +38,8 @@ const envSchema = z.object({
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
   SMTP_USER: z.string().trim().default(''),
   SMTP_PASS: z.string().default(''),
+  GMAIL_BRIDGE_URL: z.string().trim().default(''),
+  GMAIL_BRIDGE_SECRET: z.string().default(''),
 });
 
 export function loadEnv(source = process.env) {
@@ -104,6 +106,10 @@ export function loadEnv(source = process.env) {
       port: data.SMTP_PORT,
       user: data.SMTP_USER,
       pass: data.SMTP_PASS,
+    },
+    gmailBridge: {
+      url: data.GMAIL_BRIDGE_URL,
+      secret: data.GMAIL_BRIDGE_SECRET,
     },
   };
 }
