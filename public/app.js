@@ -206,6 +206,7 @@
       $('cand-db-id').value = candidate._id;
       $('cand-id').value = candidate.candidateId || '';
       $('cand-name').value = candidate.name || '';
+      $('cand-platform').value = candidate.platform || 'ServiceNow';
       $('cand-title').value = candidate.title || '';
       $('cand-role-label').value = candidate.roleLabel || '';
       $('cand-modules').value = (candidate.modules || []).join(', ');
@@ -230,6 +231,7 @@
     } else {
       $('candidate-form-title').textContent = 'Add Employee';
       $('cand-db-id').value = '';
+      $('cand-platform').value = 'ServiceNow';
       $('cand-active').checked = true;
       $('cand-preview-wrap').classList.add('hidden');
     }
@@ -283,7 +285,13 @@
         el('span', `pill ${c.active !== false ? 'pill-ok' : 'pill-muted'}`, c.active !== false ? 'Active' : 'Hidden'),
       );
       body.appendChild(top);
-      body.appendChild(el('div', 'muted', `${c.title || c.roleLabel || 'Specialist'} • ${c.serviceNowExperience || `${c.experienceYearsMin}+ yrs`}`));
+      body.appendChild(
+        el(
+          'div',
+          'muted',
+          `${c.platform || 'ServiceNow'} • ${c.title || c.roleLabel || 'Specialist'} • ${c.serviceNowExperience || `${c.experienceYearsMin}+ yrs`}`,
+        ),
+      );
       body.appendChild(el('div', '', `Modules: ${(c.modules || []).join(', ') || '—'}`));
       body.appendChild(el('div', 'muted', `Availability: ${c.availability || '—'} | ${c.location || '—'}`));
       if (c.certifications?.length) {
@@ -328,17 +336,59 @@
   function getFilteredPickerCandidates() {
     const q = $('emp-picker-search').value.trim().toLowerCase();
     const modFilter = state.picker.moduleFilter;
+    const platFilter = $('emp-picker-platform').value;
+    const minExp = Number($('emp-picker-exp').value || 0);
+
     return state.candidates.filter((c) => {
+      const candPlatform = String(c.platform || 'ServiceNow').trim().toLowerCase();
+      if (platFilter !== 'ALL' && candPlatform !== platFilter.toLowerCase()) {
+        return false;
+      }
+      if (minExp > 0 && Number(c.experienceYearsMin || 0) < minExp) {
+        return false;
+      }
       const mods = (c.modules || []).map((m) => String(m).toLowerCase());
       if (modFilter !== 'ALL' && !mods.includes(modFilter.toLowerCase())) {
         return false;
       }
       if (!q) return true;
-      const haystack = [c.candidateId, c.name, c.title, c.roleLabel, ...(c.modules || [])]
+      const haystack = [
+        c.candidateId,
+        c.name,
+        c.platform || 'ServiceNow',
+        c.title,
+        c.roleLabel,
+        ...(c.modules || []),
+      ]
         .join(' ')
         .toLowerCase();
       return haystack.includes(q);
     });
+  }
+
+  function renderPickerPlatformOptions() {
+    const select = $('emp-picker-platform');
+    const prev = select.value || 'ALL';
+    const unique = new Map([
+      ['servicenow', 'ServiceNow'],
+      ['ivanti', 'Ivanti'],
+    ]);
+    for (const c of state.candidates) {
+      const p = String(c.platform || '').trim();
+      if (p && !unique.has(p.toLowerCase())) {
+        unique.set(p.toLowerCase(), p);
+      }
+    }
+    select.textContent = '';
+    const allOpt = el('option', '', 'All Platforms');
+    allOpt.value = 'ALL';
+    select.appendChild(allOpt);
+    for (const label of unique.values()) {
+      const opt = el('option', '', label);
+      opt.value = label;
+      select.appendChild(opt);
+    }
+    select.value = [...select.options].some((o) => o.value === prev) ? prev : 'ALL';
   }
 
   function renderPickerModules() {
@@ -405,7 +455,7 @@
         el(
           'span',
           'muted',
-          `${c.title || c.roleLabel || 'Specialist'} • ${(c.modules || []).join(', ') || '—'} • ${c.serviceNowExperience || `${c.experienceYearsMin}+ yrs`}`,
+          `${c.platform || 'ServiceNow'} • ${c.title || c.roleLabel || 'Specialist'} • ${(c.modules || []).join(', ') || '—'} • ${c.serviceNowExperience || `${c.experienceYearsMin}+ yrs`}`,
         ),
       );
 
@@ -430,6 +480,9 @@
     $('emp-picker-title').textContent = `Assign Employees — ${groupName || 'Group'}`;
     $('emp-picker-subtitle').textContent = 'Search or filter by module, then use Select Visible to bulk-assign.';
     $('emp-picker-search').value = '';
+    $('emp-picker-platform').value = 'ALL';
+    $('emp-picker-exp').value = '0';
+    renderPickerPlatformOptions();
     renderPickerModules();
     renderPickerList();
     $('emp-picker-modal').classList.remove('hidden');
@@ -706,6 +759,80 @@
     }
   }
 
+  async function refreshClients() {
+    const tbody = $('clients-tbody');
+    const emptyMsg = $('clients-empty');
+    const q = $('client-search').value.trim();
+    const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+
+    let data;
+    try {
+      data = await api(`/api/clients${qs}`);
+    } catch (err) {
+      tbody.textContent = '';
+      emptyMsg.textContent = err.message;
+      emptyMsg.classList.remove('hidden');
+      return;
+    }
+
+    const clients = data.clients || [];
+    tbody.textContent = '';
+    if (clients.length === 0) {
+      emptyMsg.textContent = 'No saved clients yet.';
+      emptyMsg.classList.remove('hidden');
+      return;
+    }
+    emptyMsg.classList.add('hidden');
+
+    for (const c of clients) {
+      const tr = document.createElement('tr');
+      tr.appendChild(el('td', '', c.phone || c.phoneDigits || '—'));
+      tr.appendChild(el('td', '', c.name || '—'));
+      tr.appendChild(el('td', '', c.email || '—'));
+
+      const srcTd = document.createElement('td');
+      srcTd.appendChild(
+        el('span', `pill ${c.source === 'whatsapp' ? 'pill-ok' : 'pill-muted'}`, c.source || 'admin'),
+      );
+      tr.appendChild(srcTd);
+
+      const actTd = document.createElement('td');
+      const wrap = el('div', 'actions-row');
+      const editBtn = el('button', 'btn btn-ghost btn-sm', 'Edit');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => {
+        $('client-form-error').classList.add('hidden');
+        $('client-form-title').textContent = `Edit ${c.phone}`;
+        $('client-db-id').value = c._id;
+        $('client-phone').value = c.phone || '';
+        $('client-email').value = c.email || '';
+        $('client-name').value = c.name || '';
+        $('client-import-card').classList.add('hidden');
+        $('client-form-card').classList.remove('hidden');
+      });
+
+      const delBtn = el('button', 'btn btn-danger btn-sm', 'Delete');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`Delete saved client ${c.phone} (${c.email})?`)) return;
+        try {
+          await api(`/api/clients/${encodeURIComponent(c._id)}`, { method: 'DELETE' });
+          showToast(`Deleted ${c.phone}`);
+          await refreshClients();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      wrap.appendChild(editBtn);
+      wrap.appendChild(delBtn);
+      actTd.appendChild(wrap);
+      tr.appendChild(actTd);
+
+      tbody.appendChild(tr);
+    }
+  }
+
   async function refreshLeads() {
     const tbody = $('leads-tbody');
     const emptyMsg = $('leads-empty');
@@ -832,6 +959,7 @@
         }
         if (target === 'candidates') refreshCandidates().catch(() => {});
         if (target === 'groups') refreshGroups({ force: false }).catch(() => {});
+        if (target === 'clients') refreshClients().catch(() => {});
         if (target === 'leads') refreshLeads().catch(() => {});
       });
     }
@@ -931,6 +1059,7 @@
         const formData = new FormData();
         formData.append('candidateId', $('cand-id').value.trim());
         formData.append('name', $('cand-name').value.trim());
+        formData.append('platform', $('cand-platform').value.trim() || 'ServiceNow');
         formData.append('title', $('cand-title').value.trim());
         formData.append('roleLabel', $('cand-role-label').value.trim());
         formData.append('modules', $('cand-modules').value.trim());
@@ -999,6 +1128,8 @@
       }
     });
     $('emp-picker-search').addEventListener('input', renderPickerList);
+    $('emp-picker-platform').addEventListener('change', renderPickerList);
+    $('emp-picker-exp').addEventListener('change', renderPickerList);
     $('btn-picker-select-visible').addEventListener('click', () => {
       for (const c of getFilteredPickerCandidates()) {
         state.picker.selected.add(String(c.candidateId).toUpperCase());
@@ -1020,6 +1151,88 @@
         state.picker.onApply([...state.picker.selected].sort());
       }
       closeEmployeePicker();
+    });
+    $('btn-new-client').addEventListener('click', () => {
+      $('client-form-error').classList.add('hidden');
+      $('client-form').reset();
+      $('client-db-id').value = '';
+      $('client-form-title').textContent = 'Add Client';
+      $('client-import-card').classList.add('hidden');
+      $('client-form-card').classList.remove('hidden');
+    });
+    $('btn-close-client-form').addEventListener('click', () => $('client-form-card').classList.add('hidden'));
+    $('btn-cancel-client').addEventListener('click', () => $('client-form-card').classList.add('hidden'));
+    $('btn-toggle-client-import').addEventListener('click', () => {
+      $('client-import-result').classList.add('hidden');
+      $('client-form-card').classList.add('hidden');
+      $('client-import-card').classList.toggle('hidden');
+    });
+    $('btn-close-client-import').addEventListener('click', () => $('client-import-card').classList.add('hidden'));
+    $('client-csv-file').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      $('client-csv-text').value = await file.text();
+    });
+    $('client-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('client-form-error').classList.add('hidden');
+      const btn = $('btn-save-client');
+      btn.disabled = true;
+      try {
+        const dbId = $('client-db-id').value.trim();
+        const payload = {
+          phone: $('client-phone').value.trim(),
+          email: $('client-email').value.trim(),
+          name: $('client-name').value.trim(),
+        };
+        const url = dbId ? `/api/clients/${encodeURIComponent(dbId)}` : '/api/clients';
+        await api(url, {
+          method: dbId ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        showToast(dbId ? 'Client updated' : 'Client saved');
+        $('client-form-card').classList.add('hidden');
+        $('client-form').reset();
+        await refreshClients();
+      } catch (err) {
+        $('client-form-error').textContent = err.message;
+        $('client-form-error').classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('client-import-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const resultBox = $('client-import-result');
+      resultBox.classList.add('hidden');
+      const btn = $('btn-run-client-import');
+      btn.disabled = true;
+      try {
+        const csv = $('client-csv-text').value;
+        const data = await api('/api/clients/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ csv }),
+        });
+        const summary = `Imported: ${data.imported}, Updated: ${data.updated}, Skipped: ${data.skipped}`;
+        resultBox.className = data.skipped > 0 ? 'alert alert-warn' : 'alert';
+        resultBox.textContent = data.errors?.length ? `${summary} (${data.errors.slice(0, 3).join('; ')})` : summary;
+        resultBox.classList.remove('hidden');
+        showToast(summary);
+        await refreshClients();
+      } catch (err) {
+        resultBox.className = 'alert alert-error';
+        resultBox.textContent = err.message;
+        resultBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('btn-refresh-clients').addEventListener('click', () => refreshClients().catch(() => {}));
+    $('client-search').addEventListener('input', () => {
+      window.clearTimeout($('client-search')._t);
+      $('client-search')._t = window.setTimeout(() => refreshClients().catch(() => {}), 250);
     });
     $('lead-filter-type').addEventListener('change', () => refreshLeads().catch(() => {}));
     $('btn-refresh-leads').addEventListener('click', () => refreshLeads().catch(() => {}));

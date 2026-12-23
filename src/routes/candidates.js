@@ -89,6 +89,7 @@ const candidateCreateSchema = z.object({
     .toUpperCase()
     .regex(/^EMP-[A-Z0-9]{2,12}$/, 'Employee ID must look like EMP-101'),
   name: z.string().trim().min(2).max(120),
+  platform: z.string().trim().min(1).max(60).default('ServiceNow'),
   title: z.string().trim().max(120).default(''),
   roleLabel: z.string().trim().max(120).default(''),
   roleTags: z.array(z.string().trim().max(60)).default([]),

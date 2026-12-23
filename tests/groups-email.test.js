@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { computeReplyDelayMs, handleBotMessage } from '../src/bot/flow.js';
-import { extractEmail, stripMentionIds } from '../src/bot/parser.js';
+import { extractEmail, parseExtendCommand, parseRequirementInput, stripMentionIds } from '../src/bot/parser.js';
 import { renderCandidateListPng } from '../src/services/listImage.js';
 import {
   buildCandidateEmailContent,
@@ -35,11 +35,100 @@ const groupConfig = {
 };
 
 describe('group 2-option flow & post-CV interview email flow', () => {
-  it('opens 2-option GROUP_MENU when triggered in an enabled group', () => {
+  it('opens dynamic 2-option GROUP_MENU with ServiceNow / Ivanti platform label', () => {
     const res = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
     assert.equal(res.nextSession.state, 'GROUP_MENU');
-    assert.match(res.replies[0].text, /1\. Full List/);
-    assert.match(res.replies[0].text, /2\. Specific Profile/);
+    assert.match(res.replies[0].text, /Available ServiceNow Professionals/);
+    assert.match(res.replies[0].text, /2\. 🎯 \*Specific Need\*/);
+
+    const mixed = [
+      ...candidates,
+      { candidateId: 'EMP-201', name: 'Ivanti Dev', platform: 'Ivanti', modules: ['ITSM'], experienceYearsMin: 6, active: true },
+    ];
+    const mixedRes = handleBotMessage({ session: null, text: '@bot', candidates: mixed, config: groupConfig });
+    assert.match(mixedRes.replies[0].text, /Available ServiceNow & Ivanti Professionals/);
+  });
+
+  it('supports backtracking from EMP-103 to EMP-102 and scheduling for all or specific', () => {
+    const cv1 = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101', 'EMP-102', 'EMP-103'] },
+      text: 'EMP-103',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(cv1.nextSession.selectedCandidateIds, ['EMP-103']);
+
+    // Directly pick EMP-102 after viewing EMP-103 -> accumulates both
+    const cv2 = handleBotMessage({
+      session: cv1.nextSession,
+      text: 'EMP-102',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(cv2.nextSession.selectedCandidateIds, ['EMP-103', 'EMP-102']);
+
+    // Back to snapshot list keeps selectedCandidateIds intact
+    const back = handleBotMessage({
+      session: cv2.nextSession,
+      text: '3',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(back.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(back.replies[0].type, 'full_list_image');
+    assert.deepEqual(back.nextSession.selectedCandidateIds, ['EMP-103', 'EMP-102']);
+
+    // Schedule interview with 2 viewed employees -> asks All vs specific
+    const targetPrompt = handleBotMessage({
+      session: cv2.nextSession,
+      text: '1',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(targetPrompt.nextSession.state, 'AWAITING_INTERVIEW_TARGET');
+    assert.match(targetPrompt.replies[0].text, /1\. All \(EMP-103, EMP-102\)/);
+
+    const pickOne = handleBotMessage({
+      session: targetPrompt.nextSession,
+      text: 'EMP-102',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(pickOne.nextSession.state, 'AWAITING_INTERVIEW_SLOT');
+    assert.deepEqual(pickOne.nextSession.emailTargetIds, ['EMP-102']);
+  });
+
+  it('handles extend 5, extend 10, and close commands without colliding with menu numbers', () => {
+    assert.deepEqual(parseExtendCommand('extend 5'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('10 min'), { action: 'extend', minutes: 10 });
+    assert.deepEqual(parseExtendCommand('continue'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('close'), { action: 'close' });
+    assert.equal(parseExtendCommand('1'), null);
+    assert.equal(parseExtendCommand('2'), null);
+    assert.equal(parseExtendCommand('5 years'), null);
+
+    const ext = handleBotMessage({
+      session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: 'extend 10',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(ext.extendSessionMinutes, 10);
+    assert.equal(ext.nextSession.state, 'GROUP_MENU');
+
+    const closed = handleBotMessage({
+      session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: 'close',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(closed.nextSession.state, 'NEW');
+  });
+
+  it('parses Ivanti and ServiceNow platforms cleanly (including ivanty typo)', () => {
+    const req = parseRequirementInput('ivanty 5+ years', { knownModules: ['ITSM'], knownOnly: true });
+    assert.equal(req.platform, 'Ivanti');
+    assert.equal(req.experienceMin, 5);
   });
 
   it('returns full_list_image when user picks 1 in GROUP_MENU', () => {
@@ -157,7 +246,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
         matchedCandidateIds: ['EMP-101'],
         selectedCandidateIds: ['EMP-101'],
       },
-      text: '3',
+      text: '4',
       candidates,
       config: groupConfig,
     });

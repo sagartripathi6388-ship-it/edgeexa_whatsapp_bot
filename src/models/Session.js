@@ -8,7 +8,9 @@ export const SESSION_STATES = [
   'AWAITING_NO_MATCH_ACTION',
   'AWAITING_NEXT_ACTION',
   'AWAITING_INTERVIEW_PROMPT',
+  'AWAITING_INTERVIEW_TARGET',
   'AWAITING_INTERVIEW_SLOT',
+  'AWAITING_EMAIL_CONFIRM',
   'AWAITING_EMAIL',
   'AWAITING_SUPPORT_QUERY',
 ];
@@ -17,11 +19,13 @@ const sessionSchema = new mongoose.Schema(
   {
     jid: { type: String, required: true, unique: true, trim: true },
     targetJid: { type: String, default: '', trim: true },
+    mentionJid: { type: String, default: '', trim: true },
     sourceGroupJid: { type: String, default: '', trim: true },
     replyMode: { type: String, enum: ['dm', 'group'], default: 'dm' },
     state: { type: String, enum: SESSION_STATES, default: 'NEW' },
     requirement: {
       raw: { type: String, default: '' },
+      platform: { type: String, default: '' },
       modules: { type: [String], default: [] },
       experienceMin: { type: Number, default: null },
       experienceMax: { type: Number, default: null },
@@ -29,8 +33,11 @@ const sessionSchema = new mongoose.Schema(
     },
     matchedCandidateIds: { type: [String], default: [] },
     selectedCandidateIds: { type: [String], default: [] },
+    emailTargetIds: { type: [String], default: [] },
     includeInterviewSlots: { type: Boolean, default: false },
     preferredInterviewSlot: { type: String, default: '', trim: true, maxlength: 300 },
+    savedEmail: { type: String, default: '', trim: true, maxlength: 160 },
+    warnedAt: { type: Date, default: null },
     // Logical inactivity expiry checked by the bot sweeper (triggers Thank You message).
     expiresAt: { type: Date, required: true },
     // Longer TTL deadline for MongoDB cleanup so docs aren't deleted before the expiry message sends.

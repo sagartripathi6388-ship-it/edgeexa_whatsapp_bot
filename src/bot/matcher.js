@@ -49,6 +49,7 @@ export function matchCandidates(candidates, requirement, { limit = 5 } = {}) {
   );
 
   const reqModules = (requirement?.modules || []).map((m) => m.trim().toLowerCase()).filter(Boolean);
+  const reqPlatform = (requirement?.platform || '').trim().toLowerCase();
   const reqMin = requirement?.experienceMin ?? null;
   const reqMax = requirement?.experienceMax ?? null;
   const roleLower = (requirement?.role || '').trim().toLowerCase();
@@ -58,6 +59,14 @@ export function matchCandidates(candidates, requirement, { limit = 5 } = {}) {
   const certPool = [];
 
   for (const candidate of activeCandidates) {
+    if (reqPlatform) {
+      const candPlatform = (candidate.platformNormalized || candidate.platform || 'servicenow')
+        .trim()
+        .toLowerCase();
+      if (candPlatform !== reqPlatform && !candPlatform.includes(reqPlatform)) {
+        continue;
+      }
+    }
     if (!matchesExperience(candidate.experienceYearsMin, reqMin, reqMax)) {
       continue;
     }

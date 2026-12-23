@@ -2,6 +2,7 @@
   {
     "candidateId": "EMP-101",
     "name": "Narendra Reddy",
+    "platform": "ServiceNow",
     "title": "ITSM/Now Assist",
     "roleLabel": "ServiceNow Now Assist Specialist",
     "roleTags": [
@@ -54,6 +55,7 @@
   {
     "candidateId": "EMP-102",
     "name": "Kunal Rathore",
+    "platform": "ServiceNow",
     "title": "IRM/ITSM",
     "roleLabel": "ServiceNow IRM Specialist",
     "roleTags": [
@@ -109,6 +111,7 @@
   {
     "candidateId": "EMP-103",
     "name": "Nikita Singh",
+    "platform": "ServiceNow",
     "title": "GRC/IRM",
     "roleLabel": "ServiceNow GRC/IRM Specialist",
     "roleTags": [

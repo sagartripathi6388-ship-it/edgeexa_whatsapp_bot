@@ -12,8 +12,10 @@ import makeWASocket, {
 import QRCode from 'qrcode';
 import { getDbStatus } from '../config/db.js';
 import { logger, waLogger } from '../config/logger.js';
+import { formatPhoneDisplay, normalizePhoneDigits } from '../config/phone.js';
 import { getGroupMenuMessage, getRepresentativeContact } from '../config/settings.js';
 import { Candidate } from '../models/Candidate.js';
+import { Client } from '../models/Client.js';
 import { GroupConfig } from '../models/GroupConfig.js';
 import { Lead } from '../models/Lead.js';
 import { Session } from '../models/Session.js';
@@ -28,11 +30,13 @@ const SEEN_TTL_MS = 5 * 60 * 1000;
 const MAX_BACKOFF_MS = 30000;
 const EXPIRY_SWEEP_INTERVAL_MS = 10_000;
 const STALE_EXPIRY_SKIP_MS = 10 * 60 * 1000;
+const WARNING_LEAD_MS = 60_000;
 const DELAY_GRACE_MS = 60_000;
 const GROUP_CACHE_TTL_MS = 30_000;
 
 const EMPTY_REQUIREMENT = {
   raw: '',
+  platform: '',
   modules: [],
   experienceMin: null,
   experienceMax: null,
@@ -248,15 +252,70 @@ export class WhatsAppBotManager {
     this.sweepInFlight = true;
     try {
       const now = new Date();
+      const cleanupMs = this.config.sessionTtlHours * 60 * 60 * 1000;
+      const warnCutoff = new Date(now.getTime() + WARNING_LEAD_MS);
+
+      // Step 1: Send a 1-minute warning before expiry (both DMs and Groups).
+      const expiringSoon = await Session.find({
+        state: { $ne: 'NEW' },
+        warnedAt: null,
+        expiresAt: { $gt: now, $lte: warnCutoff },
+      })
+        .select('_id jid targetJid mentionJid replyMode expiresAt')
+        .limit(25)
+        .lean();
+
+      for (const doc of expiringSoon) {
+        if (this.stopping || this.sock !== sock) break;
+
+        await this.enqueueForJid(doc.jid, async () => {
+          if (this.stopping || this.sock !== sock) return;
+          const claimNow = new Date();
+          const claimed = await Session.findOneAndUpdate(
+            {
+              _id: doc._id,
+              state: { $ne: 'NEW' },
+              warnedAt: null,
+              expiresAt: { $gt: claimNow, $lte: new Date(claimNow.getTime() + WARNING_LEAD_MS) },
+            },
+            { $set: { warnedAt: claimNow } },
+          ).lean();
+          if (!claimed) return;
+
+          const notifyJid = claimed.targetJid || claimed.jid;
+          if (!isDirectUserJid(notifyJid) && !isGroupJid(notifyJid)) return;
+
+          const inGroup = isGroupJid(notifyJid);
+          const mentionId = inGroup && claimed.mentionJid ? claimed.mentionJid : '';
+          const tagPrefix = mentionId ? `@${mentionId.split('@')[0].split(':')[0]} ` : '';
+          const warningText = [
+            `${tagPrefix}⏳ Your session will expire in *1 minute*. Do you want to continue?`,
+            '• Reply *extend 5* to keep it open for *5 min*',
+            '• Reply *extend 10* to keep it open for *10 min*',
+            '• Reply *close* to end now',
+            '_(Or reply to the previous step to continue.)_',
+          ].join('\n');
+
+          try {
+            await sock.sendMessage(notifyJid, {
+              text: warningText,
+              ...(mentionId ? { mentions: [mentionId] } : {}),
+            });
+            logger.info({ jid: notifyJid, inGroup }, 'Sent 1-minute session expiry warning');
+          } catch (err) {
+            logger.warn({ err: err.message, jid: notifyJid }, 'Failed to send expiry warning');
+          }
+        });
+      }
+
+      // Step 2: Expire inactive sessions and send the closing Thank You message (both DMs and Groups).
       const expired = await Session.find({
         state: { $ne: 'NEW' },
         expiresAt: { $lte: now },
       })
-        .select('_id jid targetJid replyMode expiresAt')
+        .select('_id jid targetJid mentionJid replyMode expiresAt')
         .limit(25)
         .lean();
-
-      const cleanupMs = this.config.sessionTtlHours * 60 * 60 * 1000;
 
       for (const doc of expired) {
         if (this.stopping || this.sock !== sock) break;
@@ -275,29 +334,23 @@ export class WhatsAppBotManager {
               $set: {
                 state: 'NEW',
                 targetJid: '',
+                mentionJid: '',
                 sourceGroupJid: '',
                 replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
                 selectedCandidateIds: [],
+                emailTargetIds: [],
                 includeInterviewSlots: false,
                 preferredInterviewSlot: '',
+                savedEmail: '',
+                warnedAt: null,
                 cleanupAt: new Date(claimNow.getTime() + cleanupMs),
               },
             },
           ).lean();
 
           if (!claimed) {
-            return;
-          }
-
-          // Do not spam noisy expiry messages inside WhatsApp groups.
-          if (
-            claimed.replyMode === 'group' ||
-            isGroupJid(claimed.targetJid || claimed.jid) ||
-            String(claimed.jid || '').includes('@g.us')
-          ) {
-            logger.info({ jid: doc.jid }, 'Silently expired inactive group session');
             return;
           }
 
@@ -308,13 +361,20 @@ export class WhatsAppBotManager {
           }
 
           const notifyJid = claimed.targetJid || claimed.jid;
-          if (!isDirectUserJid(notifyJid)) {
+          if (!isDirectUserJid(notifyJid) && !isGroupJid(notifyJid)) {
             return;
           }
 
+          const inGroup = isGroupJid(notifyJid);
+          const mentionId = inGroup && claimed.mentionJid ? claimed.mentionJid : '';
+          const tagPrefix = mentionId ? `@${mentionId.split('@')[0].split(':')[0]} ` : '';
+
           try {
-            await sock.sendMessage(notifyJid, { text: this.config.sessionTimeoutMessage });
-            logger.info({ jid: notifyJid }, 'Sent session expiry Thank You message');
+            await sock.sendMessage(notifyJid, {
+              text: `${tagPrefix}${this.config.sessionTimeoutMessage}`,
+              ...(mentionId ? { mentions: [mentionId] } : {}),
+            });
+            logger.info({ jid: notifyJid, inGroup }, 'Sent session expiry Thank You message');
           } catch (err) {
             logger.warn({ err: err.message, jid: notifyJid }, 'Failed to send session expiry message');
           }
@@ -538,12 +598,16 @@ export class WhatsAppBotManager {
             state: 'NEW',
             targetJid: '',
             sourceGroupJid: '',
+            mentionJid: '',
             replyMode: 'dm',
             requirement: EMPTY_REQUIREMENT,
             matchedCandidateIds: [],
             selectedCandidateIds: [],
+            emailTargetIds: [],
             includeInterviewSlots: false,
             preferredInterviewSlot: '',
+            savedEmail: '',
+            warnedAt: null,
             expiresAt: now,
             cleanupAt: new Date(now.getTime() + cleanupMs),
           },
@@ -621,8 +685,14 @@ export class WhatsAppBotManager {
 
       try {
         if (reply.type === 'full_list_image') {
+          const subset =
+            Array.isArray(reply.candidateIds) && reply.candidateIds.length > 0
+              ? candidates.filter((c) =>
+                  reply.candidateIds.map((id) => String(id).toUpperCase()).includes(String(c.candidateId).toUpperCase()),
+                )
+              : candidates;
           try {
-            const pngBuffer = renderCandidateListPng(candidates, { heading: reply.heading });
+            const pngBuffer = renderCandidateListPng(subset, { heading: reply.heading });
             await sock.sendMessage(
               targetJid,
               {
@@ -635,7 +705,7 @@ export class WhatsAppBotManager {
             );
           } catch (err) {
             logger.error({ err: err.message }, 'Failed to render/send full list PNG');
-            const fallbackLines = candidates
+            const fallbackLines = subset
               .map(
                 (c) =>
                   `• *${c.candidateId}* — ${c.title || c.roleLabel || 'Specialist'} | ${(c.modules || []).join(', ')} | ${c.serviceNowExperience || `${c.experienceYearsMin}+ yrs`}`,
@@ -644,7 +714,7 @@ export class WhatsAppBotManager {
             await sock.sendMessage(
               targetJid,
               {
-                text: `${reply.heading || 'Available Profiles'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
+                text: `${reply.heading || 'Available Professionals'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
                 ...(mentionList ? { mentions: mentionList } : {}),
               },
               baseOptions,
@@ -814,13 +884,17 @@ export class WhatsAppBotManager {
         }).lean();
       }
 
-      const [candidates, rep, groupMenuMessage] = await Promise.all([
+      const phoneDigits = normalizePhoneDigits(phone);
+      const [candidates, rep, groupMenuMessage, savedClient] = await Promise.all([
         getScopedCandidates(effectiveGroupConfig),
         getRepresentativeContact(this.config.rep),
         effectiveGroupConfig ? getGroupMenuMessage() : Promise.resolve(''),
+        phoneDigits
+          ? Client.findOne({ phoneDigits }).select('email').lean()
+          : Promise.resolve(null),
       ]);
 
-      const { ignore, nextSession, replies, lead, emailAction } = handleBotMessage({
+      const { ignore, nextSession, replies, lead, emailAction, extendSessionMinutes } = handleBotMessage({
         session: activeSession,
         text,
         candidates,
@@ -829,6 +903,7 @@ export class WhatsAppBotManager {
           wakeWords: this.config.wakeWords,
           showNameInSummary: this.config.showNameInSummary,
           maxProfilesPerSearch: this.config.maxProfilesPerSearch,
+          savedClientEmail: savedClient?.email || '',
           groupTriggered: explicitlyTriggeredInGroup,
           isGroupSession: Boolean(effectiveGroupConfig),
           groupName: effectiveGroupConfig?.name || '',
@@ -843,6 +918,10 @@ export class WhatsAppBotManager {
       const sourceGroupJid = effectiveGroupConfig?.jid || '';
       const groupName = effectiveGroupConfig?.name || '';
       const finalReplyMode = fromGroup ? replyMode : activeSession?.replyMode || 'dm';
+      const activeMentionJid = fromGroup && replyMode === 'group' ? rawParticipant : '';
+      const effectiveTimeoutMs = extendSessionMinutes
+        ? extendSessionMinutes * 60 * 1000
+        : timeoutMs;
 
       if (nextSession.state === 'NEW') {
         if (existingSession) {
@@ -852,13 +931,17 @@ export class WhatsAppBotManager {
               $set: {
                 state: 'NEW',
                 targetJid: '',
+                mentionJid: '',
                 sourceGroupJid: '',
                 replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
                 selectedCandidateIds: [],
+                emailTargetIds: [],
                 includeInterviewSlots: false,
                 preferredInterviewSlot: '',
+                savedEmail: '',
+                warnedAt: null,
                 expiresAt: new Date(now),
                 cleanupAt: new Date(now + cleanupMs),
               },
@@ -872,14 +955,18 @@ export class WhatsAppBotManager {
             $set: {
               state: nextSession.state,
               targetJid: targetReplyJid,
+              mentionJid: activeMentionJid,
               sourceGroupJid,
               replyMode: finalReplyMode,
               requirement: nextSession.requirement,
               matchedCandidateIds: nextSession.matchedCandidateIds,
               selectedCandidateIds: nextSession.selectedCandidateIds || [],
+              emailTargetIds: nextSession.emailTargetIds || [],
               includeInterviewSlots: Boolean(nextSession.includeInterviewSlots),
               preferredInterviewSlot: nextSession.preferredInterviewSlot || '',
-              expiresAt: new Date(now + timeoutMs + DELAY_GRACE_MS),
+              savedEmail: nextSession.savedEmail || '',
+              warnedAt: null,
+              expiresAt: new Date(now + effectiveTimeoutMs + DELAY_GRACE_MS),
               cleanupAt: new Date(now + cleanupMs),
             },
           },
@@ -921,6 +1008,30 @@ export class WhatsAppBotManager {
       const outgoingReplies = [...replies];
 
       if (emailAction) {
+        // Auto-save/update the client's WhatsApp number <-> email for future confirmations.
+        if (phoneDigits) {
+          try {
+            const existingClient = await Client.findOne({ phoneDigits }).select('name').lean();
+            await Client.findOneAndUpdate(
+              { phoneDigits },
+              {
+                $set: {
+                  phoneDigits,
+                  phone: formatPhoneDisplay(phoneDigits),
+                  email: emailAction.to,
+                  ...(!existingClient?.name && pushName ? { name: pushName } : {}),
+                },
+                $setOnInsert: {
+                  source: 'whatsapp',
+                },
+              },
+              { upsert: true },
+            );
+          } catch (err) {
+            logger.warn({ err: err.message, phoneDigits }, 'Failed to auto-save client email');
+          }
+        }
+
         const candidateMap = new Map(
           candidates.map((c) => [String(c.candidateId).toUpperCase(), c]),
         );
@@ -959,14 +1070,14 @@ export class WhatsAppBotManager {
           status: 'NEW',
         });
 
-        const footer = `_Thank you for connecting with EdgeExa! Send *${emailAction.primaryWakeWord || 'edgeexa'}* anytime to start again._`;
+        const footer = `🙏 _Thank you for connecting with EdgeExa! Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to start again._`;
         if (emailResult.status === 'SENT') {
           outgoingReplies.push({
             type: 'text',
             text: [
               emailAction.includeInterviewSlots
-                ? `We have emailed the employee details, CV, and your requested interview slot (*${emailAction.preferredInterviewSlot}*) to *${emailAction.to}*.`
-                : `We have emailed the employee details and CV to *${emailAction.to}*.`,
+                ? `✅ We have emailed the details, CV${selectedCandidates.length > 1 ? 's' : ''}, and your requested interview slot (*${emailAction.preferredInterviewSlot}*) to *${emailAction.to}*.`
+                : `✅ We have emailed the details and CV${selectedCandidates.length > 1 ? 's' : ''} to *${emailAction.to}*.`,
               '',
               footer,
             ].join('\n'),
@@ -975,7 +1086,7 @@ export class WhatsAppBotManager {
           outgoingReplies.push({
             type: 'text',
             text: [
-              `We noted your email (*${emailAction.to}*), and our representative will share the requested details shortly.`,
+              `ℹ️ We noted your email (*${emailAction.to}*), and our representative will share the requested details shortly.`,
               '',
               footer,
             ].join('\n'),
@@ -998,7 +1109,8 @@ export class WhatsAppBotManager {
           { jid: sessionKey, state: nextSession.state },
           {
             $set: {
-              expiresAt: new Date(sentAt + timeoutMs),
+              warnedAt: null,
+              expiresAt: new Date(sentAt + effectiveTimeoutMs),
               cleanupAt: new Date(sentAt + cleanupMs),
             },
           },

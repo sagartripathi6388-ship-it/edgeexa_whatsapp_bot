@@ -50,7 +50,9 @@ describe('parser', () => {
   it('returns null for empty or noise-only input', () => {
     assert.equal(parseRequirementInput('   '), null);
     assert.equal(parseRequirementInput('need modules'), null);
-    assert.equal(parseRequirementInput('looking for servicenow role'), null);
+    assert.equal(parseRequirementInput('looking for role'), null);
+    // Standalone platform names now validly filter across ServiceNow / Ivanti
+    assert.equal(parseRequirementInput('looking for servicenow role').platform, 'ServiceNow');
   });
 
   it('preserves multi-word module names when stripping noise words', () => {
@@ -184,8 +186,9 @@ describe('flowchart state machine', () => {
       config: botConfig,
     });
     assert.equal(res.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(res.replies[0].type, 'full_list_image');
     assert.deepEqual([...res.nextSession.matchedCandidateIds].sort(), ['EMP-101', 'EMP-102', 'EMP-103']);
-    assert.match(res.replies[0].text, /We found \*3\* relevant profiles/);
+    assert.match(res.replies[0].caption, /View snapshots of available \*ServiceNow\* professionals on bench/i);
   });
 
   it('supports single-line wake-up + EMP-103 lookup', () => {
@@ -198,7 +201,7 @@ describe('flowchart state machine', () => {
     assert.equal(res.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
     assert.equal(res.replies[0].type, 'image');
     assert.equal(res.replies[0].candidateId, 'EMP-103');
-    assert.match(res.replies[1].text, /request an interview slot via email/i);
+    assert.match(res.replies[1].text, /Schedule Interview/i);
     assert.equal(res.lead.type, 'CV_REQUEST');
   });
 
@@ -217,9 +220,10 @@ describe('flowchart state machine', () => {
       config: botConfig,
     });
     assert.equal(s3.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(s3.replies[0].type, 'full_list_image');
     assert.ok(s3.nextSession.matchedCandidateIds.includes('EMP-101'));
-    // Privacy check: name hidden by default in Step 5 summary
-    assert.doesNotMatch(s3.replies[0].text, /Narendra Reddy/);
+    assert.ok(s3.replies[0].candidateIds.includes('EMP-101'));
+    assert.doesNotMatch(s3.replies[0].caption, /Narendra Reddy/);
 
     const s4 = handleBotMessage({
       session: s3.nextSession,
@@ -337,7 +341,7 @@ describe('flowchart state machine', () => {
     assert.equal(s2.lead.type, 'HELP_SUPPORT');
     assert.equal(s2.lead.queryText, 'Do you support contract-to-hire for Europe?');
     assert.match(s2.replies[0].text, /executive will connect with you shortly over a call/i);
-    assert.match(s2.replies[0].text, /Send \*edgeexa\* anytime to start again/i);
+    assert.match(s2.replies[0].text, /Send \*edgeexa\*/i);
   });
 
   it('handles no-match search cleanly and offers Need Assistance', () => {

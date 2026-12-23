@@ -678,6 +678,12 @@ textarea:focus,
   background: var(--surface-alt);
 }
 
+.picker-filter-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
 .picker-bulk-row {
   display: flex;
   flex-wrap: wrap;

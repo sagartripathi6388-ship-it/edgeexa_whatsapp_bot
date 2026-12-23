@@ -49,6 +49,7 @@
         <button class="tab active" data-tab="whatsapp" type="button">WhatsApp Login (QR)</button>
         <button class="tab" data-tab="candidates" type="button">Employees &amp; CVs</button>
         <button class="tab" data-tab="groups" type="button">Groups</button>
+        <button class="tab" data-tab="clients" type="button">Clients</button>
         <button class="tab" data-tab="leads" type="button">Leads &amp; Support</button>
       </nav>
 
@@ -158,6 +159,14 @@
                 <label>
                   Full Name *
                   <input type="text" id="cand-name" placeholder="Aarav Sharma" required />
+                </label>
+                <label>
+                  Platform *
+                  <input type="text" id="cand-platform" list="platform-options" placeholder="ServiceNow" value="ServiceNow" required />
+                  <datalist id="platform-options">
+                    <option value="ServiceNow"></option>
+                    <option value="Ivanti"></option>
+                  </datalist>
                 </label>
                 <label>
                   Title / Headline
@@ -274,7 +283,97 @@
           <div id="groups-list" class="groups-stack"></div>
         </section>
 
-        <!-- TAB 4: LEADS -->
+        <!-- TAB 4: CLIENTS -->
+        <section id="tab-clients" class="tab-panel hidden">
+          <div class="section-header">
+            <div>
+              <h2>Saved Clients (WhatsApp Number ↔ Email)</h2>
+              <p class="muted">
+                Pre-upload client contacts individually or via CSV. Emails collected on WhatsApp are also auto-saved here so returning clients only need to confirm.
+              </p>
+            </div>
+            <div class="actions-row">
+              <button id="btn-toggle-client-import" class="btn btn-ghost btn-sm" type="button">Upload CSV</button>
+              <button id="btn-new-client" class="btn btn-primary btn-sm" type="button">+ Add Client</button>
+            </div>
+          </div>
+
+          <div id="client-form-card" class="card hidden">
+            <div class="card-header">
+              <h3 id="client-form-title">Add Client</h3>
+              <button id="btn-close-client-form" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+            </div>
+            <form id="client-form" novalidate>
+              <input type="hidden" id="client-db-id" />
+              <div class="form-grid">
+                <label>
+                  WhatsApp Number *
+                  <input type="text" id="client-phone" placeholder="+919876543210 or 9876543210" required />
+                </label>
+                <label>
+                  Email Address *
+                  <input type="text" id="client-email" placeholder="hr@company.com" required />
+                </label>
+                <label>
+                  Client Name (optional)
+                  <input type="text" id="client-name" placeholder="Client Contact Name" />
+                </label>
+              </div>
+              <div id="client-form-error" class="alert alert-error hidden"></div>
+              <div class="actions-row" style="margin-top: 10px">
+                <button type="submit" id="btn-save-client" class="btn btn-primary btn-sm">Save Client</button>
+                <button type="button" id="btn-cancel-client" class="btn btn-ghost btn-sm">Cancel</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="client-import-card" class="card hidden">
+            <div class="card-header">
+              <h3>Bulk Upload Clients (CSV)</h3>
+              <button id="btn-close-client-import" class="btn btn-ghost btn-sm" type="button">Close</button>
+            </div>
+            <p class="muted" style="margin-top: 0">
+              Format: <code>phone,email,name</code> (header row optional; 10-digit numbers default to <code>+91</code>). Existing numbers update automatically.
+            </p>
+            <form id="client-import-form" novalidate>
+              <label>
+                Choose CSV File
+                <input type="file" id="client-csv-file" accept=".csv,text/csv,text/plain" />
+              </label>
+              <label style="margin-top: 10px">
+                Or Paste CSV Rows
+                <textarea id="client-csv-text" rows="5" placeholder="phone,email,name&#10;+919876543210,hr@acme.com,Acme HR&#10;8299630937,client@example.com,Sagar"></textarea>
+              </label>
+              <div id="client-import-result" class="alert hidden" style="margin-top: 10px"></div>
+              <div class="actions-row" style="margin-top: 10px">
+                <button type="submit" id="btn-run-client-import" class="btn btn-primary btn-sm">Import Clients</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="actions-row" style="margin-bottom: 12px">
+            <input type="text" id="client-search" placeholder="Search clients by number, email, or name…" style="max-width: 360px" />
+            <button id="btn-refresh-clients" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+
+          <div class="card table-card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>WhatsApp Number</th>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Source</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="clients-tbody"></tbody>
+            </table>
+            <p id="clients-empty" class="muted center-pad hidden">No saved clients yet.</p>
+          </div>
+        </section>
+
+        <!-- TAB 5: LEADS -->
         <section id="tab-leads" class="tab-panel hidden">
           <div class="section-header">
             <div>
@@ -328,7 +427,22 @@
         </div>
 
         <div class="picker-toolbar">
-          <input type="text" id="emp-picker-search" placeholder="Search by ID, name, specialty, or module…" autocomplete="off" />
+          <input type="text" id="emp-picker-search" placeholder="Search by ID, name, platform, specialty, or module…" autocomplete="off" />
+          <div class="picker-filter-row">
+            <select id="emp-picker-platform" class="select" aria-label="Filter by platform">
+              <option value="ALL">All Platforms</option>
+              <option value="ServiceNow">ServiceNow</option>
+              <option value="Ivanti">Ivanti</option>
+            </select>
+            <select id="emp-picker-exp" class="select" aria-label="Filter by minimum experience">
+              <option value="0">Any Experience</option>
+              <option value="2">2+ Years</option>
+              <option value="3">3+ Years</option>
+              <option value="5">5+ Years</option>
+              <option value="7">7+ Years</option>
+              <option value="10">10+ Years</option>
+            </select>
+          </div>
           <div id="emp-picker-modules" class="chip-row"></div>
           <div class="picker-bulk-row">
             <span id="emp-picker-count" class="muted">Selected: 0 / 0</span>

@@ -9,6 +9,7 @@ import { logger } from './config/logger.js';
 import { checkSameOrigin, requireAuth } from './middleware/auth.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createCandidatesRouter } from './routes/candidates.js';
+import { createClientsRouter } from './routes/clients.js';
 import { createGroupsRouter } from './routes/groups.js';
 import { createLeadsRouter } from './routes/leads.js';
 import { createWhatsAppRouter } from './routes/whatsapp.js';
@@ -86,6 +87,7 @@ async function bootstrap() {
   const authGate = requireAuth(config);
   app.use('/api/whatsapp', authGate, createWhatsAppRouter(botManager, config));
   app.use('/api/candidates', authGate, createCandidatesRouter());
+  app.use('/api/clients', authGate, createClientsRouter());
   app.use('/api/groups', authGate, createGroupsRouter(botManager));
   app.use('/api/leads', authGate, createLeadsRouter());
 

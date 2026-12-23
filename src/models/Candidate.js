@@ -29,6 +29,8 @@ const candidateSchema = new mongoose.Schema(
       trim: true,
     },
     name: { type: String, required: true, trim: true },
+    platform: { type: String, default: 'ServiceNow', trim: true },
+    platformNormalized: { type: String, default: 'servicenow', trim: true },
     title: { type: String, default: '', trim: true },
     roleLabel: { type: String, default: '', trim: true },
     roleTags: { type: [String], default: [] },
@@ -55,9 +57,14 @@ const candidateSchema = new mongoose.Schema(
   },
 );
 
-candidateSchema.index({ active: 1, modulesNormalized: 1, experienceYearsMin: 1 });
+candidateSchema.index({ active: 1, platformNormalized: 1, modulesNormalized: 1, experienceYearsMin: 1 });
 
 candidateSchema.pre('validate', function normalizeFields() {
+  if (typeof this.platform === 'string') {
+    const cleanPlatform = this.platform.trim() || 'ServiceNow';
+    this.platform = cleanPlatform;
+    this.platformNormalized = cleanPlatform.toLowerCase();
+  }
   if (Array.isArray(this.modules)) {
     const cleaned = [...new Set(this.modules.map((m) => String(m).trim()).filter(Boolean))];
     this.modules = cleaned;

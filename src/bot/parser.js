@@ -25,8 +25,52 @@ const KNOWN_ROLE_KEYWORDS = [
   'implementation',
 ];
 
+const KNOWN_PLATFORMS = [
+  { label: 'ServiceNow', pattern: /\bservice\s*now\b/i },
+  { label: 'Ivanti', pattern: /\bivant[iy]\b/i },
+];
+
+export function extractPlatform(text) {
+  const clean = normalizeText(text);
+  if (!clean) return '';
+  for (const p of KNOWN_PLATFORMS) {
+    if (p.pattern.test(clean)) return p.label;
+  }
+  return '';
+}
+
+/**
+ * Parses session-warning commands without colliding with menu numbers 1/2/3:
+ * - "extend 5", "5 min", "5m", "continue", "keep open" -> { action: 'extend', minutes: 5 }
+ * - "extend 10", "10 min", "10m", "restore 10" -> { action: 'extend', minutes: 10 }
+ * - "close", "end", "stop", "exit" -> { action: 'close' }
+ */
+export function parseExtendCommand(text) {
+  const clean = normalizeText(text).toLowerCase().replace(/[.!?,]+$/g, '');
+  if (!clean) return null;
+  if (/^(?:close|close now|end|end session|stop|exit|bye)$/.test(clean)) {
+    return { action: 'close' };
+  }
+  const numMatch = clean.match(/^(?:extend|restore|keep(?: open)?|add|more)?\s*(\d{1,2})\s*(?:min|mins|minute|minutes|m)?$/);
+  if (numMatch) {
+    const mins = Number(numMatch[1]);
+    if (mins === 5 || mins === 10) {
+      // Only treat bare "5"/"10" as extend if the word "min"/"extend"/"restore" is present OR exact 5/10 min.
+      if (/\b(?:extend|restore|keep|add|more|min|mins|minute|minutes|m)\b/.test(clean)) {
+        return { action: 'extend', minutes: mins };
+      }
+    }
+  }
+  if (/^(?:extend|continue|keep open|keep going|restore|restore session|stay)$/.test(clean)) {
+    return { action: 'extend', minutes: 5 };
+  }
+  return null;
+}
+
 const NOISE_WORDS = new Set([
   'servicenow',
+  'ivanti',
+  'ivanty',
   'module',
   'modules',
   'experience',
@@ -242,6 +286,7 @@ export function parseRequirementInput(input, { knownModules = [], knownOnly = fa
   let modulesRaw = '';
   let expRaw = raw;
   let role = '';
+  let platform = extractPlatform(raw);
 
   const lines = String(input)
     .split(/[\n|]+/)
@@ -250,6 +295,12 @@ export function parseRequirementInput(input, { knownModules = [], knownOnly = fa
 
   let foundStructured = false;
   for (const line of lines) {
+    const platMatch = line.match(/^platform\s*[:=-]\s*(.+)$/i);
+    if (platMatch) {
+      platform = extractPlatform(platMatch[1]) || platMatch[1].trim();
+      foundStructured = true;
+      continue;
+    }
     const modMatch = line.match(/^modules?\s*[:=-]\s*(.+)$/i);
     if (modMatch) {
       modulesRaw = modMatch[1].trim();
@@ -282,7 +333,7 @@ export function parseRequirementInput(input, { knownModules = [], knownOnly = fa
         role = extractKnownRole(raw);
       }
     } else if (knownOnly) {
-      if (experienceMin === null) {
+      if (experienceMin === null && !platform) {
         return null;
       }
       role = extractKnownRole(raw);
@@ -322,12 +373,13 @@ export function parseRequirementInput(input, { knownModules = [], knownOnly = fa
     }
   }
 
-  if (uniqueModules.length === 0 && experienceMin === null && !role) {
+  if (uniqueModules.length === 0 && experienceMin === null && !role && !platform) {
     return null;
   }
 
   return {
     raw: raw.slice(0, 500),
+    platform: platform.slice(0, 60),
     modules: uniqueModules,
     experienceMin,
     experienceMax,
