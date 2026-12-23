@@ -16,6 +16,7 @@ const settingsSchema = new mongoose.Schema(
     key: { type: String, required: true, unique: true, default: 'default' },
     rep: { type: repContactSubSchema, required: false },
     groupMenuMessage: { type: String, default: '', trim: true, maxlength: 1500 },
+    lastConnectedPhone: { type: String, default: '', trim: true },
   },
   {
     timestamps: true,
