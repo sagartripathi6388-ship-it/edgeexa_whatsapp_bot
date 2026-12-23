@@ -20,9 +20,11 @@ import { GroupConfig } from '../models/GroupConfig.js';
 import { Lead } from '../models/Lead.js';
 import { Session } from '../models/Session.js';
 import { Settings } from '../models/Settings.js';
+import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
 import { renderCandidateListPng } from '../services/listImage.js';
 import { sendCandidateProfileEmail } from '../services/mailer.js';
 import { computeReplyDelayMs, handleBotMessage } from './flow.js';
+import { useMongoAuthState } from './mongoAuthState.js';
 import { matchesWakeWord, stripMentionIds } from './parser.js';
 
 const MAX_SEEN_IDS = 1000;
@@ -167,6 +169,8 @@ export class WhatsAppBotManager {
     this.seenMessageIds = new Map();
     this.userQueues = new Map();
     this.groupCache = { fetchedAt: 0, groups: [] };
+    this.authBackend = 'file'; // 'mongo' | 'file'
+    this.clearMongoAuth = null;
   }
 
   getStatus() {
@@ -185,6 +189,7 @@ export class WhatsAppBotManager {
           : null,
       lastError: this.lastError,
       reconnectAttempts: this.reconnectAttempts,
+      authBackend: this.authBackend,
     };
   }
 
@@ -213,6 +218,20 @@ export class WhatsAppBotManager {
   }
 
   async clearAuthDir() {
+    if (this.clearMongoAuth) {
+      try {
+        await this.clearMongoAuth();
+      } catch (err) {
+        logger.warn({ err: err.message }, 'Failed to clear MongoDB WhatsApp auth state');
+      }
+      this.clearMongoAuth = null;
+    } else if (getDbStatus().connected) {
+      try {
+        await WhatsAppAuth.deleteMany({ sessionId: 'default' });
+      } catch (err) {
+        logger.warn({ err: err.message }, 'Failed to clear MongoDB WhatsApp auth fallback');
+      }
+    }
     await fs.rm(this.authDir, { recursive: true, force: true });
   }
 
@@ -442,9 +461,25 @@ export class WhatsAppBotManager {
 
     this.status = 'connecting';
     this.lastError = null;
-    await fs.mkdir(this.authDir, { recursive: true });
+    let state;
+    let saveCreds;
 
-    const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
+    if (getDbStatus().connected) {
+      const mongoAuth = await useMongoAuthState({ sessionId: 'default' });
+      state = mongoAuth.state;
+      saveCreds = mongoAuth.saveCreds;
+      this.clearMongoAuth = mongoAuth.clearAuth;
+      this.authBackend = 'mongo';
+      logger.info('Using MongoDB-backed WhatsApp auth state (persists across redeploys)');
+    } else {
+      await fs.mkdir(this.authDir, { recursive: true });
+      const fileAuth = await useMultiFileAuthState(this.authDir);
+      state = fileAuth.state;
+      saveCreds = fileAuth.saveCreds;
+      this.clearMongoAuth = null;
+      this.authBackend = 'file';
+      logger.warn('MongoDB offline; falling back to local file WhatsApp auth state');
+    }
 
     let version;
     try {

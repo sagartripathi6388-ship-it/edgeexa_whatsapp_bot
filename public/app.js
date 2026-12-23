@@ -478,7 +478,8 @@
     state.picker.moduleFilter = 'ALL';
     state.picker.onApply = onApply;
     $('emp-picker-title').textContent = `Assign Employees — ${groupName || 'Group'}`;
-    $('emp-picker-subtitle').textContent = 'Search or filter by module, then use Select Visible to bulk-assign.';
+    $('emp-picker-subtitle').textContent =
+      'Filter by platform (ServiceNow / Ivanti), experience years, or module — then click Select Visible.';
     $('emp-picker-search').value = '';
     $('emp-picker-platform').value = 'ALL';
     $('emp-picker-exp').value = '0';

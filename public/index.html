@@ -429,19 +429,25 @@
         <div class="picker-toolbar">
           <input type="text" id="emp-picker-search" placeholder="Search by ID, name, platform, specialty, or module…" autocomplete="off" />
           <div class="picker-filter-row">
-            <select id="emp-picker-platform" class="select" aria-label="Filter by platform">
-              <option value="ALL">All Platforms</option>
-              <option value="ServiceNow">ServiceNow</option>
-              <option value="Ivanti">Ivanti</option>
-            </select>
-            <select id="emp-picker-exp" class="select" aria-label="Filter by minimum experience">
-              <option value="0">Any Experience</option>
-              <option value="2">2+ Years</option>
-              <option value="3">3+ Years</option>
-              <option value="5">5+ Years</option>
-              <option value="7">7+ Years</option>
-              <option value="10">10+ Years</option>
-            </select>
+            <label>
+              Platform
+              <select id="emp-picker-platform" class="select" aria-label="Filter by platform">
+                <option value="ALL">All Platforms</option>
+                <option value="ServiceNow">ServiceNow</option>
+                <option value="Ivanti">Ivanti</option>
+              </select>
+            </label>
+            <label>
+              Experience (Years)
+              <select id="emp-picker-exp" class="select" aria-label="Filter by minimum experience">
+                <option value="0">Any Experience</option>
+                <option value="2">2+ Years</option>
+                <option value="3">3+ Years</option>
+                <option value="5">5+ Years</option>
+                <option value="7">7+ Years</option>
+                <option value="10">10+ Years</option>
+              </select>
+            </label>
           </div>
           <div id="emp-picker-modules" class="chip-row"></div>
           <div class="picker-bulk-row">
