@@ -2,11 +2,15 @@ import mongoose from 'mongoose';
 
 export const LEAD_TYPES = [
   'CV_REQUEST',
+  'EMAIL_CV_REQUEST',
+  'INTERVIEW_REQUEST',
   'NEED_ASSISTANCE',
   'HELP_SUPPORT',
   'CONTACT_US',
   'NO_MATCH_REQUIREMENT',
 ];
+
+export const EMAIL_STATUSES = ['NOT_REQUESTED', 'SENT', 'FAILED', 'NOT_CONFIGURED'];
 
 export const LEAD_STATUSES = ['NEW', 'CONTACTED', 'CLOSED'];
 
@@ -21,6 +25,17 @@ const leadSchema = new mongoose.Schema(
     phone: { type: String, required: true, trim: true },
     jid: { type: String, required: true, trim: true },
     pushName: { type: String, default: '', trim: true },
+    groupJid: { type: String, default: '', trim: true },
+    groupName: { type: String, default: '', trim: true },
+    email: { type: String, default: '', trim: true, maxlength: 160 },
+    ccEmails: { type: [String], default: [] },
+    includeInterviewSlots: { type: Boolean, default: false },
+    preferredInterviewSlot: { type: String, default: '', trim: true, maxlength: 300 },
+    emailStatus: {
+      type: String,
+      enum: EMAIL_STATUSES,
+      default: 'NOT_REQUESTED',
+    },
     requirement: {
       raw: { type: String, default: '' },
       modules: { type: [String], default: [] },

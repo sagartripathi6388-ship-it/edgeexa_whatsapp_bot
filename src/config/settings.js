@@ -62,3 +62,32 @@ export async function saveRepresentativeContact(repInput) {
 
   return updated.rep;
 }
+
+export const groupMenuSchema = z.object({
+  groupMenuMessage: z.string().trim().max(1500).default(''),
+});
+
+export async function getGroupMenuMessage() {
+  if (!getDbStatus().connected) {
+    return '';
+  }
+  try {
+    const doc = await Settings.findOne({ key: 'default' }).select('groupMenuMessage').lean();
+    return typeof doc?.groupMenuMessage === 'string' ? doc.groupMenuMessage : '';
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Failed to read groupMenuMessage from DB; using default');
+    return '';
+  }
+}
+
+export async function saveGroupMenuMessage(message) {
+  const updated = await Settings.findOneAndUpdate(
+    { key: 'default' },
+    { $set: { groupMenuMessage: message } },
+    { upsert: true, returnDocument: 'after', runValidators: true },
+  )
+    .select('groupMenuMessage')
+    .lean();
+
+  return updated.groupMenuMessage || '';
+}

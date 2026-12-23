@@ -7,6 +7,12 @@
     previewObjectUrl: null,
     candidates: [],
     currentRep: null,
+    expandedGroups: new Set(),
+    picker: {
+      selected: new Set(),
+      moduleFilter: 'ALL',
+      onApply: null,
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -107,6 +113,11 @@
       $('health-cloud'),
       `Cloudinary: ${health.cloudinaryConfigured ? 'ready' : 'not set'}`,
       health.cloudinaryConfigured ? 'pill-ok' : 'pill-warn',
+    );
+    setPill(
+      $('health-mail'),
+      `Email: ${health.mailerConfigured ? 'ready' : 'not set'}`,
+      health.mailerConfigured ? 'pill-ok' : 'pill-warn',
     );
   }
 
@@ -314,6 +325,387 @@
     }
   }
 
+  function getFilteredPickerCandidates() {
+    const q = $('emp-picker-search').value.trim().toLowerCase();
+    const modFilter = state.picker.moduleFilter;
+    return state.candidates.filter((c) => {
+      const mods = (c.modules || []).map((m) => String(m).toLowerCase());
+      if (modFilter !== 'ALL' && !mods.includes(modFilter.toLowerCase())) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = [c.candidateId, c.name, c.title, c.roleLabel, ...(c.modules || [])]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }
+
+  function renderPickerModules() {
+    const container = $('emp-picker-modules');
+    container.textContent = '';
+    const uniqueMods = new Map();
+    for (const c of state.candidates) {
+      for (const m of c.modules || []) {
+        const clean = String(m).trim();
+        if (clean && !uniqueMods.has(clean.toLowerCase())) {
+          uniqueMods.set(clean.toLowerCase(), clean);
+        }
+      }
+    }
+    const items = ['ALL', ...uniqueMods.values()];
+    for (const label of items) {
+      const chip = el(
+        'button',
+        `filter-chip ${state.picker.moduleFilter === label ? 'active' : ''}`,
+        label === 'ALL' ? 'All Modules' : label,
+      );
+      chip.type = 'button';
+      chip.addEventListener('click', () => {
+        state.picker.moduleFilter = label;
+        renderPickerModules();
+        renderPickerList();
+      });
+      container.appendChild(chip);
+    }
+  }
+
+  function updatePickerCount() {
+    $('emp-picker-count').textContent = `Selected: ${state.picker.selected.size} / ${state.candidates.length}`;
+  }
+
+  function renderPickerList() {
+    const listEl = $('emp-picker-list');
+    listEl.textContent = '';
+    const rows = getFilteredPickerCandidates();
+    updatePickerCount();
+
+    if (rows.length === 0) {
+      listEl.appendChild(el('p', 'muted center-pad', 'No employees match the current filter.'));
+      return;
+    }
+
+    for (const c of rows) {
+      const id = String(c.candidateId).toUpperCase();
+      const row = el('label', 'picker-row');
+      const left = el('div', 'picker-row-left');
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = state.picker.selected.has(id);
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.picker.selected.add(id);
+        else state.picker.selected.delete(id);
+        updatePickerCount();
+      });
+
+      const meta = el('div', 'picker-meta');
+      meta.appendChild(el('strong', '', `${c.candidateId} — ${c.name}`));
+      meta.appendChild(
+        el(
+          'span',
+          'muted',
+          `${c.title || c.roleLabel || 'Specialist'} • ${(c.modules || []).join(', ') || '—'} • ${c.serviceNowExperience || `${c.experienceYearsMin}+ yrs`}`,
+        ),
+      );
+
+      left.appendChild(cb);
+      left.appendChild(meta);
+      row.appendChild(left);
+      row.appendChild(
+        el(
+          'span',
+          `pill ${c.active !== false ? 'pill-ok' : 'pill-muted'}`,
+          c.active !== false ? 'Active' : 'Hidden',
+        ),
+      );
+      listEl.appendChild(row);
+    }
+  }
+
+  function openEmployeePicker({ groupName, initialIds, onApply }) {
+    state.picker.selected = new Set((initialIds || []).map((id) => String(id).toUpperCase()));
+    state.picker.moduleFilter = 'ALL';
+    state.picker.onApply = onApply;
+    $('emp-picker-title').textContent = `Assign Employees — ${groupName || 'Group'}`;
+    $('emp-picker-subtitle').textContent = 'Search or filter by module, then use Select Visible to bulk-assign.';
+    $('emp-picker-search').value = '';
+    renderPickerModules();
+    renderPickerList();
+    $('emp-picker-modal').classList.remove('hidden');
+    $('emp-picker-search').focus();
+  }
+
+  function closeEmployeePicker() {
+    $('emp-picker-modal').classList.add('hidden');
+    state.picker.onApply = null;
+  }
+
+  function renderAssignedChips(chipsEl, ids) {
+    chipsEl.textContent = '';
+    if (!ids.length) {
+      chipsEl.appendChild(el('span', 'muted', '0 employees selected (group will show no profiles until assigned)'));
+      return;
+    }
+    const maxPreview = 6;
+    for (const id of ids.slice(0, maxPreview)) {
+      chipsEl.appendChild(el('span', 'id-chip', id));
+    }
+    if (ids.length > maxPreview) {
+      chipsEl.appendChild(el('span', 'muted', `+${ids.length - maxPreview} more`));
+    }
+  }
+
+  async function refreshGroups({ force = false } = {}) {
+    const listEl = $('groups-list');
+    const noteEl = $('groups-status-note');
+    noteEl.classList.add('hidden');
+
+    if (state.candidates.length === 0) {
+      await refreshCandidates().catch(() => {});
+    }
+
+    let data;
+    try {
+      data = await api(`/api/groups${force ? '?refresh=1' : ''}`);
+    } catch (err) {
+      listEl.textContent = '';
+      noteEl.className = 'alert alert-error';
+      noteEl.textContent = err.message;
+      noteEl.classList.remove('hidden');
+      return;
+    }
+
+    const warnings = [];
+    if (!data.whatsappConnected) {
+      warnings.push('WhatsApp is not connected. Showing saved groups only — scan the QR code to fetch live groups.');
+    }
+    if (!data.mailerConfigured) {
+      warnings.push('Gmail SMTP is not configured yet (set SMTP_USER and SMTP_PASS in env to enable email delivery).');
+    }
+    if (data.fetchError) {
+      warnings.push(`Could not refresh live groups: ${data.fetchError}`);
+    }
+    if (warnings.length > 0) {
+      noteEl.className = 'alert alert-warn';
+      noteEl.textContent = warnings.join(' ');
+      noteEl.classList.remove('hidden');
+    }
+
+    $('common-group-menu-input').value = data.groupMenuMessage || '';
+
+    const groups = data.groups || [];
+    listEl.textContent = '';
+    if (groups.length === 0) {
+      listEl.appendChild(
+        el('p', 'muted', 'No WhatsApp groups found yet. Connect WhatsApp and click "Refresh Groups".'),
+      );
+      return;
+    }
+
+    for (const g of groups) {
+      let selectedIds = [...new Set((g.assignedCandidateIds || []).map((id) => String(id).toUpperCase()))];
+      const isExpanded = state.expandedGroups.has(g.jid);
+
+      const card = el('article', 'card group-card');
+      const head = el('div', 'group-card-head');
+
+      const titleWrap = el('div', 'group-title-wrap');
+      titleWrap.appendChild(el('strong', '', g.name || 'Unnamed Group'));
+      head.appendChild(titleWrap);
+
+      const controls = el('div', 'group-controls-top');
+      if (g.online) {
+        controls.appendChild(el('span', 'pill pill-ok', `${g.size} members`));
+      } else {
+        controls.appendChild(el('span', 'pill pill-muted', 'Saved (offline)'));
+      }
+
+      const modePill = el(
+        'span',
+        'pill pill-muted',
+        (g.replyMode || 'dm') === 'group' ? 'Reply: Group' : 'Reply: DM',
+      );
+      const formatScopePill = (isAll, count) =>
+        isAll ? 'All Employees' : `${count} Employee${count === 1 ? '' : 's'}`;
+      const scopePill = el(
+        'span',
+        'pill pill-muted',
+        formatScopePill(g.showAllCandidates !== false, selectedIds.length),
+      );
+      const headUnsaved = el('span', 'unsaved-badge hidden', 'Unsaved');
+      controls.appendChild(modePill);
+      controls.appendChild(scopePill);
+      controls.appendChild(headUnsaved);
+
+      const enabledLabel = el('label', 'switch-label');
+      const enabledCheckbox = document.createElement('input');
+      enabledCheckbox.type = 'checkbox';
+      enabledCheckbox.checked = Boolean(g.enabled);
+      const enabledText = el('span', '', enabledCheckbox.checked ? 'ON' : 'OFF');
+      enabledLabel.appendChild(enabledCheckbox);
+      enabledLabel.appendChild(enabledText);
+      controls.appendChild(enabledLabel);
+
+      const toggleBtn = el(
+        'button',
+        'btn btn-ghost btn-sm btn-toggle',
+        isExpanded ? 'Close ▴' : 'Open ▾',
+      );
+      toggleBtn.type = 'button';
+      toggleBtn.setAttribute('aria-expanded', String(isExpanded));
+      controls.appendChild(toggleBtn);
+
+      head.appendChild(controls);
+      card.appendChild(head);
+
+      const body = el('div', `group-card-body ${isExpanded ? '' : 'hidden'}`);
+
+      toggleBtn.addEventListener('click', () => {
+        const opening = body.classList.contains('hidden');
+        body.classList.toggle('hidden', !opening);
+        toggleBtn.textContent = opening ? 'Close ▴' : 'Open ▾';
+        toggleBtn.setAttribute('aria-expanded', String(opening));
+        if (opening) state.expandedGroups.add(g.jid);
+        else state.expandedGroups.delete(g.jid);
+      });
+
+      const formGrid = el('div', 'form-grid');
+
+      const replyModeLabel = el('label', '', 'Where to send replies');
+      const replyModeSelect = el('select', 'select');
+      for (const [val, txt] of [
+        ['dm', 'Send in DM to sender (Private)'],
+        ['group', 'Reply inside Group'],
+      ]) {
+        const opt = el('option', '', txt);
+        opt.value = val;
+        if ((g.replyMode || 'dm') === val) opt.selected = true;
+        replyModeSelect.appendChild(opt);
+      }
+      replyModeLabel.appendChild(replyModeSelect);
+      formGrid.appendChild(replyModeLabel);
+
+      const scopeLabel = el('label', '', 'Employee Pool');
+      const scopeSelect = el('select', 'select');
+      for (const [val, txt] of [
+        ['all', 'All Employees (Dynamic)'],
+        ['selected', 'Selected Employees Only'],
+      ]) {
+        const opt = el('option', '', txt);
+        opt.value = val;
+        if (g.showAllCandidates === false && val === 'selected') opt.selected = true;
+        if (g.showAllCandidates !== false && val === 'all') opt.selected = true;
+        scopeSelect.appendChild(opt);
+      }
+      scopeLabel.appendChild(scopeSelect);
+      formGrid.appendChild(scopeLabel);
+
+      body.appendChild(formGrid);
+
+      const assignedBar = el('div', `assigned-summary-bar ${g.showAllCandidates === false ? '' : 'hidden'}`);
+      const chipsWrap = el('div', 'chip-row');
+      renderAssignedChips(chipsWrap, selectedIds);
+      const manageBtn = el('button', 'btn btn-ghost btn-sm', 'Manage Employees');
+      manageBtn.type = 'button';
+
+      const unsavedBadge = el('span', 'unsaved-badge hidden', 'Unsaved changes');
+      const markDirty = () => {
+        unsavedBadge.classList.remove('hidden');
+        headUnsaved.classList.remove('hidden');
+      };
+
+      enabledCheckbox.addEventListener('change', () => {
+        enabledText.textContent = enabledCheckbox.checked ? 'ON' : 'OFF';
+        markDirty();
+      });
+
+      replyModeSelect.addEventListener('change', () => {
+        modePill.textContent = replyModeSelect.value === 'group' ? 'Reply: Group' : 'Reply: DM';
+        markDirty();
+      });
+
+      manageBtn.addEventListener('click', () => {
+        openEmployeePicker({
+          groupName: g.name || g.jid,
+          initialIds: selectedIds,
+          onApply: (nextIds) => {
+            selectedIds = nextIds;
+            renderAssignedChips(chipsWrap, selectedIds);
+            scopePill.textContent = formatScopePill(false, selectedIds.length);
+            markDirty();
+          },
+        });
+      });
+
+      assignedBar.appendChild(chipsWrap);
+      assignedBar.appendChild(manageBtn);
+      body.appendChild(assignedBar);
+
+      scopeSelect.addEventListener('change', () => {
+        const isSelected = scopeSelect.value === 'selected';
+        assignedBar.classList.toggle('hidden', !isSelected);
+        scopePill.textContent = formatScopePill(!isSelected, selectedIds.length);
+        markDirty();
+      });
+
+      const ccLabel = el('label', '', 'CC Emails (comma-separated, added on CV & interview request emails)');
+      const ccInput = document.createElement('input');
+      ccInput.type = 'text';
+      ccInput.placeholder = 'hr@edgeexa.com, lead@edgeexa.com';
+      ccInput.value = (g.ccEmails || []).join(', ');
+      ccInput.addEventListener('input', markDirty);
+      ccLabel.appendChild(ccInput);
+      body.appendChild(ccLabel);
+
+      const errBox = el('div', 'alert alert-error hidden');
+      errBox.style.marginTop = '10px';
+      body.appendChild(errBox);
+
+      const actionsRow = el('div', 'actions-row');
+      actionsRow.style.marginTop = '12px';
+      const saveBtn = el('button', 'btn btn-primary btn-sm', 'Save Group Settings');
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', async () => {
+        errBox.classList.add('hidden');
+        saveBtn.disabled = true;
+        try {
+          const ccEmails = ccInput.value
+            .split(',')
+            .map((e) => e.trim())
+            .filter(Boolean);
+
+          await api(`/api/groups/${encodeURIComponent(g.jid)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: g.name || '',
+              enabled: enabledCheckbox.checked,
+              replyMode: replyModeSelect.value,
+              showAllCandidates: scopeSelect.value === 'all',
+              assignedCandidateIds: selectedIds,
+              ccEmails,
+            }),
+          });
+          unsavedBadge.classList.add('hidden');
+          headUnsaved.classList.add('hidden');
+          showToast(`Saved settings for ${g.name || g.jid}`);
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      actionsRow.appendChild(saveBtn);
+      actionsRow.appendChild(unsavedBadge);
+      body.appendChild(actionsRow);
+
+      card.appendChild(body);
+      listEl.appendChild(card);
+    }
+  }
+
   async function refreshLeads() {
     const tbody = $('leads-tbody');
     const emptyMsg = $('leads-empty');
@@ -356,6 +748,10 @@
       tr.appendChild(userTd);
 
       const detailParts = [];
+      if (lead.groupName) detailParts.push(`Group: ${lead.groupName}`);
+      if (lead.email) detailParts.push(`Email: ${lead.email} (${lead.emailStatus || '—'})`);
+      if (lead.preferredInterviewSlot) detailParts.push(`Slot: ${lead.preferredInterviewSlot}`);
+      if (lead.ccEmails?.length) detailParts.push(`CC: ${lead.ccEmails.join(', ')}`);
       if (lead.queryText) detailParts.push(`Query: ${lead.queryText}`);
       if (lead.requirement?.modules?.length) {
         detailParts.push(`Modules: ${lead.requirement.modules.join(', ')}`);
@@ -435,6 +831,7 @@
           panel.classList.toggle('hidden', panel.id !== `tab-${target}`);
         }
         if (target === 'candidates') refreshCandidates().catch(() => {});
+        if (target === 'groups') refreshGroups({ force: false }).catch(() => {});
         if (target === 'leads') refreshLeads().catch(() => {});
       });
     }
@@ -569,6 +966,61 @@
       }
     });
 
+    $('btn-refresh-groups').addEventListener('click', () => refreshGroups({ force: true }).catch(() => {}));
+    $('common-group-menu-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('common-group-menu-error').classList.add('hidden');
+      const btn = $('btn-save-common-menu');
+      btn.disabled = true;
+      try {
+        await api('/api/groups/menu', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            groupMenuMessage: $('common-group-menu-input').value.trim(),
+          }),
+        });
+        showToast('Common group menu saved for all groups');
+      } catch (err) {
+        $('common-group-menu-error').textContent = err.message;
+        $('common-group-menu-error').classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('btn-picker-close').addEventListener('click', closeEmployeePicker);
+    $('btn-picker-cancel').addEventListener('click', closeEmployeePicker);
+    $('emp-picker-modal').addEventListener('click', (e) => {
+      if (e.target === $('emp-picker-modal')) closeEmployeePicker();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !$('emp-picker-modal').classList.contains('hidden')) {
+        closeEmployeePicker();
+      }
+    });
+    $('emp-picker-search').addEventListener('input', renderPickerList);
+    $('btn-picker-select-visible').addEventListener('click', () => {
+      for (const c of getFilteredPickerCandidates()) {
+        state.picker.selected.add(String(c.candidateId).toUpperCase());
+      }
+      renderPickerList();
+    });
+    $('btn-picker-clear-visible').addEventListener('click', () => {
+      for (const c of getFilteredPickerCandidates()) {
+        state.picker.selected.delete(String(c.candidateId).toUpperCase());
+      }
+      renderPickerList();
+    });
+    $('btn-picker-clear-all').addEventListener('click', () => {
+      state.picker.selected.clear();
+      renderPickerList();
+    });
+    $('btn-picker-apply').addEventListener('click', () => {
+      if (typeof state.picker.onApply === 'function') {
+        state.picker.onApply([...state.picker.selected].sort());
+      }
+      closeEmployeePicker();
+    });
     $('lead-filter-type').addEventListener('change', () => refreshLeads().catch(() => {}));
     $('btn-refresh-leads').addEventListener('click', () => refreshLeads().catch(() => {}));
   }

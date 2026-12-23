@@ -56,3 +56,13 @@ services:
         value: contact@edgeexa.example
       - key: REP_HOURS
         value: "Mon-Fri, 9:30 AM - 6:30 PM IST"
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "465"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false

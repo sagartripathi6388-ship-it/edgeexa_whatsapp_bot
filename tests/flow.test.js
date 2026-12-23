@@ -195,10 +195,10 @@ describe('flowchart state machine', () => {
       candidates: withUrls,
       config: botConfig,
     });
-    assert.equal(res.nextSession.state, 'NEW');
+    assert.equal(res.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
     assert.equal(res.replies[0].type, 'image');
     assert.equal(res.replies[0].candidateId, 'EMP-103');
-    assert.match(res.replies[1].text, /Send \*edgeexa\* anytime to start again/i);
+    assert.match(res.replies[1].text, /request an interview slot via email/i);
     assert.equal(res.lead.type, 'CV_REQUEST');
   });
 
@@ -227,7 +227,7 @@ describe('flowchart state machine', () => {
       candidates: withUrls,
       config: botConfig,
     });
-    assert.equal(s4.nextSession.state, 'NEW');
+    assert.equal(s4.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
     assert.equal(s4.replies[0].type, 'image');
     assert.equal(s4.replies[0].candidateId, 'EMP-101');
     assert.equal(s4.lead.type, 'CV_REQUEST');
@@ -241,7 +241,7 @@ describe('flowchart state machine', () => {
       candidates: withUrls,
       config: botConfig,
     });
-    assert.equal(fromNextAction.nextSession.state, 'NEW');
+    assert.equal(fromNextAction.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
     assert.equal(fromNextAction.replies[0].type, 'image');
     assert.equal(fromNextAction.replies[0].candidateId, 'EMP-103');
     assert.match(fromNextAction.replies[0].caption, /Nikita Singh/);

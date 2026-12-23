@@ -1,5 +1,6 @@
 import {
   extractCandidateIds,
+  extractEmail,
   isGreetingOrReset,
   matchesWakeWord,
   normalizeText,
@@ -24,7 +25,7 @@ export function computeReplyDelayMs(
   } = {},
 ) {
   if (!reply) return shortMs;
-  if (reply.type === 'image') return longMs;
+  if (reply.type === 'image' || reply.type === 'full_list_image') return longMs;
   const textLen = typeof reply.text === 'string' ? reply.text.trim().length : 0;
   return textLen >= threshold ? longMs : shortMs;
 }
@@ -128,11 +129,51 @@ function formatCandidateCard(result, { showName = false } = {}) {
   return lines.join('\n');
 }
 
+export function buildGroupMenuText(customText = '') {
+  const clean = typeof customText === 'string' ? customText.trim() : '';
+  if (clean) return clean;
+  return [
+    'Welcome to *EdgeExa*! How can we help you?',
+    '',
+    '1. Full List _(view summary image of available profiles)_',
+    '2. Specific Profile _(search by modules/experience or send an ID like EMP-101)_',
+    '',
+    '_Reply with 1 or 2._',
+  ].join('\n');
+}
+
+function buildMenuEntry(config) {
+  if (config?.isGroupSession) {
+    return {
+      nextSession: { ...emptySession(), state: 'GROUP_MENU' },
+      replies: [{ type: 'text', text: buildGroupMenuText(config.groupMenuMessage) }],
+      lead: null,
+    };
+  }
+  return {
+    nextSession: { ...emptySession(), state: 'MAIN_MENU' },
+    replies: [{ type: 'text', text: buildMainMenuText() }],
+    lead: null,
+  };
+}
+
+function buildInterviewPromptText() {
+  return [
+    'Would you like to request an interview slot via email?',
+    '1. Yes — share my preferred date/time & email',
+    '2. Email CV & details only',
+    '3. No, thanks',
+  ].join('\n');
+}
+
 function emptySession() {
   return {
     state: 'NEW',
     requirement: { raw: '', modules: [], experienceMin: null, experienceMax: null, role: '' },
     matchedCandidateIds: [],
+    selectedCandidateIds: [],
+    includeInterviewSlots: false,
+    preferredInterviewSlot: '',
   };
 }
 
@@ -230,13 +271,19 @@ function buildCvDeliveryResult({
   if (notFoundIds.length > 0) {
     closingParts.push(`(No active profile found for: ${notFoundIds.join(', ')})`);
   }
-  closingParts.push('', buildClosingFooter(primaryWakeWord));
+  closingParts.push('', buildInterviewPromptText());
 
   replies.push({ type: 'text', text: closingParts.join('\n') });
 
   return {
     found: true,
-    nextSession: emptySession(),
+    nextSession: {
+      ...emptySession(),
+      state: 'AWAITING_INTERVIEW_PROMPT',
+      requirement: requirement || emptySession().requirement,
+      matchedCandidateIds: deliveredIds,
+      selectedCandidateIds: deliveredIds,
+    },
     replies,
     lead: {
       type: 'CV_REQUEST',
@@ -346,8 +393,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
   const knownModules = collectKnownModules(candidates);
   const hasWakeWord = matchesWakeWord(clean, wakeWords);
 
-  // When no session is active, silently ignore anything without the wake-up word.
-  if (current.state === 'NEW' && !hasWakeWord) {
+  // When no session is active (DM), silently ignore anything without the wake-up word.
+  // For enabled groups, the transport layer already verified (@mention OR wake-up word).
+  if (current.state === 'NEW' && !config?.groupTriggered && !hasWakeWord) {
     return {
       ignore: true,
       nextSession: null,
@@ -356,10 +404,16 @@ export function handleBotMessage({ session, text, candidates, config }) {
     };
   }
 
-  // Wake-up word handler (works for new sessions and restarts/one-shot queries mid-session
-  // except while capturing a freeform Help & Support message).
-  if (current.state === 'NEW' || (hasWakeWord && current.state !== 'AWAITING_SUPPORT_QUERY')) {
-    const afterWake = stripWakePhrase(clean, wakeWords);
+  // Entry / wake-up word handler (works for new sessions, enabled group triggers, and
+  // restarts/one-shot queries mid-session except while capturing freeform support text, slot, or email).
+  if (
+    current.state === 'NEW' ||
+    (hasWakeWord &&
+      current.state !== 'AWAITING_SUPPORT_QUERY' &&
+      current.state !== 'AWAITING_INTERVIEW_SLOT' &&
+      current.state !== 'AWAITING_EMAIL')
+  ) {
+    const afterWake = hasWakeWord ? stripWakePhrase(clean, wakeWords) : clean;
 
     const oneShotIds = extractCandidateIds(afterWake);
     if (oneShotIds.length > 0) {
@@ -371,7 +425,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         primaryWakeWord,
       });
       return {
-        nextSession: result.found ? result.nextSession : { ...emptySession(), state: 'MAIN_MENU' },
+        nextSession: result.found ? result.nextSession : buildMenuEntry(config).nextSession,
         replies: result.replies,
         lead: result.lead,
       };
@@ -382,16 +436,17 @@ export function handleBotMessage({ session, text, candidates, config }) {
       return runRequirementSearch({ parsedReq: oneShotReq, candidates, config });
     }
 
-    return {
-      nextSession: { ...emptySession(), state: 'MAIN_MENU' },
-      replies: [{ type: 'text', text: buildMainMenuText() }],
-      lead: null,
-    };
+    return buildMenuEntry(config);
   }
 
-  // Direct employee ID lookup (e.g. "EMP-103") works inside any active state except support query capture.
+  // Direct employee ID lookup (e.g. "EMP-103") works inside any active state except support/slot/email capture.
   const directRequestedIds = extractCandidateIds(clean);
-  if (current.state !== 'AWAITING_SUPPORT_QUERY' && directRequestedIds.length > 0) {
+  if (
+    current.state !== 'AWAITING_SUPPORT_QUERY' &&
+    current.state !== 'AWAITING_INTERVIEW_SLOT' &&
+    current.state !== 'AWAITING_EMAIL' &&
+    directRequestedIds.length > 0
+  ) {
     const result = buildCvDeliveryResult({
       selectedIds: directRequestedIds,
       candidates,
@@ -415,9 +470,72 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // Allow greeting/menu/0 reset inside an active session.
   if (isGreetingOrReset(clean)) {
+    return buildMenuEntry(config);
+  }
+
+  // Group default 2-option menu: Full List (generated image) or Specific Profile
+  if (current.state === 'GROUP_MENU') {
+    if (lower === '1' || lower.includes('full') || lower.includes('list') || lower === 'all') {
+      const activeList = (Array.isArray(candidates) ? candidates : []).filter(
+        (c) => c && c.active !== false,
+      );
+      if (activeList.length === 0) {
+        return {
+          nextSession: emptySession(),
+          replies: [
+            {
+              type: 'text',
+              text: `No active employee profiles are assigned to this group right now.\n\n${buildClosingFooter(primaryWakeWord)}`,
+            },
+          ],
+          lead: null,
+        };
+      }
+
+      const ids = activeList.map((c) => c.candidateId);
+      const heading = config.groupName
+        ? `${config.groupName} — Available Profiles`
+        : 'Available Profiles';
+      const firstId = ids[0] || 'EMP-101';
+
+      return {
+        nextSession: {
+          ...emptySession(),
+          state: 'AWAITING_NEXT_ACTION',
+          matchedCandidateIds: ids,
+        },
+        replies: [
+          {
+            type: 'full_list_image',
+            heading,
+            caption: [
+              `Here is the full list of *${activeList.length}* available profile${activeList.length > 1 ? 's' : ''}.`,
+              '',
+              `Reply with an Employee ID (e.g. *${firstId}*) to get the CV & full details, or reply *0* for the menu.`,
+            ].join('\n'),
+          },
+        ],
+        lead: null,
+      };
+    }
+
+    if (
+      lower === '2' ||
+      lower.includes('specific') ||
+      lower.includes('search') ||
+      lower.includes('profile') ||
+      lower.includes('explore')
+    ) {
+      return {
+        nextSession: { ...emptySession(), state: 'AWAITING_REQUIREMENT' },
+        replies: [{ type: 'text', text: buildRequirementPromptText() }],
+        lead: null,
+      };
+    }
+
     return {
-      nextSession: { ...emptySession(), state: 'MAIN_MENU' },
-      replies: [{ type: 'text', text: buildMainMenuText() }],
+      nextSession: current,
+      replies: [{ type: 'text', text: buildGroupMenuText(config.groupMenuMessage) }],
       lead: null,
     };
   }
@@ -609,6 +727,158 @@ export function handleBotMessage({ session, text, candidates, config }) {
         },
       ],
       lead: null,
+    };
+  }
+
+  // Post-CV follow-up: let the user share their own preferred interview date/time or email CV only
+  if (current.state === 'AWAITING_INTERVIEW_PROMPT') {
+    const selectedIds =
+      Array.isArray(current.selectedCandidateIds) && current.selectedCandidateIds.length > 0
+        ? current.selectedCandidateIds
+        : current.matchedCandidateIds || [];
+
+    if (lower === '1' || lower.includes('yes') || lower.includes('slot') || lower.includes('interview')) {
+      return {
+        nextSession: {
+          ...current,
+          state: 'AWAITING_INTERVIEW_SLOT',
+          selectedCandidateIds: selectedIds,
+          includeInterviewSlots: true,
+          preferredInterviewSlot: '',
+        },
+        replies: [
+          {
+            type: 'text',
+            text: 'Please share your preferred interview date & time (example: *Tomorrow 3:00 PM IST* or *24 Dec, 11 AM - 1 PM*).\n\n_Reply *0* to cancel._',
+          },
+        ],
+        lead: null,
+      };
+    }
+
+    if (lower === '2' || lower.includes('email') || lower.includes('only')) {
+      return {
+        nextSession: {
+          ...current,
+          state: 'AWAITING_EMAIL',
+          selectedCandidateIds: selectedIds,
+          includeInterviewSlots: false,
+          preferredInterviewSlot: '',
+        },
+        replies: [
+          {
+            type: 'text',
+            text: 'Please share your email address so we can send the employee details and CV.\n\n_Reply *0* to cancel._',
+          },
+        ],
+        lead: null,
+      };
+    }
+
+    if (
+      lower === '3' ||
+      lower.includes('no') ||
+      lower.includes('nope') ||
+      lower.includes('cancel') ||
+      lower.includes('thanks') ||
+      lower.includes('thank you')
+    ) {
+      return {
+        nextSession: emptySession(),
+        replies: [{ type: 'text', text: buildClosingFooter(primaryWakeWord) }],
+        lead: null,
+      };
+    }
+
+    return {
+      nextSession: current,
+      replies: [{ type: 'text', text: buildInterviewPromptText() }],
+      lead: null,
+    };
+  }
+
+  // Capture the user's own preferred interview date/time before asking for email
+  if (current.state === 'AWAITING_INTERVIEW_SLOT') {
+    if (lower === 'cancel' || lower === 'skip' || lower === 'no') {
+      return {
+        nextSession: emptySession(),
+        replies: [{ type: 'text', text: buildClosingFooter(primaryWakeWord) }],
+        lead: null,
+      };
+    }
+
+    if (!clean || clean.length < 3) {
+      return {
+        nextSession: current,
+        replies: [
+          {
+            type: 'text',
+            text: 'Please type your preferred date & time (example: *Tomorrow 3:00 PM IST*), or reply *0* to cancel.',
+          },
+        ],
+        lead: null,
+      };
+    }
+
+    const slot = clean.slice(0, 300);
+    return {
+      nextSession: {
+        ...current,
+        state: 'AWAITING_EMAIL',
+        includeInterviewSlots: true,
+        preferredInterviewSlot: slot,
+      },
+      replies: [
+        {
+          type: 'text',
+          text: `Got it (*${slot}*). Now please share your email address so we can send the employee details, CV, and your requested slot.\n\n_Reply *0* to cancel._`,
+        },
+      ],
+      lead: null,
+    };
+  }
+
+  // Capture user email and return an emailAction for the transport layer to send via Gmail SMTP
+  if (current.state === 'AWAITING_EMAIL') {
+    if (lower === 'no' || lower === 'cancel' || lower === 'skip') {
+      return {
+        nextSession: emptySession(),
+        replies: [{ type: 'text', text: buildClosingFooter(primaryWakeWord) }],
+        lead: null,
+      };
+    }
+
+    const email = extractEmail(clean);
+    if (!email) {
+      return {
+        nextSession: current,
+        replies: [
+          {
+            type: 'text',
+            text: 'Please enter a valid email address (example: `name@company.com`), or reply *0* to cancel.',
+          },
+        ],
+        lead: null,
+      };
+    }
+
+    const selectedIds =
+      Array.isArray(current.selectedCandidateIds) && current.selectedCandidateIds.length > 0
+        ? current.selectedCandidateIds
+        : current.matchedCandidateIds || [];
+
+    return {
+      nextSession: emptySession(),
+      replies: [],
+      lead: null,
+      emailAction: {
+        to: email,
+        candidateIds: selectedIds,
+        includeInterviewSlots: Boolean(current.includeInterviewSlots),
+        preferredInterviewSlot: current.preferredInterviewSlot || '',
+        requirement: current.requirement,
+        primaryWakeWord,
+      },
     };
   }
 

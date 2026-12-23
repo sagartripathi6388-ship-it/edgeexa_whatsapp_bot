@@ -10,6 +10,7 @@ export const logger = pino({
       'CLOUDINARY_URL',
       'ADMIN_PASSWORD',
       'SESSION_SECRET',
+      'SMTP_PASS',
       'req.headers.authorization',
       'req.headers.cookie',
       'password',

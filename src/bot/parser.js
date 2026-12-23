@@ -356,3 +356,30 @@ export function extractCandidateIds(text) {
   }
   return ids;
 }
+
+/**
+ * Strips leading/inline "@<digits>" mention tags belonging to the bot (preserving emails).
+ */
+export function stripMentionIds(text, botNumericIds = []) {
+  let result = normalizeText(text);
+  if (!result) return '';
+  const ids = [...new Set((Array.isArray(botNumericIds) ? botNumericIds : []).map((id) => String(id).replace(/\D/g, '')).filter(Boolean))];
+  for (const digits of ids) {
+    const regex = new RegExp(`(?:^|\\s)@${digits}\\b[,:;-]*`, 'g');
+    result = result.replace(regex, ' ');
+  }
+  return normalizeText(result);
+}
+
+/**
+ * Extracts the first valid email address from freeform text (rejecting control chars).
+ */
+export function extractEmail(text) {
+  const raw = String(text ?? '');
+  if (/[\r\n]/.test(raw) && !raw.includes('@')) return null;
+  const match = raw.match(/\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/);
+  if (!match) return null;
+  const email = match[1].trim().toLowerCase();
+  if (email.length > 160) return null;
+  return email;
+}
