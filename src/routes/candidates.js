@@ -100,6 +100,7 @@ const candidateCreateSchema = z.object({
   availability: z.string().trim().max(60).default(''),
   location: z.string().trim().max(100).default(''),
   workShift: z.string().trim().max(100).default(''),
+  salaryRange: z.string().trim().max(100).default(''),
   certifications: z.array(z.string().trim().max(100)).default([]),
   summary: z.string().trim().max(1000).default(''),
   cvImageUrl: z.string().trim().nullable().optional(),

@@ -459,6 +459,37 @@ describe('email parser & mailer helpers', () => {
       includeInterviewSlots: false,
     });
     assert.doesNotMatch(withoutSlots.html, /Requested Interview Slot/);
+    assert.doesNotMatch(withoutSlots.html, /Salary Range:/);
+  });
+
+  it('includes salaryRange only in email content and never leaks it onto WhatsApp messages', () => {
+    const withSalary = {
+      ...candidates[0],
+      salaryRange: '18-24 LPA <secret>',
+    };
+
+    const email = buildCandidateEmailContent({
+      candidates: [withSalary],
+      includeInterviewSlots: false,
+    });
+    assert.match(email.text, /Salary Range: 18-24 LPA <secret>/);
+    assert.match(email.html, /<strong>Salary Range:<\/strong> 18-24 LPA &lt;secret&gt;/);
+
+    const waRes = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: [withSalary.candidateId] },
+      text: withSalary.candidateId,
+      candidates: [withSalary],
+      config: groupConfig,
+    });
+    assert.doesNotMatch(JSON.stringify(waRes.replies), /18-24 LPA|salary/i);
+
+    const waNoImg = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: [withSalary.candidateId] },
+      text: withSalary.candidateId,
+      candidates: [{ ...withSalary, cvImageUrl: null }],
+      config: groupConfig,
+    });
+    assert.doesNotMatch(JSON.stringify(waNoImg.replies), /18-24 LPA|salary/i);
   });
 });
 

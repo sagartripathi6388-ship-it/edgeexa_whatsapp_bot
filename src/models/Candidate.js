@@ -42,6 +42,8 @@ const candidateSchema = new mongoose.Schema(
     availability: { type: String, default: '', trim: true },
     location: { type: String, default: '', trim: true },
     workShift: { type: String, default: '', trim: true },
+    // Confidential commercial field: included ONLY in outbound email content, never on WhatsApp.
+    salaryRange: { type: String, default: '', trim: true, maxlength: 100 },
     certifications: { type: [String], default: [] },
     keyProject: { type: keyProjectSchema, default: () => ({}) },
     businessOutcomes: { type: [businessOutcomeSchema], default: [] },

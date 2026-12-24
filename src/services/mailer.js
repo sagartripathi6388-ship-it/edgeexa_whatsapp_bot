@@ -151,6 +151,7 @@ export function buildCandidateEmailContent({
       `Experience: ${c.serviceNowExperience || `${c.experienceYearsMin ?? 0}+ Years`}`,
       `Availability: ${c.availability || 'On request'}`,
       `Location: ${c.location || 'Remote'} | Shift: ${c.workShift || 'Flexible'}`,
+      c.salaryRange ? `Salary Range: ${c.salaryRange}` : '',
       c.certifications?.length ? `Certifications: ${c.certifications.join(', ')}` : '',
       c.summary ? `Summary: ${c.summary}` : '',
       c.cvImageUrl ? `CV Link: ${c.cvImageUrl}` : 'CV: Our representative will share the file shortly.',
@@ -197,6 +198,7 @@ export function buildCandidateEmailContent({
           <p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Specialty:</strong> ${escapeHtml(c.title || c.roleLabel || 'ServiceNow Specialist')} &nbsp;|&nbsp; <strong>Availability:</strong> ${escapeHtml(c.availability || 'On request')}</p>
           <p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Modules:</strong> ${escapeHtml((c.modules || []).join(', ') || 'N/A')}</p>
           <p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Location:</strong> ${escapeHtml(c.location || 'Remote')} &nbsp;|&nbsp; <strong>Shift:</strong> ${escapeHtml(c.workShift || 'Flexible')}</p>
+          ${c.salaryRange ? `<p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Salary Range:</strong> ${escapeHtml(c.salaryRange)}</p>` : ''}
           ${c.certifications?.length ? `<p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Certifications:</strong> ${escapeHtml(c.certifications.join(', '))}</p>` : ''}
           ${c.summary ? `<p style="margin:10px 0 0;font-size:14px;color:#4a4a4a;line-height:1.5;">${escapeHtml(c.summary)}</p>` : ''}
           ${cvBlock}

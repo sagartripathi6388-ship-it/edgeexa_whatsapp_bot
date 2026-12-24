@@ -215,6 +215,7 @@
       $('cand-availability').value = candidate.availability || '';
       $('cand-location').value = candidate.location || '';
       $('cand-shift').value = candidate.workShift || '';
+      $('cand-salary-range').value = candidate.salaryRange || '';
       $('cand-certs').value = (candidate.certifications || []).join(', ');
       $('cand-role-tags').value = (candidate.roleTags || []).join(', ');
       $('cand-summary').value = candidate.summary || '';
@@ -296,6 +297,9 @@
       body.appendChild(el('div', 'muted', `Availability: ${c.availability || '—'} | ${c.location || '—'}`));
       if (c.certifications?.length) {
         body.appendChild(el('div', 'muted', `Certs: ${c.certifications.join(', ')}`));
+      }
+      if (c.salaryRange) {
+        body.appendChild(el('div', 'muted', `Salary (Email only): ${c.salaryRange}`));
       }
       card.appendChild(body);
 
@@ -1069,6 +1073,7 @@
         formData.append('availability', $('cand-availability').value.trim());
         formData.append('location', $('cand-location').value.trim());
         formData.append('workShift', $('cand-shift').value.trim());
+        formData.append('salaryRange', $('cand-salary-range').value.trim());
         formData.append('certifications', $('cand-certs').value.trim());
         formData.append('roleTags', $('cand-role-tags').value.trim());
         formData.append('summary', $('cand-summary').value.trim());
