@@ -194,6 +194,10 @@ export function isLikelyGroupChatter(
   if (parseExtendCommand(clean, { allowBareMinutes, allowBareZeroClose: state !== 'GROUP_MENU' })) {
     return false;
   }
+  // Short bare numbers (e.g. "3", "45", "99") are menu/extend typos, not group chatter.
+  if (/^\d{1,2}$/.test(stripped)) {
+    return false;
+  }
 
   const hasCandidateId = extractCandidateIds(clean, { allowBareNumbers: true }).length > 0;
 
@@ -541,9 +545,8 @@ export class WhatsAppBotManager {
               : `*${Math.round(warnLeadMs / 1000)} seconds*`;
           const warningText = [
             `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?`,
-            '• *extend 5* — keep open for *5 minutes*',
-            '• *extend 10* — keep open for *10 minutes*',
-            '• *close* — end session now',
+            '• Reply any number from *5* to *30* _(minutes)_ to extend _(e.g. *5*, *10*, *15*)_',
+            '• Or reply *close* / *abort* to end session now',
             '_(Or simply reply to the previous step.)_',
           ].join('\n');
 
@@ -641,10 +644,14 @@ export class WhatsAppBotManager {
           const inGroup = isGroupJid(notifyJid);
           const mentionId = inGroup && claimed.mentionJid ? claimed.mentionJid : '';
           const tagPrefix = mentionId ? `@${mentionId.split('@')[0].split(':')[0]} ` : '';
+          const expiryBody = inGroup
+            ? this.config.groupSessionTimeoutMessage ||
+              '⏱️ This session has expired due to inactivity. Thank you for connecting with *EdgeExa*. Tag me in this group anytime to begin again.'
+            : this.config.sessionTimeoutMessage;
 
           try {
             await sock.sendMessage(notifyJid, {
-              text: `${tagPrefix}${this.config.sessionTimeoutMessage}`,
+              text: `${tagPrefix}${expiryBody}`,
               ...(mentionId ? { mentions: [mentionId] } : {}),
             });
             logger.info({ jid: notifyJid, inGroup }, 'Sent session expiry Thank You message');

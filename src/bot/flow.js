@@ -957,6 +957,18 @@ export function handleBotMessage({ session, text, candidates, config }) {
         lead: null,
       };
     }
+    if (allowBareMinutes && /^(?:3[1-9]|[4-9]\d)$/.test(clean)) {
+      return {
+        nextSession: current,
+        replies: [
+          {
+            type: 'text',
+            text: '⚠️ Please reply with a number between *5* and *30* minutes to extend your session _(e.g. *10* or *15*)_, or reply *close* to end it.',
+          },
+        ],
+        lead: null,
+      };
+    }
   }
 
   // Global navigation controls on every non-welcome state: back | menu | 0/abort

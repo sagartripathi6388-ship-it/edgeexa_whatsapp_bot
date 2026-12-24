@@ -66,7 +66,7 @@ export function extractPlatform(text) {
  * - Strips WhatsApp formatting (*bold*, _italic_, ~strike~, quotes, trailing punctuation)
  * - "extend 5", "extend for 5 min", "5 min", "5m", "continue", "keep open" -> { action: 'extend', minutes: 5 }
  * - "extend 10", "restore this session for 10 minutes", "10 min" -> { action: 'extend', minutes: 10 }
- * - Bare "5" / "10" accepted only when allowBareMinutes=true (after 1-min expiry warning)
+ * - Bare "5"–"30" (minutes) accepted only when allowBareMinutes=true (after 1-min expiry warning; 1–4 stay reserved for menu numbers)
  * - "close", "end", "stop", "exit" -> { action: 'close' }
  */
 export function parseExtendCommand(
@@ -92,8 +92,12 @@ export function parseExtendCommand(
     return { action: 'close' };
   }
 
-  if (allowBareMinutes && (clean === '5' || clean === '10')) {
-    return { action: 'extend', minutes: Number(clean) };
+  if (allowBareMinutes && /^\d{1,2}$/.test(clean)) {
+    const mins = Number(clean);
+    if (mins >= 5 && mins <= 30) {
+      return { action: 'extend', minutes: mins };
+    }
+    return null;
   }
 
   const withKeyword = clean.match(

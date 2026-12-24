@@ -194,7 +194,22 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.equal(parseExtendCommand('can we extend the contract for 5 months'), null);
     assert.deepEqual(parseExtendCommand('5', { allowBareMinutes: true }), { action: 'extend', minutes: 5 });
     assert.deepEqual(parseExtendCommand('10', { allowBareMinutes: true }), { action: 'extend', minutes: 10 });
+    assert.deepEqual(parseExtendCommand('11', { allowBareMinutes: true }), { action: 'extend', minutes: 11 });
+    assert.deepEqual(parseExtendCommand('30', { allowBareMinutes: true }), { action: 'extend', minutes: 30 });
+    assert.equal(parseExtendCommand('4', { allowBareMinutes: true }), null);
+    assert.equal(parseExtendCommand('31', { allowBareMinutes: true }), null);
     assert.equal(parseExtendCommand('1', { allowBareMinutes: true }), null);
+    const outOfRangeWarn = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', warnedAt: new Date(), matchedCandidateIds: ['EMP-101'], requirement: {} },
+      text: '45',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(outOfRangeWarn.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.match(outOfRangeWarn.replies[0].text, /5.*30.*minutes/i);
+    assert.equal(isLikelyGroupChatter('11', 'AWAITING_NEXT_ACTION', { allowBareMinutes: true }), false);
+    assert.equal(isLikelyGroupChatter('99', 'AWAITING_NEXT_ACTION', { allowBareMinutes: true }), false);
+    assert.match(loadEnv({ NODE_ENV: 'development' }).groupSessionTimeoutMessage, /Tag me in this group/i);
     assert.equal(parseExtendCommand('5 years'), null);
     assert.equal(parseExtendCommand('extend 99 min'), null);
     assert.equal(parseExtendCommand('tomorrow 5pm'), null);
@@ -841,7 +856,7 @@ describe('P0/P1/P2 audit regression tests', () => {
     assert.equal(isLikelyGroupChatter('call me', 'AWAITING_EMAIL'), true);
     assert.equal(isLikelyGroupChatter('How much has dheerendra tested it ?', 'AWAITING_SUPPORT_QUERY'), false);
     assert.equal(isLikelyGroupChatter('5', 'GROUP_MENU', { allowBareMinutes: true }), false);
-    assert.equal(isLikelyGroupChatter('5', 'GROUP_MENU', { allowBareMinutes: false }), true);
+    assert.equal(isLikelyGroupChatter('5', 'GROUP_MENU', { allowBareMinutes: false }), false);
 
     // Ensure "Pls do all the developer level testing" never triggers "all" even inside handleBotMessage
     const plsAll = handleBotMessage({
