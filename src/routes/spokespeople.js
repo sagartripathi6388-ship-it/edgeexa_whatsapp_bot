@@ -17,9 +17,63 @@ const spokespersonSchema = z.object({
     .refine((v) => isValidEmail(v), { message: 'Valid email address is required' }),
   phone: z.string().trim().max(40).default(''),
   active: z.boolean().default(true),
+  groupJids: z
+    .array(z.string().trim().min(1).max(120))
+    .optional(),
 });
 
-export function createSpokespeopleRouter() {
+async function syncSpokespersonGroups({ spokespersonId, groupJids, botManager }) {
+  if (!Array.isArray(groupJids)) {
+    return;
+  }
+  const waStatus = botManager?.getStatus?.();
+  const ownerPhone = waStatus?.connectedUser?.phone || '';
+  if (waStatus?.status !== 'connected' || !ownerPhone) {
+    throw Object.assign(new Error('WhatsApp must be connected to attach groups.'), { status: 409 });
+  }
+
+  const cleanJids = [...new Set(groupJids.map((j) => j.trim()).filter(Boolean))];
+  const invalid = cleanJids.filter((j) => !j.endsWith('@g.us'));
+  if (invalid.length > 0) {
+    throw Object.assign(new Error('One or more selected group JIDs are invalid.'), { status: 400 });
+  }
+
+  // Look up live names so newly-linked GroupConfig docs keep human-readable names.
+  let liveNameMap = new Map();
+  try {
+    const liveGroups = await botManager.fetchParticipatingGroups({ force: false });
+    liveNameMap = new Map(liveGroups.map((g) => [g.jid, g.name]));
+  } catch (err) {
+    logger.debug({ err: err.message }, 'Could not read live group names during spokesperson sync');
+  }
+
+  await GroupConfig.updateMany(
+    {
+      ownerPhone,
+      spokespersonId,
+      ...(cleanJids.length > 0 ? { jid: { $nin: cleanJids } } : {}),
+    },
+    { $set: { spokespersonId: null } },
+  );
+
+  for (const jid of cleanJids) {
+    const liveName = liveNameMap.get(jid);
+    await GroupConfig.findOneAndUpdate(
+      { ownerPhone, jid },
+      {
+        $set: {
+          ownerPhone,
+          jid,
+          spokespersonId,
+          ...(liveName ? { name: liveName } : {}),
+        },
+      },
+      { upsert: true },
+    );
+  }
+}
+
+export function createSpokespeopleRouter(botManager) {
   const router = Router();
 
   router.use((req, res, next) => {
@@ -30,19 +84,39 @@ export function createSpokespeopleRouter() {
   });
 
   router.get('/', async (req, res) => {
-    const [spokespeople, groupCounts] = await Promise.all([
+    const waStatus = botManager?.getStatus?.();
+    const ownerPhone = waStatus?.status === 'connected' ? waStatus?.connectedUser?.phone || '' : '';
+    const groupFilter = ownerPhone
+      ? { spokespersonId: { $ne: null }, ownerPhone }
+      : { spokespersonId: { $ne: null } };
+
+    const [spokespeople, attachedGroups] = await Promise.all([
       Spokesperson.find().sort({ name: 1 }).lean(),
-      GroupConfig.aggregate([
-        { $match: { spokespersonId: { $ne: null } } },
-        { $group: { _id: '$spokespersonId', count: { $sum: 1 } } },
-      ]),
+      GroupConfig.find(groupFilter).select('jid name spokespersonId ownerPhone').lean(),
     ]);
-    const countMap = new Map(groupCounts.map((row) => [String(row._id), row.count]));
+
+    const groupsBySp = new Map();
+    for (const g of attachedGroups) {
+      const key = String(g.spokespersonId);
+      const list = groupsBySp.get(key) || [];
+      list.push({
+        jid: g.jid,
+        name: g.name || 'Unnamed Group',
+      });
+      groupsBySp.set(key, list);
+    }
+
     return res.json({
-      spokespeople: spokespeople.map((sp) => ({
-        ...sp,
-        assignedGroupCount: countMap.get(String(sp._id)) || 0,
-      })),
+      spokespeople: spokespeople.map((sp) => {
+        const assignedGroups = (groupsBySp.get(String(sp._id)) || []).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        return {
+          ...sp,
+          assignedGroups,
+          assignedGroupCount: assignedGroups.length,
+        };
+      }),
     });
   });
 
@@ -55,12 +129,28 @@ export function createSpokespeopleRouter() {
       });
     }
 
+    const { groupJids, ...fields } = parsed.data;
     try {
-      const created = await Spokesperson.create(parsed.data);
+      const created = await Spokesperson.create(fields);
+      if (Array.isArray(groupJids)) {
+        try {
+          await syncSpokespersonGroups({
+            spokespersonId: created._id,
+            groupJids,
+            botManager,
+          });
+        } catch (syncErr) {
+          logger.warn({ err: syncErr.message }, 'Created spokesperson but group attachment failed');
+          return res.status(syncErr.status || 500).json({
+            error: syncErr.message || 'Created spokesperson, but failed to attach groups.',
+            spokesperson: created,
+          });
+        }
+      }
       return res.status(201).json({ spokesperson: created });
     } catch (err) {
       if (err?.code === 11000) {
-        return res.status(409).json({ error: `A spokesperson with email ${parsed.data.email} already exists.` });
+        return res.status(409).json({ error: `A spokesperson with email ${fields.email} already exists.` });
       }
       logger.error({ err: err.message }, 'Failed to create spokesperson');
       return res.status(500).json({ error: 'Failed to create spokesperson.' });
@@ -80,19 +170,30 @@ export function createSpokespeopleRouter() {
       });
     }
 
+    const { groupJids, ...fields } = parsed.data;
     try {
       const updated = await Spokesperson.findByIdAndUpdate(
         id,
-        { $set: parsed.data },
+        { $set: fields },
         { returnDocument: 'after', runValidators: true },
       ).lean();
       if (!updated) {
         return res.status(404).json({ error: 'Spokesperson not found.' });
       }
+      if (Array.isArray(groupJids)) {
+        await syncSpokespersonGroups({
+          spokespersonId: updated._id,
+          groupJids,
+          botManager,
+        });
+      }
       return res.json({ spokesperson: updated });
     } catch (err) {
+      if (err?.status) {
+        return res.status(err.status).json({ error: err.message });
+      }
       if (err?.code === 11000) {
-        return res.status(409).json({ error: `A spokesperson with email ${parsed.data.email} already exists.` });
+        return res.status(409).json({ error: `A spokesperson with email ${fields.email} already exists.` });
       }
       logger.error({ err: err.message, id }, 'Failed to update spokesperson');
       return res.status(500).json({ error: 'Failed to update spokesperson.' });

@@ -90,7 +90,7 @@ async function bootstrap() {
   app.use('/api/candidates', authGate, createCandidatesRouter());
   app.use('/api/clients', authGate, createClientsRouter());
   app.use('/api/groups', authGate, createGroupsRouter(botManager));
-  app.use('/api/spokespeople', authGate, createSpokespeopleRouter());
+  app.use('/api/spokespeople', authGate, createSpokespeopleRouter(botManager));
   app.use('/api/leads', authGate, createLeadsRouter());
 
   app.use('/api', (req, res) => {

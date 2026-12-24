@@ -6,6 +6,7 @@
     pollTimer: null,
     previewObjectUrl: null,
     candidates: [],
+    groups: [],
     spokespeople: [],
     currentRep: null,
     expandedGroups: new Set(),
@@ -534,6 +535,36 @@
     }
   }
 
+  function renderSpokespersonGroupPicker(spId = '') {
+    const picker = $('sp-groups-picker');
+    const empty = $('sp-groups-empty');
+    picker.textContent = '';
+
+    if (!Array.isArray(state.groups) || state.groups.length === 0) {
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+
+    for (const g of state.groups) {
+      const label = el('label', 'checkbox-row');
+      label.style.padding = '6px 10px';
+      label.style.border = '1px solid #d0d7de';
+      label.style.borderRadius = '8px';
+      label.style.cursor = 'pointer';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = g.jid;
+      cb.checked = Boolean(spId && String(g.spokespersonId || '') === String(spId));
+      label.appendChild(cb);
+      label.appendChild(el('span', '', g.name || 'Unnamed Group'));
+      if (g.size) {
+        label.appendChild(el('span', 'muted', ` (${g.size})`));
+      }
+      picker.appendChild(label);
+    }
+  }
+
   function openSpokespersonForm(sp = null) {
     $('sp-form-error').classList.add('hidden');
     $('spokesperson-form').reset();
@@ -543,9 +574,11 @@
       $('sp-email').value = sp.email || '';
       $('sp-phone').value = sp.phone || '';
       $('sp-active').checked = sp.active !== false;
+      renderSpokespersonGroupPicker(sp._id);
     } else {
       $('sp-db-id').value = '';
       $('sp-active').checked = true;
+      renderSpokespersonGroupPicker('');
     }
     $('spokesperson-form').classList.remove('hidden');
   }
@@ -582,13 +615,14 @@
       info.appendChild(el('strong', '', sp.name));
       info.appendChild(el('span', 'muted', ` — ${sp.email}${sp.phone ? ` • ${sp.phone}` : ''}`));
       const meta = el('div', 'actions-row');
-      meta.appendChild(
-        el(
-          'span',
-          `pill ${sp.active !== false ? 'pill-ok' : 'pill-muted'}`,
-          `${sp.assignedGroupCount || 0} group${sp.assignedGroupCount === 1 ? '' : 's'}`,
-        ),
-      );
+      const attached = Array.isArray(sp.assignedGroups) ? sp.assignedGroups : [];
+      if (attached.length > 0) {
+        for (const ag of attached) {
+          meta.appendChild(el('span', 'pill pill-ok', ag.name || 'Unnamed Group'));
+        }
+      } else {
+        meta.appendChild(el('span', 'pill pill-muted', 'No groups'));
+      }
       if (sp.active === false) {
         meta.appendChild(el('span', 'pill pill-muted', 'Inactive'));
       }
@@ -655,6 +689,7 @@
     $('common-group-menu-input').value = data.groupMenuMessage || '';
 
     const groups = data.groups || [];
+    state.groups = groups;
     listEl.textContent = '';
     if (groups.length === 0) {
       listEl.appendChild(
@@ -1244,6 +1279,11 @@
           phone: $('sp-phone').value.trim(),
           active: $('sp-active').checked,
         };
+        if (state.groups.length > 0) {
+          payload.groupJids = Array.from(
+            $('sp-groups-picker').querySelectorAll('input[type="checkbox"]:checked'),
+          ).map((cb) => cb.value);
+        }
         const url = dbId ? `/api/spokespeople/${encodeURIComponent(dbId)}` : '/api/spokespeople';
         const method = dbId ? 'PUT' : 'POST';
         await api(url, {
