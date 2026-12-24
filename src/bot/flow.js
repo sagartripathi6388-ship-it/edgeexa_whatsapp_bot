@@ -109,7 +109,7 @@ export function buildGroupMenuText(customText = '', candidates = []) {
     '👋 Welcome to *EdgeExa*. How may I assist you today?',
     '',
     `1. 📋 *${optionOneLabel}* _(bench snapshot)_`,
-    '2. 🎯 *Specific Need* _(filter by modules, experience, or role)_',
+    '2. 🎯 *Specific Requirement* _(filter by modules, experience, or role)_',
     '',
     '_Please reply with *1* or *2*._',
   ].join('\n');
@@ -282,7 +282,7 @@ function buildSnapshotCaption(matchedList, { requirement = null } = {}) {
     '',
     `Reply with the Profile ID(s) (${exampleHint}) to receive detailed *Profile Snapshots*.`,
     '• Reply *all*',
-    '• Reply *2* to refine with Specific Need',
+    '• Reply *2* to refine with Specific Requirement',
     '• Reply *0* for Menu',
   ]
     .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
@@ -319,12 +319,17 @@ function buildCvDeliveryResult({
 
     if (isSafeHttpsUrl(candidate.cvImageUrl)) {
       sentImageIds.push(id);
-      replies.push({
-        type: 'image',
-        candidateId: id,
-        url: candidate.cvImageUrl.trim(),
-        caption: buildCandidateImageCaption(candidate),
-      });
+      replies.push(
+        {
+          type: 'image',
+          candidateId: id,
+          url: candidate.cvImageUrl.trim(),
+        },
+        {
+          type: 'text',
+          text: buildCandidateImageCaption(candidate),
+        },
+      );
     } else {
       missingImageIds.push(id);
       replies.push({
@@ -424,7 +429,10 @@ function buildSnapshotResponse({ matchedCandidates, requirement = null, config }
         type: 'full_list_image',
         heading,
         candidateIds: matchedIds,
-        caption: buildSnapshotCaption(matchedCandidates, {
+      },
+      {
+        type: 'text',
+        text: buildSnapshotCaption(matchedCandidates, {
           requirement,
         }),
       },
@@ -706,7 +714,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     return buildMenuEntry(config, activeCandidates);
   }
 
-  // Group default 2-option menu: Available {Platform} Professionals (snapshot PNG) or Specific Need
+  // Group default 2-option menu: Available {Platform} Professionals (snapshot PNG) or Specific Requirement
   if (current.state === 'GROUP_MENU') {
     if (
       lower === '1' ||
@@ -738,6 +746,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     if (
       lower === '2' ||
       lower.includes('specific') ||
+      lower.includes('requirement') ||
       lower.includes('need') ||
       lower.includes('search') ||
       lower.includes('filter') ||
@@ -810,7 +819,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     };
   }
 
-  // Collect Specific Need requirement -> returns Snapshot PNG (same flow as Option 1)
+  // Collect Specific Requirement -> returns Snapshot PNG (same flow as Option 1)
   if (current.state === 'AWAITING_REQUIREMENT') {
     const parsedReq = parseRequirementInput(clean, { knownModules });
     if (!parsedReq) {
@@ -871,9 +880,15 @@ export function handleBotMessage({ session, text, candidates, config }) {
     };
   }
 
-  // After snapshot PNG: user picks specific ID(s), "all"/"1" for all CVs, or "2" to refine Specific Need
+  // After snapshot PNG: user picks specific ID(s), "all"/"1" for all snapshots, or "2" to refine Specific Requirement
   if (current.state === 'AWAITING_NEXT_ACTION') {
-    if (lower === '2' || lower.includes('specific') || lower.includes('need') || lower.includes('refine')) {
+    if (
+      lower === '2' ||
+      lower.includes('specific') ||
+      lower.includes('requirement') ||
+      lower.includes('need') ||
+      lower.includes('refine')
+    ) {
       return {
         nextSession: { ...emptySession(), state: 'AWAITING_REQUIREMENT' },
         replies: [{ type: 'text', text: buildRequirementPromptText() }],
@@ -915,7 +930,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
           text: [
             `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s).`,
             '• *1* or *all* — receive every Profile Snapshot shown',
-            '• *2* — refine with Specific Need',
+            '• *2* — refine with Specific Requirement',
             '• *0* — return to Menu',
           ].join('\n'),
         },
@@ -1008,7 +1023,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
             type: 'full_list_image',
             heading,
             candidateIds: listToShow.map((c) => c.candidateId),
-            caption: [
+          },
+          {
+            type: 'text',
+            text: [
               `🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_`,
               'Reply with another Profile ID _(e.g. *102*)_ to review, or *all*.',
             ].join('\n'),

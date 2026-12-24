@@ -715,12 +715,17 @@ export class WhatsAppBotManager {
     const baseOptions = quotedMsg ? { quoted: quotedMsg } : undefined;
     const mentionList = mentionJid && isGroupJid(targetJid) ? [mentionJid] : undefined;
 
+    let prevReplyType = '';
     for (const reply of replies) {
       if (this.stopping || this.sock !== sock) {
         return;
       }
 
-      const waitMs = computeReplyDelayMs(reply);
+      const isFollowUpText =
+        reply.type === 'text' &&
+        (prevReplyType === 'image' || prevReplyType === 'full_list_image');
+      const waitMs = isFollowUpText ? 1500 : computeReplyDelayMs(reply);
+      prevReplyType = reply.type;
       logger.debug(
         { jid: targetJid, replyType: reply.type, waitMs },
         'Applying reply delay before sending WhatsApp message',
@@ -760,7 +765,7 @@ export class WhatsAppBotManager {
               {
                 image: pngBuffer,
                 mimetype: 'image/png',
-                caption: reply.caption,
+                ...(reply.caption ? { caption: reply.caption } : {}),
                 ...(mentionList ? { mentions: mentionList } : {}),
               },
               baseOptions,
@@ -788,7 +793,7 @@ export class WhatsAppBotManager {
               targetJid,
               {
                 image: { url: reply.url },
-                caption: reply.caption,
+                ...(reply.caption ? { caption: reply.caption } : {}),
                 ...(mentionList ? { mentions: mentionList } : {}),
               },
               baseOptions,

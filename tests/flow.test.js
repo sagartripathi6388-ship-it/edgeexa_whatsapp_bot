@@ -188,7 +188,9 @@ describe('flowchart state machine', () => {
     assert.equal(res.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.equal(res.replies[0].type, 'full_list_image');
     assert.deepEqual([...res.nextSession.matchedCandidateIds].sort(), ['EMP-101', 'EMP-102', 'EMP-103']);
-    assert.match(res.replies[0].caption, /current bench snapshot of available \*ServiceNow\* professionals/i);
+    assert.equal(res.replies[0].caption, undefined);
+    assert.equal(res.replies[1].type, 'text');
+    assert.match(res.replies[1].text, /current bench snapshot of available \*ServiceNow\* professionals/i);
   });
 
   it('supports single-line wake-up + EMP-103 lookup', () => {
@@ -200,8 +202,10 @@ describe('flowchart state machine', () => {
     });
     assert.equal(res.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
     assert.equal(res.replies[0].type, 'image');
+    assert.equal(res.replies[0].caption, undefined);
     assert.equal(res.replies[0].candidateId, 'EMP-103');
-    assert.match(res.replies[1].text, /Schedule an Interview/i);
+    assert.match(res.replies[1].text, /Nikita Singh/);
+    assert.match(res.replies[res.replies.length - 1].text, /Schedule an Interview/i);
     assert.equal(res.lead.type, 'CV_REQUEST');
   });
 
@@ -223,7 +227,8 @@ describe('flowchart state machine', () => {
     assert.equal(s3.replies[0].type, 'full_list_image');
     assert.ok(s3.nextSession.matchedCandidateIds.includes('EMP-101'));
     assert.ok(s3.replies[0].candidateIds.includes('EMP-101'));
-    assert.doesNotMatch(s3.replies[0].caption, /Narendra Reddy/);
+    assert.equal(s3.replies[0].caption, undefined);
+    assert.doesNotMatch(s3.replies[1].text, /Narendra Reddy/);
 
     const s4 = handleBotMessage({
       session: s3.nextSession,
@@ -247,8 +252,9 @@ describe('flowchart state machine', () => {
     });
     assert.equal(fromNextAction.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
     assert.equal(fromNextAction.replies[0].type, 'image');
+    assert.equal(fromNextAction.replies[0].caption, undefined);
     assert.equal(fromNextAction.replies[0].candidateId, 'EMP-103');
-    assert.match(fromNextAction.replies[0].caption, /Nikita Singh/);
+    assert.match(fromNextAction.replies[1].text, /Nikita Singh/);
     assert.equal(fromNextAction.lead.type, 'CV_REQUEST');
     assert.deepEqual(fromNextAction.lead.candidateIds, ['EMP-103']);
 
@@ -259,8 +265,9 @@ describe('flowchart state machine', () => {
       config: botConfig,
     });
     assert.equal(fromNew.replies[0].type, 'image');
+    assert.equal(fromNew.replies[0].caption, undefined);
     assert.equal(fromNew.replies[0].candidateId, 'EMP-103');
-    assert.ok(fromNew.replies[0].caption.length <= 1000);
+    assert.ok(fromNew.replies[1].text.length <= 1000);
   });
 
   it('rejects nonexistent or inactive employee IDs cleanly', () => {

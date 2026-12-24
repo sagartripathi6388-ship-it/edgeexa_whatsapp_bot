@@ -141,7 +141,7 @@ export function renderCandidateListPng(candidates, { heading = 'Available Profes
   const footerTop = rowsTop + rowsAreaHeight;
   const footerText =
     overflowCount > 0
-      ? `+ ${overflowCount} more profile(s) available • Reply 2 for Specific Need to narrow results`
+      ? `+ ${overflowCount} more profile(s) available • Reply 2 for Specific Requirement to narrow results`
       : 'EdgeExa  •  Swiftly. Rightly.  •  Anonymized Bench Snapshot';
 
   const svg = `<?xml version="1.0" encoding="UTF-8"?>

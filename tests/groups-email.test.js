@@ -39,7 +39,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     const res = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
     assert.equal(res.nextSession.state, 'GROUP_MENU');
     assert.match(res.replies[0].text, /Available ServiceNow Professionals\* _\(bench snapshot\)_/);
-    assert.match(res.replies[0].text, /2\. 🎯 \*Specific Need\* _\(filter by modules, experience, or role\)_/);
+    assert.match(res.replies[0].text, /2\. 🎯 \*Specific Requirement\* _\(filter by modules, experience, or role\)_/);
 
     const mixed = [
       ...candidates,
@@ -57,10 +57,12 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(listRes.replies[0].type, 'full_list_image');
-    assert.match(listRes.replies[0].caption, /current bench snapshot of available \*ServiceNow\* professionals/i);
-    assert.doesNotMatch(listRes.replies[0].caption, /\(Test Group\)/);
-    assert.match(listRes.replies[0].caption, /e\.g\. \*101\* or \*101, 102\*/);
-    assert.match(listRes.replies[0].caption, /• Reply \*all\*$/m);
+    assert.equal(listRes.replies[0].caption, undefined);
+    assert.equal(listRes.replies[1].type, 'text');
+    assert.match(listRes.replies[1].text, /current bench snapshot of available \*ServiceNow\* professionals/i);
+    assert.doesNotMatch(listRes.replies[1].text, /\(Test Group\)/);
+    assert.match(listRes.replies[1].text, /e\.g\. \*101\* or \*101, 102\*/);
+    assert.match(listRes.replies[1].text, /• Reply \*all\*$/m);
 
     const single = handleBotMessage({
       session: listRes.nextSession,
