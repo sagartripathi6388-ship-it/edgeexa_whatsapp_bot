@@ -23,9 +23,9 @@ import { Settings } from '../models/Settings.js';
 import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
 import { renderCandidateListPng } from '../services/listImage.js';
 import { sendCandidateProfileEmail } from '../services/mailer.js';
-import { computeReplyDelayMs, handleBotMessage } from './flow.js';
+import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from './flow.js';
 import { useMongoAuthState } from './mongoAuthState.js';
-import { matchesWakeWord, stripMentionIds } from './parser.js';
+import { matchesWakeWord, parseExtendCommand, stripMentionIds } from './parser.js';
 
 const MAX_SEEN_IDS = 1000;
 const SEEN_TTL_MS = 5 * 60 * 1000;
@@ -34,6 +34,7 @@ const EXPIRY_SWEEP_INTERVAL_MS = 10_000;
 const STALE_EXPIRY_SKIP_MS = 10 * 60 * 1000;
 const WARNING_LEAD_MS = 60_000;
 const DELAY_GRACE_MS = 60_000;
+const LATE_EXTEND_NOTICE_MS = 2 * 60_000;
 const GROUP_CACHE_TTL_MS = 30_000;
 
 const EMPTY_REQUIREMENT = {
@@ -167,6 +168,7 @@ export class WhatsAppBotManager {
     this.delayAbortController = new AbortController();
     this.startPromise = null;
     this.seenMessageIds = new Map();
+    this.retriedWarningKeys = new Set();
     this.userQueues = new Map();
     this.groupCache = { fetchedAt: 0, groups: [] };
     this.authBackend = 'file'; // 'mongo' | 'file'
@@ -271,8 +273,10 @@ export class WhatsAppBotManager {
     this.sweepInFlight = true;
     try {
       const now = new Date();
+      const timeoutMs = (this.config.sessionTimeoutSeconds || 120) * 1000;
+      const warnLeadMs = Math.min(WARNING_LEAD_MS, Math.floor(timeoutMs / 2));
       const cleanupMs = this.config.sessionTtlHours * 60 * 60 * 1000;
-      const warnCutoff = new Date(now.getTime() + WARNING_LEAD_MS);
+      const warnCutoff = new Date(now.getTime() + warnLeadMs);
 
       // Step 1: Send a 1-minute warning before expiry (both DMs and Groups).
       const expiringSoon = await Session.find({
@@ -295,7 +299,7 @@ export class WhatsAppBotManager {
               _id: doc._id,
               state: { $ne: 'NEW' },
               warnedAt: null,
-              expiresAt: { $gt: claimNow, $lte: new Date(claimNow.getTime() + WARNING_LEAD_MS) },
+              expiresAt: { $gt: claimNow, $lte: new Date(claimNow.getTime() + warnLeadMs) },
             },
             { $set: { warnedAt: claimNow } },
           ).lean();
@@ -307,22 +311,45 @@ export class WhatsAppBotManager {
           const inGroup = isGroupJid(notifyJid);
           const mentionId = inGroup && claimed.mentionJid ? claimed.mentionJid : '';
           const tagPrefix = mentionId ? `@${mentionId.split('@')[0].split(':')[0]} ` : '';
+          const warnLabel =
+            warnLeadMs >= 60_000
+              ? `*${Math.round(warnLeadMs / 60_000)} minute${Math.round(warnLeadMs / 60_000) === 1 ? '' : 's'}*`
+              : `*${Math.round(warnLeadMs / 1000)} seconds*`;
           const warningText = [
-            `${tagPrefix}⏳ Your session will expire in *1 minute*. Do you want to continue?`,
+            `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Do you want to continue?`,
             '• Reply *extend 5* to keep it open for *5 min*',
             '• Reply *extend 10* to keep it open for *10 min*',
             '• Reply *close* to end now',
             '_(Or reply to the previous step to continue.)_',
           ].join('\n');
 
+          const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
           try {
             await sock.sendMessage(notifyJid, {
               text: warningText,
               ...(mentionId ? { mentions: [mentionId] } : {}),
             });
+            this.retriedWarningKeys.delete(warnRetryKey);
             logger.info({ jid: notifyJid, inGroup }, 'Sent 1-minute session expiry warning');
           } catch (err) {
             logger.warn({ err: err.message, jid: notifyJid }, 'Failed to send expiry warning');
+            if (
+              !this.stopping &&
+              this.sock === sock &&
+              !this.retriedWarningKeys.has(warnRetryKey)
+            ) {
+              if (this.retriedWarningKeys.size >= 200) {
+                const oldest = this.retriedWarningKeys.values().next().value;
+                if (oldest !== undefined) this.retriedWarningKeys.delete(oldest);
+              }
+              this.retriedWarningKeys.add(warnRetryKey);
+              await Session.findOneAndUpdate(
+                { _id: doc._id, state: { $ne: 'NEW' }, warnedAt: claimNow },
+                { $set: { warnedAt: null } },
+              ).catch((rollbackErr) => {
+                logger.debug({ err: rollbackErr.message }, 'Failed to roll back warnedAt after send failure');
+              });
+            }
           }
         });
       }
@@ -831,11 +858,23 @@ export class WhatsAppBotManager {
     if (!rawParticipant) {
       return;
     }
-    const senderJid =
+    let resolvedAltJid =
       typeof altParticipant === 'string' && altParticipant.endsWith('@s.whatsapp.net')
-        ? altParticipant
-        : rawParticipant;
-    const phone = jidToPhone(rawParticipant, altParticipant);
+        ? normalizeBareId(altParticipant)
+        : '';
+    if (!resolvedAltJid && rawParticipant.endsWith('@lid')) {
+      try {
+        const mappedPn = await sock.signalRepository?.lidMapping?.getPNForLID?.(rawParticipant);
+        const normalizedPn = mappedPn ? normalizeBareId(mappedPn) : '';
+        if (normalizedPn.endsWith('@s.whatsapp.net')) {
+          resolvedAltJid = normalizedPn;
+        }
+      } catch (err) {
+        logger.debug({ err: err.message, rawParticipant }, 'Failed to resolve PN for LID participant');
+      }
+    }
+    const senderJid = resolvedAltJid || rawParticipant;
+    const phone = jidToPhone(rawParticipant, resolvedAltJid);
 
     // In groups, ignore silently when DB is offline (never spam unconfigured groups).
     if (!getDbStatus().connected) {
@@ -890,7 +929,20 @@ export class WhatsAppBotManager {
             .select('_id')
             .lean();
           if (!existingGroupSession) {
-            return;
+            const isLateExtend =
+              parseExtendCommand(text, { allowBareMinutes: false })?.action === 'extend';
+            if (!isLateExtend) {
+              return;
+            }
+            const recentlyEnded = await Session.findOne({
+              jid: sessionKey,
+              expiresAt: { $gt: new Date(Date.now() - LATE_EXTEND_NOTICE_MS) },
+            })
+              .select('_id')
+              .lean();
+            if (!recentlyEnded) {
+              return;
+            }
           }
         }
       }
@@ -947,6 +999,29 @@ export class WhatsAppBotManager {
       });
 
       if (ignore) {
+        const isLateExtend =
+          !activeSession &&
+          existingSession?.expiresAt &&
+          now - existingSession.expiresAt.getTime() <= LATE_EXTEND_NOTICE_MS &&
+          parseExtendCommand(text, { allowBareMinutes: false })?.action === 'extend';
+        if (isLateExtend && !this.stopping && this.sock === sock) {
+          const primaryWake = this.config.wakeWords?.[0] || 'edgeexa';
+          const inGroupReply = fromGroup && replyMode === 'group';
+          const mentionId = inGroupReply ? rawParticipant : '';
+          const tagPrefix = mentionId ? `@${mentionId.split('@')[0].split(':')[0]} ` : '';
+          try {
+            await sock.sendMessage(
+              targetReplyJid,
+              {
+                text: `${tagPrefix}⏱️ That session has already ended. Send *${primaryWake}*${fromGroup ? ' (or tag me)' : ''} anytime to start a fresh session.`,
+                ...(mentionId ? { mentions: [mentionId] } : {}),
+              },
+              inGroupReply ? { quoted: msg } : undefined,
+            );
+          } catch (err) {
+            logger.debug({ err: err.message, jid: targetReplyJid }, 'Failed to send late-extend notice');
+          }
+        }
         return;
       }
 
@@ -954,9 +1029,7 @@ export class WhatsAppBotManager {
       const groupName = effectiveGroupConfig?.name || '';
       const finalReplyMode = fromGroup ? replyMode : activeSession?.replyMode || 'dm';
       const activeMentionJid = fromGroup && replyMode === 'group' ? rawParticipant : '';
-      const effectiveTimeoutMs = extendSessionMinutes
-        ? extendSessionMinutes * 60 * 1000
-        : timeoutMs;
+      const existingExpiresAt = activeSession?.expiresAt || null;
 
       if (nextSession.state === 'NEW') {
         if (existingSession) {
@@ -1001,7 +1074,13 @@ export class WhatsAppBotManager {
               preferredInterviewSlot: nextSession.preferredInterviewSlot || '',
               savedEmail: nextSession.savedEmail || '',
               warnedAt: null,
-              expiresAt: new Date(now + effectiveTimeoutMs + DELAY_GRACE_MS),
+              expiresAt: computeSessionExpiresAt({
+                nowMs: now,
+                timeoutMs,
+                extendMinutes: extendSessionMinutes || 0,
+                existingExpiresAt,
+                graceMs: DELAY_GRACE_MS,
+              }),
               cleanupAt: new Date(now + cleanupMs),
             },
           },
@@ -1140,16 +1219,34 @@ export class WhatsAppBotManager {
 
       if (nextSession.state !== 'NEW' && !this.stopping && this.sock === sock) {
         const sentAt = Date.now();
+        const finalExpiresAt = computeSessionExpiresAt({
+          nowMs: sentAt,
+          timeoutMs,
+          extendMinutes: extendSessionMinutes || 0,
+          existingExpiresAt,
+          graceMs: 0,
+        });
         await Session.findOneAndUpdate(
           { jid: sessionKey, state: nextSession.state },
           {
             $set: {
               warnedAt: null,
-              expiresAt: new Date(sentAt + effectiveTimeoutMs),
+              expiresAt: finalExpiresAt,
               cleanupAt: new Date(sentAt + cleanupMs),
             },
           },
         );
+        if (extendSessionMinutes) {
+          logger.info(
+            {
+              jid: sessionKey,
+              state: nextSession.state,
+              extendSessionMinutes,
+              expiresAt: finalExpiresAt.toISOString(),
+            },
+            'Extended WhatsApp session timeout',
+          );
+        }
       }
     });
   }

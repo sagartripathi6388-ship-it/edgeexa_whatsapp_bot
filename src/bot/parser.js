@@ -41,26 +41,53 @@ export function extractPlatform(text) {
 
 /**
  * Parses session-warning commands without colliding with menu numbers 1/2/3:
- * - "extend 5", "5 min", "5m", "continue", "keep open" -> { action: 'extend', minutes: 5 }
- * - "extend 10", "10 min", "10m", "restore 10" -> { action: 'extend', minutes: 10 }
+ * - Strips WhatsApp formatting (*bold*, _italic_, ~strike~, quotes, trailing punctuation)
+ * - "extend 5", "extend for 5 min", "5 min", "5m", "continue", "keep open" -> { action: 'extend', minutes: 5 }
+ * - "extend 10", "restore this session for 10 minutes", "10 min" -> { action: 'extend', minutes: 10 }
+ * - Bare "5" / "10" accepted only when allowBareMinutes=true (after 1-min expiry warning)
  * - "close", "end", "stop", "exit" -> { action: 'close' }
  */
-export function parseExtendCommand(text) {
-  const clean = normalizeText(text).toLowerCase().replace(/[.!?,]+$/g, '');
+export function parseExtendCommand(text, { allowBareMinutes = false } = {}) {
+  const clean = normalizeText(text)
+    .toLowerCase()
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
+    .replace(/[*_~`"']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.!?,]+$/, '')
+    .replace(/^(?:(?:ok|okay|yes|yeah|yep|sure|hi|hey|please|plz|pls)[\s,]+){1,2}/, '')
+    .replace(/[\s,]+(?:please|plz|pls|thanks|thank you|ty|now)$/, '')
+    .trim();
   if (!clean) return null;
+
   if (/^(?:close|close now|end|end session|stop|exit|bye)$/.test(clean)) {
     return { action: 'close' };
   }
-  const numMatch = clean.match(/^(?:extend|restore|keep(?: open)?|add|more)?\s*(\d{1,2})\s*(?:min|mins|minute|minutes|m)?$/);
-  if (numMatch) {
-    const mins = Number(numMatch[1]);
-    if (mins === 5 || mins === 10) {
-      // Only treat bare "5"/"10" as extend if the word "min"/"extend"/"restore" is present OR exact 5/10 min.
-      if (/\b(?:extend|restore|keep|add|more|min|mins|minute|minutes|m)\b/.test(clean)) {
-        return { action: 'extend', minutes: mins };
-      }
-    }
+
+  if (allowBareMinutes && (clean === '5' || clean === '10')) {
+    return { action: 'extend', minutes: Number(clean) };
   }
+
+  const withKeyword = clean.match(
+    /^(?:extend|restore|keep|add|more)(?:\s+(?:this|the|it|my|session|open|for|by|to)){0,4}\s+(\d{1,2})\s*(?:min|mins|mint|mints|minute|minutes|m)?$/,
+  );
+  if (withKeyword) {
+    const mins = Number(withKeyword[1]);
+    if (mins >= 1 && mins <= 30) {
+      return { action: 'extend', minutes: mins };
+    }
+    return null;
+  }
+
+  const unitOnly = clean.match(/^(\d{1,2})\s*(?:min|mins|mint|mints|minute|minutes|m)$/);
+  if (unitOnly) {
+    const mins = Number(unitOnly[1]);
+    if (mins >= 1 && mins <= 30) {
+      return { action: 'extend', minutes: mins };
+    }
+    return null;
+  }
+
   if (/^(?:extend|continue|keep open|keep going|restore|restore session|stay)$/.test(clean)) {
     return { action: 'extend', minutes: 5 };
   }
@@ -107,6 +134,7 @@ function stripEdgeNoiseWords(token) {
 
 export function normalizeText(text) {
   return String(text ?? '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
     .trim()
     .replace(/\s+/g, ' ');
 }

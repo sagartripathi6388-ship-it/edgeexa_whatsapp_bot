@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { computeReplyDelayMs, handleBotMessage } from '../src/bot/flow.js';
+import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from '../src/bot/flow.js';
 import { extractEmail, parseExtendCommand, parseRequirementInput, stripMentionIds } from '../src/bot/parser.js';
 import { renderCandidateListPng } from '../src/services/listImage.js';
 import {
@@ -98,14 +98,35 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.deepEqual(pickOne.nextSession.emailTargetIds, ['EMP-102']);
   });
 
-  it('handles extend 5, extend 10, and close commands without colliding with menu numbers', () => {
+  it('handles extend 5, extend 10, formatted text, natural phrasings, and close without colliding with menu numbers', () => {
     assert.deepEqual(parseExtendCommand('extend 5'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('*extend 5*'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('ok, *extend 5* please!'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('yes extend 10'), { action: 'extend', minutes: 10 });
+    assert.deepEqual(parseExtendCommand('extend 5 👍'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('\u200Eextend 5\u200B'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('extend for 5 min'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('extend by 5 mint'), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('restore this session for 10 minutes'), { action: 'extend', minutes: 10 });
+    assert.deepEqual(parseExtendCommand('extend 15 min'), { action: 'extend', minutes: 15 });
     assert.deepEqual(parseExtendCommand('10 min'), { action: 'extend', minutes: 10 });
     assert.deepEqual(parseExtendCommand('continue'), { action: 'extend', minutes: 5 });
     assert.deepEqual(parseExtendCommand('close'), { action: 'close' });
+    assert.deepEqual(parseExtendCommand('*close*'), { action: 'close' });
+    assert.deepEqual(parseExtendCommand('please close'), { action: 'close' });
+    assert.equal(stripMentionIds('\u200E@918384868688 extend 5\u200B', ['918384868688']), 'extend 5');
     assert.equal(parseExtendCommand('1'), null);
     assert.equal(parseExtendCommand('2'), null);
+    assert.equal(parseExtendCommand('5'), null);
+    assert.equal(parseExtendCommand('ok yes please'), null);
+    assert.equal(parseExtendCommand('please close my ticket'), null);
+    assert.equal(parseExtendCommand('can we extend the contract for 5 months'), null);
+    assert.deepEqual(parseExtendCommand('5', { allowBareMinutes: true }), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('10', { allowBareMinutes: true }), { action: 'extend', minutes: 10 });
+    assert.equal(parseExtendCommand('1', { allowBareMinutes: true }), null);
     assert.equal(parseExtendCommand('5 years'), null);
+    assert.equal(parseExtendCommand('extend 99 min'), null);
+    assert.equal(parseExtendCommand('tomorrow 5pm'), null);
 
     const ext = handleBotMessage({
       session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
@@ -116,6 +137,57 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.equal(ext.extendSessionMinutes, 10);
     assert.equal(ext.nextSession.state, 'GROUP_MENU');
 
+    const wakeExt = handleBotMessage({
+      session: {
+        state: 'AWAITING_NEXT_ACTION',
+        requirement: { modules: ['ITSM'] },
+        matchedCandidateIds: ['EMP-101', 'EMP-102'],
+      },
+      text: 'edgeexa extend 5',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(wakeExt.extendSessionMinutes, 5);
+    assert.equal(wakeExt.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.deepEqual(wakeExt.nextSession.matchedCandidateIds, ['EMP-101', 'EMP-102']);
+
+    const supportExt = handleBotMessage({
+      session: { state: 'AWAITING_SUPPORT_QUERY', requirement: {}, matchedCandidateIds: [] },
+      text: 'extend 5',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(supportExt.extendSessionMinutes, 5);
+    assert.equal(supportExt.nextSession.state, 'AWAITING_SUPPORT_QUERY');
+    assert.equal(supportExt.lead, null);
+
+    const supportClose = handleBotMessage({
+      session: { state: 'AWAITING_SUPPORT_QUERY', requirement: {}, matchedCandidateIds: [] },
+      text: 'close',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(supportClose.nextSession.state, 'NEW');
+    assert.equal(supportClose.lead, null);
+
+    const bareAfterWarn = handleBotMessage({
+      session: { state: 'GROUP_MENU', warnedAt: new Date(), requirement: {}, matchedCandidateIds: [] },
+      text: '5',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(bareAfterWarn.extendSessionMinutes, 5);
+    assert.equal(bareAfterWarn.nextSession.state, 'GROUP_MENU');
+
+    const bareSupportAfterWarn = handleBotMessage({
+      session: { state: 'AWAITING_SUPPORT_QUERY', warnedAt: new Date(), requirement: {}, matchedCandidateIds: [] },
+      text: '5',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(bareSupportAfterWarn.extendSessionMinutes, undefined);
+    assert.equal(bareSupportAfterWarn.lead?.type, 'HELP_SUPPORT');
+
     const closed = handleBotMessage({
       session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
       text: 'close',
@@ -123,6 +195,36 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(closed.nextSession.state, 'NEW');
+  });
+
+  it('preserves an active extended session timeout when the user continues chatting', () => {
+    const base = Date.UTC(2026, 11, 24, 5, 0, 0);
+    const defaultTimeoutMs = 120_000;
+
+    // Extending by 5 min pushes expiry to base + 5m.
+    const extended = computeSessionExpiresAt({
+      nowMs: base,
+      timeoutMs: defaultTimeoutMs,
+      extendMinutes: 5,
+      existingExpiresAt: new Date(base + 60_000),
+    });
+    assert.equal(extended.getTime(), base + 5 * 60_000);
+
+    // Replying 30s later must NOT shrink expiry back down to base + 30s + 2m.
+    const afterNextReply = computeSessionExpiresAt({
+      nowMs: base + 30_000,
+      timeoutMs: defaultTimeoutMs,
+      existingExpiresAt: extended,
+    });
+    assert.equal(afterNextReply.getTime(), extended.getTime());
+
+    // Replying with 40s left extends forward by the normal 2m timeout.
+    const nearExpiryReply = computeSessionExpiresAt({
+      nowMs: base + 4 * 60_000 + 20_000,
+      timeoutMs: defaultTimeoutMs,
+      existingExpiresAt: extended,
+    });
+    assert.equal(nearExpiryReply.getTime(), base + 6 * 60_000 + 20_000);
   });
 
   it('parses Ivanti and ServiceNow platforms cleanly (including ivanty typo)', () => {

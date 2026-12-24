@@ -15,6 +15,28 @@ export const LONG_REPLY_DELAY_MS = 10000;
 export const LONG_REPLY_THRESHOLD = 250;
 
 /**
+ * Computes the next session expiry timestamp without shrinking an active extension.
+ */
+export function computeSessionExpiresAt({
+  nowMs,
+  timeoutMs,
+  extendMinutes = 0,
+  existingExpiresAt = null,
+  graceMs = 0,
+}) {
+  const effectiveTimeoutMs = extendMinutes ? extendMinutes * 60 * 1000 : timeoutMs;
+  const candidate = nowMs + effectiveTimeoutMs + graceMs;
+  const existingMs =
+    existingExpiresAt instanceof Date
+      ? existingExpiresAt.getTime()
+      : existingExpiresAt
+        ? new Date(existingExpiresAt).getTime()
+        : 0;
+  const floorMs = Number.isFinite(existingMs) ? existingMs : 0;
+  return new Date(Math.max(candidate, floorMs));
+}
+
+/**
  * Returns the typing/send delay in ms: 5s for short replies, 10s for long text or image replies.
  */
 export function computeReplyDelayMs(
@@ -557,9 +579,15 @@ export function handleBotMessage({ session, text, candidates, config }) {
   }
 
   // Handle session warning commands ("extend 5", "10 min", "continue", "close") in any active state
-  // without colliding with menu numbers 1/2/3.
-  if (current.state !== 'NEW' && current.state !== 'AWAITING_SUPPORT_QUERY') {
-    const extendCmd = parseExtendCommand(clean);
+  // (including AWAITING_SUPPORT_QUERY with strict matching) without colliding with menu numbers 1/2/3.
+  if (current.state !== 'NEW') {
+    const allowBareMinutes =
+      Boolean(current.warnedAt) && current.state !== 'AWAITING_SUPPORT_QUERY';
+    const extendCmd =
+      parseExtendCommand(clean, { allowBareMinutes }) ||
+      (hasWakeWord
+        ? parseExtendCommand(stripWakePhrase(clean, wakeWords), { allowBareMinutes })
+        : null);
     if (extendCmd?.action === 'extend') {
       return {
         nextSession: current,
