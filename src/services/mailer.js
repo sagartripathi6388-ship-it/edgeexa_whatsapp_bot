@@ -2,9 +2,9 @@ import nodemailer from 'nodemailer';
 import { isSafeHttpsUrl } from '../bot/flow.js';
 import { logger } from '../config/logger.js';
 
-const MAX_CV_FETCH_BYTES = 5 * 1024 * 1024;
-const CV_FETCH_TIMEOUT_MS = 10_000;
-const BRIDGE_TIMEOUT_MS = 20_000;
+const MAX_CV_FETCH_BYTES = 10 * 1024 * 1024;
+const CV_FETCH_TIMEOUT_MS = 12_000;
+const BRIDGE_TIMEOUT_MS = 25_000;
 const EDGEEXA_LOGO_URL =
   'https://res.cloudinary.com/o2u475xg/image/upload/v1798092546/edgeexa/brand/edgeexa-logo.png';
 
@@ -30,6 +30,35 @@ export function sanitizeEmailList(emails) {
     unique.push(clean);
   }
   return unique;
+}
+
+/**
+ * Resolves email recipients according to the Spokesperson routing rule:
+ * - When a group has an active spokesperson: TO = spokesperson, CC = client + extra + group CC.
+ * - Fallback (DM or unassigned group): TO = client, CC = extra + group CC.
+ */
+export function resolveEmailRecipients({
+  clientEmail,
+  spokespersonEmail = '',
+  extraEmails = [],
+  groupCcEmails = [],
+}) {
+  const cleanClient = String(clientEmail ?? '').trim().toLowerCase();
+  const cleanSpokesperson = String(spokespersonEmail ?? '').trim().toLowerCase();
+  const hasSpokesperson = isValidEmail(cleanSpokesperson);
+
+  const to = hasSpokesperson ? cleanSpokesperson : cleanClient;
+  const cc = sanitizeEmailList([
+    ...(hasSpokesperson ? [cleanClient] : []),
+    ...extraEmails,
+    ...groupCcEmails,
+  ]).filter((email) => email !== to);
+
+  return {
+    to,
+    cc,
+    usedFallback: !hasSpokesperson,
+  };
 }
 
 export function escapeHtml(value) {
@@ -90,31 +119,71 @@ export function isMailerConfigured() {
   return Boolean(bridgeConfig || (transporter && smtpUser));
 }
 
+async function fetchUrlBuffer(url, maxBytes) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(CV_FETCH_TIMEOUT_MS) });
+  if (!res.ok) return null;
+  const contentLength = Number(res.headers.get('content-length') || 0);
+  if (contentLength > maxBytes) return null;
+  const arrayBuf = await res.arrayBuffer();
+  if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > maxBytes) return null;
+  return {
+    buffer: Buffer.from(arrayBuf),
+    contentType: (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase(),
+  };
+}
+
+/**
+ * Fetches the email CV attachment following strict priority:
+ * - If cvPdfUrl exists -> fetch PDF ONLY (never also attach image).
+ * - Fallback -> fetch cvImageUrl image.
+ */
 async function fetchCvAttachment(candidate, cid) {
+  const safeId = String(candidate.candidateId || 'cv').replace(/[^A-Za-z0-9_-]/g, '');
+
+  if (isSafeHttpsUrl(candidate.cvPdfUrl)) {
+    try {
+      const fetched = await fetchUrlBuffer(candidate.cvPdfUrl.trim(), MAX_CV_FETCH_BYTES);
+      if (fetched) {
+        const isPdf =
+          fetched.contentType.includes('pdf') ||
+          fetched.buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+        if (isPdf) {
+          const rawName = String(candidate.cvPdfFilename || '').trim();
+          const filename =
+            rawName && rawName.toLowerCase().endsWith('.pdf')
+              ? rawName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
+              : `${safeId}-CV.pdf`;
+          return {
+            kind: 'pdf',
+            filename,
+            content: fetched.buffer,
+            contentType: 'application/pdf',
+          };
+        }
+      }
+      logger.warn({ candidateId: candidate.candidateId }, 'cvPdfUrl did not return a valid PDF; falling back to URL/image');
+    } catch (err) {
+      logger.warn({ err: err.message, candidateId: candidate.candidateId }, 'Could not fetch PDF CV; falling back');
+    }
+    // Strict rule: when a PDF CV URL is configured, do not also attach the snapshot image.
+    return null;
+  }
+
   if (!isSafeHttpsUrl(candidate.cvImageUrl)) return null;
   try {
-    const res = await fetch(candidate.cvImageUrl.trim(), {
-      signal: AbortSignal.timeout(CV_FETCH_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > MAX_CV_FETCH_BYTES) return null;
-
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_CV_FETCH_BYTES) return null;
-
-    const contentType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+    const fetched = await fetchUrlBuffer(candidate.cvImageUrl.trim(), MAX_CV_FETCH_BYTES);
+    if (!fetched) return null;
+    const contentType = fetched.contentType || 'image/jpeg';
     const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg';
-    const safeId = String(candidate.candidateId || 'cv').replace(/[^A-Za-z0-9_-]/g, '');
-
     return {
+      kind: 'image',
       filename: `${safeId}-CV.${ext}`,
-      content: Buffer.from(arrayBuf),
+      content: fetched.buffer,
       contentType,
       cid,
     };
   } catch (err) {
-    logger.warn({ err: err.message, candidateId: candidate.candidateId }, 'Could not fetch CV attachment; using URL fallback');
+    logger.warn({ err: err.message, candidateId: candidate.candidateId }, 'Could not fetch CV image fallback');
     return null;
   }
 }
@@ -123,6 +192,7 @@ export function buildCandidateEmailContent({
   candidates,
   includeInterviewSlots = false,
   preferredInterviewSlot = '',
+  wantsCalendarInvite = null,
   attachmentCids = new Map(),
   logoUrl = EDGEEXA_LOGO_URL,
 }) {
@@ -133,6 +203,8 @@ export function buildCandidateEmailContent({
     : `EdgeExa Candidate Profile & CV: ${idLabel}`;
 
   const slotText = includeInterviewSlots ? String(preferredInterviewSlot || '').trim() : '';
+  const calendarLabel =
+    typeof wantsCalendarInvite === 'boolean' ? (wantsCalendarInvite ? 'Yes' : 'No') : '';
 
   const textParts = [
     'EdgeExa — Swiftly. Rightly.',
@@ -144,6 +216,7 @@ export function buildCandidateEmailContent({
   ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
 
   for (const c of list) {
+    const hasPdf = isSafeHttpsUrl(c.cvPdfUrl);
     textParts.push(
       `--- ${c.candidateId} — ${c.name} ---`,
       `Specialty: ${c.title || c.roleLabel || 'ServiceNow Specialist'}`,
@@ -154,16 +227,21 @@ export function buildCandidateEmailContent({
       c.salaryRange ? `Salary Range: ${c.salaryRange}` : '',
       c.certifications?.length ? `Certifications: ${c.certifications.join(', ')}` : '',
       c.summary ? `Summary: ${c.summary}` : '',
-      c.cvImageUrl ? `CV Link: ${c.cvImageUrl}` : 'CV: Our representative will share the file shortly.',
+      hasPdf
+        ? `Full CV (PDF): ${c.cvPdfUrl}`
+        : c.cvImageUrl
+          ? `CV Link: ${c.cvImageUrl}`
+          : 'CV: Our representative will share the file shortly.',
       '',
     );
   }
 
   if (includeInterviewSlots && slotText) {
     textParts.push(
-      'Requested Interview Slot (provided by requester):',
+      'Preferred Interview Slots (provided by requester):',
       slotText,
-      'Our team will confirm the slot and send a calendar invite on this thread.',
+      calendarLabel ? `Calendar Invite Requested: ${calendarLabel}` : '',
+      'Our team will confirm a slot and coordinate next steps on this thread.',
       '',
     );
   }
@@ -174,13 +252,16 @@ export function buildCandidateEmailContent({
 
   const candidateHtmlBlocks = list
     .map((c) => {
-      const cid = attachmentCids.get(String(c.candidateId).toUpperCase());
+      const hasPdf = isSafeHttpsUrl(c.cvPdfUrl);
+      const cid = hasPdf ? null : attachmentCids.get(String(c.candidateId).toUpperCase());
       const expLabel = escapeHtml(c.serviceNowExperience || `${c.experienceYearsMin ?? 0}+ Years`);
-      const cvBlock = cid
-        ? `<div style="margin-top:14px;"><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(c.candidateId)} CV" style="max-width:100%;height:auto;border:1px solid #e2e2dc;border-radius:8px;display:block;" /></div>`
-        : isSafeHttpsUrl(c.cvImageUrl)
-          ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvImageUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">View Full CV &rarr;</a></div>`
-          : '<p style="margin:12px 0 0;color:#616161;font-size:13px;">Our representative will share the CV file shortly.</p>';
+      const cvBlock = hasPdf
+        ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvPdfUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">Download Full CV (PDF) &rarr;</a></div>`
+        : cid
+          ? `<div style="margin-top:14px;"><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(c.candidateId)} CV" style="max-width:100%;height:auto;border:1px solid #e2e2dc;border-radius:8px;display:block;" /></div>`
+          : isSafeHttpsUrl(c.cvImageUrl)
+            ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvImageUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">View Full CV &rarr;</a></div>`
+            : '<p style="margin:12px 0 0;color:#616161;font-size:13px;">Our representative will share the CV file shortly.</p>';
 
       return `
         <div style="border:1px solid #e2e2dc;border-radius:10px;padding:18px;margin:16px 0;background:#ffffff;">
@@ -210,9 +291,10 @@ export function buildCandidateEmailContent({
     includeInterviewSlots && slotText
       ? `
         <div style="border-left:4px solid #ffe320;background:#fff8cc;padding:14px 16px;border-radius:6px;margin:18px 0;">
-          <h3 style="margin:0 0 6px;color:#212121;font-size:15px;">Requested Interview Slot</h3>
+          <h3 style="margin:0 0 6px;color:#212121;font-size:15px;">Preferred Interview Slots</h3>
           <p style="margin:0;white-space:pre-line;color:#212121;font-size:14px;font-weight:600;">${escapeHtml(slotText)}</p>
-          <p style="margin:8px 0 0;font-size:13px;color:#4a4a4a;">Our team will confirm this slot and share a calendar invite on this thread.</p>
+          ${calendarLabel ? `<p style="margin:8px 0 0;font-size:13px;color:#212121;"><strong>Calendar Invite Requested:</strong> ${calendarLabel}</p>` : ''}
+          <p style="margin:8px 0 0;font-size:13px;color:#4a4a4a;">Our team will confirm a slot and coordinate next steps on this thread.</p>
         </div>`
       : '';
 
@@ -258,25 +340,36 @@ export function buildCandidateEmailContent({
 }
 
 /**
- * Sends candidate details, CV attachment(s), and the user's preferred interview slot.
+ * Sends candidate details, PDF CV (or image fallback), preferred interview slots,
+ * and calendar invite preference using Spokesperson TO / Client CC routing.
  */
 export async function sendCandidateProfileEmail({
   to,
+  spokespersonEmail = '',
+  extraEmails = [],
   ccEmails = [],
   candidates = [],
-  groupName = '',
   includeInterviewSlots = false,
   preferredInterviewSlot = '',
+  wantsCalendarInvite = null,
 }) {
   if (!isMailerConfigured()) {
-    return { status: 'NOT_CONFIGURED', error: 'SMTP_USER / SMTP_PASS not configured' };
-  }
-  const cleanTo = String(to ?? '').trim().toLowerCase();
-  if (!isValidEmail(cleanTo)) {
-    return { status: 'FAILED', error: 'Invalid recipient email address' };
+    return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
   }
 
-  const ccList = sanitizeEmailList(ccEmails).filter((email) => email !== cleanTo);
+  const routed = resolveEmailRecipients({
+    clientEmail: to,
+    spokespersonEmail,
+    extraEmails,
+    groupCcEmails: ccEmails,
+  });
+
+  if (!isValidEmail(routed.to)) {
+    return { status: 'FAILED', error: 'Invalid recipient email address', toEmails: [], ccEmails: routed.cc };
+  }
+  if (routed.usedFallback && !spokespersonEmail) {
+    logger.warn({ to: routed.to }, 'No active spokesperson assigned; falling back to clientEmail in TO');
+  }
 
   const attachments = [];
   const attachmentCids = new Map();
@@ -285,7 +378,7 @@ export async function sendCandidateProfileEmail({
     const att = await fetchCvAttachment(c, cid);
     if (att) {
       attachments.push(att);
-      if (!bridgeConfig) {
+      if (att.kind === 'image' && !bridgeConfig) {
         attachmentCids.set(String(c.candidateId).toUpperCase(), cid);
       }
     }
@@ -293,9 +386,9 @@ export async function sendCandidateProfileEmail({
 
   const { subject, text, html } = buildCandidateEmailContent({
     candidates,
-    groupName,
     includeInterviewSlots,
     preferredInterviewSlot,
+    wantsCalendarInvite,
     attachmentCids,
   });
 
@@ -307,8 +400,8 @@ export async function sendCandidateProfileEmail({
         signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
         body: JSON.stringify({
           secret: bridgeConfig.secret,
-          to: cleanTo,
-          cc: ccList,
+          to: routed.to,
+          cc: routed.cc,
           subject,
           text,
           html,
@@ -329,28 +422,34 @@ export async function sendCandidateProfileEmail({
       if (!res.ok || payload?.ok !== true) {
         throw new Error(payload?.error || `Email bridge failed (HTTP ${res.status})`);
       }
-      logger.info({ to: cleanTo, ccCount: ccList.length, via: 'apps-script' }, 'Sent candidate email');
-      return { status: 'SENT', ccEmails: ccList };
+      logger.info(
+        { to: routed.to, ccCount: routed.cc.length, attachmentCount: attachments.length, via: 'apps-script' },
+        'Sent candidate email',
+      );
+      return { status: 'SENT', toEmails: [routed.to], ccEmails: routed.cc };
     } catch (err) {
-      logger.error({ err: err.message, to: cleanTo, via: 'apps-script' }, 'Failed to send candidate email');
-      return { status: 'FAILED', error: err.message, ccEmails: ccList };
+      logger.error({ err: err.message, to: routed.to, via: 'apps-script' }, 'Failed to send candidate email');
+      return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc };
     }
   }
 
   try {
     const info = await transporter.sendMail({
       from: smtpUser,
-      to: cleanTo,
-      cc: ccList.length > 0 ? ccList : undefined,
+      to: routed.to,
+      cc: routed.cc.length > 0 ? routed.cc : undefined,
       subject,
       text,
       html,
       attachments,
     });
-    logger.info({ to: cleanTo, ccCount: ccList.length, messageId: info.messageId, via: 'smtp' }, 'Sent candidate email');
-    return { status: 'SENT', messageId: info.messageId, ccEmails: ccList };
+    logger.info(
+      { to: routed.to, ccCount: routed.cc.length, messageId: info.messageId, via: 'smtp' },
+      'Sent candidate email',
+    );
+    return { status: 'SENT', messageId: info.messageId, toEmails: [routed.to], ccEmails: routed.cc };
   } catch (err) {
-    logger.error({ err: err.message, to: cleanTo, via: 'smtp' }, 'Failed to send candidate email');
-    return { status: 'FAILED', error: err.message, ccEmails: ccList };
+    logger.error({ err: err.message, to: routed.to, via: 'smtp' }, 'Failed to send candidate email');
+    return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc };
   }
 }

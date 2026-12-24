@@ -10,8 +10,10 @@ export const SESSION_STATES = [
   'AWAITING_INTERVIEW_PROMPT',
   'AWAITING_INTERVIEW_TARGET',
   'AWAITING_INTERVIEW_SLOT',
+  'AWAITING_CALENDAR_INVITE',
   'AWAITING_EMAIL_CONFIRM',
   'AWAITING_EMAIL',
+  'AWAITING_EXTRA_EMAILS',
   'AWAITING_SUPPORT_QUERY',
 ];
 
@@ -35,8 +37,12 @@ const sessionSchema = new mongoose.Schema(
     selectedCandidateIds: { type: [String], default: [] },
     emailTargetIds: { type: [String], default: [] },
     includeInterviewSlots: { type: Boolean, default: false },
-    preferredInterviewSlot: { type: String, default: '', trim: true, maxlength: 300 },
+    preferredInterviewSlot: { type: String, default: '', trim: true, maxlength: 500 },
+    wantsCalendarInvite: { type: Boolean, default: null },
+    extraEmails: { type: [String], default: [] },
     savedEmail: { type: String, default: '', trim: true, maxlength: 160 },
+    // Bounded stack (max 6) of prior menu snapshots so "back" re-renders exact content.
+    navHistory: { type: [mongoose.Schema.Types.Mixed], default: [] },
     warnedAt: { type: Date, default: null },
     // Logical inactivity expiry checked by the bot sweeper (triggers Thank You message).
     expiresAt: { type: Date, required: true },

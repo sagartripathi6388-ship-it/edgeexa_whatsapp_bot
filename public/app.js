@@ -6,6 +6,7 @@
     pollTimer: null,
     previewObjectUrl: null,
     candidates: [],
+    spokespeople: [],
     currentRep: null,
     expandedGroups: new Set(),
     picker: {
@@ -220,7 +221,15 @@
       $('cand-role-tags').value = (candidate.roleTags || []).join(', ');
       $('cand-summary').value = candidate.summary || '';
       $('cand-image-url').value = candidate.cvImageUrl || '';
+      $('cand-pdf-url').value = candidate.cvPdfUrl || '';
       $('cand-active').checked = candidate.active !== false;
+
+      if (candidate.cvPdfUrl) {
+        $('cand-pdf-note').textContent = `Current PDF CV: ${candidate.cvPdfFilename || candidate.cvPdfUrl}`;
+        $('cand-pdf-note').classList.remove('hidden');
+      } else {
+        $('cand-pdf-note').classList.add('hidden');
+      }
 
       if (candidate.cvImageUrl) {
         $('cand-preview-img').src = candidate.cvImageUrl;
@@ -235,6 +244,7 @@
       $('cand-platform').value = 'ServiceNow';
       $('cand-active').checked = true;
       $('cand-preview-wrap').classList.add('hidden');
+      $('cand-pdf-note').classList.add('hidden');
     }
 
     $('candidate-form-card').classList.remove('hidden');
@@ -301,6 +311,9 @@
       if (c.salaryRange) {
         body.appendChild(el('div', 'muted', `Salary (Email only): ${c.salaryRange}`));
       }
+      if (c.cvPdfUrl) {
+        body.appendChild(el('div', '', `Email CV PDF: ${c.cvPdfFilename || 'Attached PDF'}`));
+      }
       card.appendChild(body);
 
       const actions = el('div', 'cand-actions');
@@ -330,6 +343,13 @@
         viewLink.target = '_blank';
         viewLink.rel = 'noopener noreferrer';
         actions.appendChild(viewLink);
+      }
+      if (c.cvPdfUrl) {
+        const pdfLink = el('a', 'btn btn-ghost btn-sm', 'Open PDF CV');
+        pdfLink.href = c.cvPdfUrl;
+        pdfLink.target = '_blank';
+        pdfLink.rel = 'noopener noreferrer';
+        actions.appendChild(pdfLink);
       }
 
       card.appendChild(actions);
@@ -514,6 +534,87 @@
     }
   }
 
+  function openSpokespersonForm(sp = null) {
+    $('sp-form-error').classList.add('hidden');
+    $('spokesperson-form').reset();
+    if (sp) {
+      $('sp-db-id').value = sp._id;
+      $('sp-name').value = sp.name || '';
+      $('sp-email').value = sp.email || '';
+      $('sp-phone').value = sp.phone || '';
+      $('sp-active').checked = sp.active !== false;
+    } else {
+      $('sp-db-id').value = '';
+      $('sp-active').checked = true;
+    }
+    $('spokesperson-form').classList.remove('hidden');
+  }
+
+  function closeSpokespersonForm() {
+    $('spokesperson-form').classList.add('hidden');
+    $('spokesperson-form').reset();
+    $('sp-form-error').classList.add('hidden');
+  }
+
+  async function refreshSpokespeople() {
+    const container = $('spokespeople-list');
+    try {
+      const data = await api('/api/spokespeople');
+      state.spokespeople = data.spokespeople || [];
+    } catch (err) {
+      container.textContent = '';
+      container.appendChild(el('p', 'muted', err.message));
+      return;
+    }
+
+    container.textContent = '';
+    if (state.spokespeople.length === 0) {
+      container.appendChild(
+        el('p', 'muted', 'No spokespeople added yet. Add one to route group emails TO them with clients in CC.'),
+      );
+      return;
+    }
+
+    for (const sp of state.spokespeople) {
+      const row = el('div', 'assigned-summary-bar');
+      row.style.marginBottom = '8px';
+      const info = el('div', '');
+      info.appendChild(el('strong', '', sp.name));
+      info.appendChild(el('span', 'muted', ` — ${sp.email}${sp.phone ? ` • ${sp.phone}` : ''}`));
+      const meta = el('div', 'actions-row');
+      meta.appendChild(
+        el(
+          'span',
+          `pill ${sp.active !== false ? 'pill-ok' : 'pill-muted'}`,
+          `${sp.assignedGroupCount || 0} group${sp.assignedGroupCount === 1 ? '' : 's'}`,
+        ),
+      );
+      if (sp.active === false) {
+        meta.appendChild(el('span', 'pill pill-muted', 'Inactive'));
+      }
+      const editBtn = el('button', 'btn btn-ghost btn-sm', 'Edit');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => openSpokespersonForm(sp));
+      const delBtn = el('button', 'btn btn-danger btn-sm', 'Delete');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`Delete spokesperson ${sp.name}? Attached groups will be unassigned.`)) return;
+        try {
+          await api(`/api/spokespeople/${encodeURIComponent(sp._id)}`, { method: 'DELETE' });
+          showToast(`Deleted spokesperson ${sp.name}`);
+          await refreshGroups();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+      meta.appendChild(editBtn);
+      meta.appendChild(delBtn);
+      row.appendChild(info);
+      row.appendChild(meta);
+      container.appendChild(row);
+    }
+  }
+
   async function refreshGroups({ force = false } = {}) {
     const listEl = $('groups-list');
     const noteEl = $('groups-status-note');
@@ -522,6 +623,7 @@
     if (state.candidates.length === 0) {
       await refreshCandidates().catch(() => {});
     }
+    await refreshSpokespeople();
 
     let data;
     try {
@@ -707,13 +809,30 @@
         markDirty();
       });
 
-      const ccLabel = el('label', '', 'CC Emails (comma-separated, added on CV & interview request emails)');
+      const ccLabel = el('label', '', 'Additional Static CC Emails (comma-separated, added on every group email)');
       const ccInput = document.createElement('input');
       ccInput.type = 'text';
       ccInput.placeholder = 'hr@edgeexa.com, lead@edgeexa.com';
       ccInput.value = (g.ccEmails || []).join(', ');
       ccInput.addEventListener('input', markDirty);
       ccLabel.appendChild(ccInput);
+
+      const spLabel = el('label', '', 'Spokesperson (Email TO — client & extra emails go in CC)');
+      const spSelect = document.createElement('select');
+      spSelect.className = 'select';
+      const noneOpt = el('option', '', '— None (fallback: send TO client) —');
+      noneOpt.value = '';
+      spSelect.appendChild(noneOpt);
+      for (const sp of state.spokespeople) {
+        if (sp.active === false && String(sp._id) !== String(g.spokespersonId || '')) continue;
+        const opt = el('option', '', `${sp.name} (${sp.email})`);
+        opt.value = String(sp._id);
+        if (String(sp._id) === String(g.spokespersonId || '')) opt.selected = true;
+        spSelect.appendChild(opt);
+      }
+      spSelect.addEventListener('change', markDirty);
+      spLabel.appendChild(spSelect);
+      body.appendChild(spLabel);
       body.appendChild(ccLabel);
 
       const errBox = el('div', 'alert alert-error hidden');
@@ -743,11 +862,13 @@
               showAllCandidates: scopeSelect.value === 'all',
               assignedCandidateIds: selectedIds,
               ccEmails,
+              spokespersonId: spSelect.value || null,
             }),
           });
           unsavedBadge.classList.add('hidden');
           headUnsaved.classList.add('hidden');
           showToast(`Saved settings for ${g.name || g.jid}`);
+          await refreshSpokespeople();
         } catch (err) {
           errBox.textContent = err.message;
           errBox.classList.remove('hidden');
@@ -1086,6 +1207,13 @@
           formData.append('cvImageUrl', $('cand-image-url').value.trim());
         }
 
+        const pdfFile = $('cand-pdf').files?.[0];
+        if (pdfFile) {
+          formData.append('cvPdf', pdfFile);
+        } else {
+          formData.append('cvPdfUrl', $('cand-pdf-url').value.trim());
+        }
+
         const url = dbId ? `/api/candidates/${encodeURIComponent(dbId)}` : '/api/candidates';
         const method = dbId ? 'PUT' : 'POST';
         await api(url, { method, body: formData });
@@ -1098,6 +1226,39 @@
         $('cand-form-error').classList.remove('hidden');
       } finally {
         saveBtn.disabled = false;
+      }
+    });
+
+    $('btn-new-spokesperson').addEventListener('click', () => openSpokespersonForm(null));
+    $('btn-cancel-spokesperson').addEventListener('click', closeSpokespersonForm);
+    $('spokesperson-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('sp-form-error').classList.add('hidden');
+      const btn = $('btn-save-spokesperson');
+      btn.disabled = true;
+      try {
+        const dbId = $('sp-db-id').value.trim();
+        const payload = {
+          name: $('sp-name').value.trim(),
+          email: $('sp-email').value.trim(),
+          phone: $('sp-phone').value.trim(),
+          active: $('sp-active').checked,
+        };
+        const url = dbId ? `/api/spokespeople/${encodeURIComponent(dbId)}` : '/api/spokespeople';
+        const method = dbId ? 'PUT' : 'POST';
+        await api(url, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        showToast(dbId ? 'Spokesperson updated' : 'Spokesperson added');
+        closeSpokespersonForm();
+        await refreshGroups();
+      } catch (err) {
+        $('sp-form-error').textContent = err.message;
+        $('sp-form-error').classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
       }
     });
 

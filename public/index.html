@@ -221,14 +221,23 @@
 
               <div class="form-grid">
                 <label>
-                  Upload CV / Profile Image (max 5 MB)
+                  Upload Profile Snapshot Image (WhatsApp, max 5 MB)
                   <input type="file" id="cand-image" accept="image/jpeg,image/png,image/webp" />
                 </label>
                 <label>
                   Or Direct HTTPS Image URL
                   <input type="url" id="cand-image-url" placeholder="https://res.cloudinary.com/..." />
                 </label>
+                <label>
+                  Upload Full CV PDF (Email Only, max 10 MB)
+                  <input type="file" id="cand-pdf" accept="application/pdf,.pdf" />
+                </label>
+                <label>
+                  Or Direct HTTPS PDF CV URL (fallback to image if blank)
+                  <input type="url" id="cand-pdf-url" placeholder="https://res.cloudinary.com/.../cv.pdf" />
+                </label>
               </div>
+              <p id="cand-pdf-note" class="muted hidden" style="margin: -4px 0 8px"></p>
 
               <div id="cand-preview-wrap" class="preview-wrap hidden">
                 <img id="cand-preview-img" class="preview-img" alt="CV preview" />
@@ -264,6 +273,45 @@
             <button id="btn-refresh-groups" class="btn btn-primary btn-sm" type="button">Refresh Groups</button>
           </div>
           <div id="groups-status-note" class="alert hidden"></div>
+
+          <div class="card" style="margin-bottom: 16px">
+            <div class="card-header">
+              <div>
+                <h3 style="margin: 0">Spokespeople (Email TO — 1-to-Many with Groups)</h3>
+                <p class="muted" style="margin: 4px 0 0">
+                  Assign one spokesperson to any number of groups. Group emails always go <strong>TO</strong> the assigned spokesperson, with the client and extra emails in <strong>CC</strong>.
+                </p>
+              </div>
+              <button id="btn-new-spokesperson" class="btn btn-primary btn-sm" type="button">+ Add Spokesperson</button>
+            </div>
+            <form id="spokesperson-form" class="hidden" style="margin-top: 12px" novalidate>
+              <input type="hidden" id="sp-db-id" />
+              <div class="form-grid">
+                <label>
+                  Name *
+                  <input type="text" id="sp-name" placeholder="Ananya Sharma" required />
+                </label>
+                <label>
+                  Email *
+                  <input type="email" id="sp-email" placeholder="spokesperson@edgeexa.com" required />
+                </label>
+                <label>
+                  Phone (optional)
+                  <input type="text" id="sp-phone" placeholder="+919876543210" />
+                </label>
+              </div>
+              <label class="checkbox-row" style="margin-top: 8px">
+                <input type="checkbox" id="sp-active" checked />
+                Active
+              </label>
+              <div id="sp-form-error" class="alert alert-error hidden" style="margin-top: 8px"></div>
+              <div class="actions-row" style="margin-top: 10px">
+                <button type="submit" id="btn-save-spokesperson" class="btn btn-primary btn-sm">Save Spokesperson</button>
+                <button type="button" id="btn-cancel-spokesperson" class="btn btn-ghost btn-sm">Cancel</button>
+              </div>
+            </form>
+            <div id="spokespeople-list" style="margin-top: 12px"></div>
+          </div>
 
           <details class="card advanced-box" style="margin-bottom: 16px">
             <summary>Common Group Menu Message (applies to all enabled groups)</summary>

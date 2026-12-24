@@ -469,11 +469,55 @@ export function stripMentionIds(text, botNumericIds = []) {
  * Extracts the first valid email address from freeform text (rejecting control chars).
  */
 export function extractEmail(text) {
+  const all = extractEmails(text);
+  return all[0] || null;
+}
+
+/**
+ * Extracts all unique valid email addresses from freeform text (max 10).
+ */
+export function extractEmails(text) {
   const raw = String(text ?? '');
-  if (/[\r\n]/.test(raw) && !raw.includes('@')) return null;
-  const match = raw.match(/\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/);
-  if (!match) return null;
-  const email = match[1].trim().toLowerCase();
-  if (email.length > 160) return null;
-  return email;
+  if (!raw.trim()) return [];
+  const matches = raw.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g) || [];
+  const unique = [];
+  const seen = new Set();
+  for (const m of matches) {
+    const email = m.trim().toLowerCase();
+    if (!email || email.length > 160 || seen.has(email)) continue;
+    seen.add(email);
+    unique.push(email);
+    if (unique.length >= 10) break;
+  }
+  return unique;
+}
+
+/**
+ * Splits a user's interview slot message into distinct slot strings.
+ * Avoids splitting on commas inside a single date/time (e.g. "24 Dec, 11 AM - 1 PM").
+ */
+export function parseInterviewSlots(text) {
+  const normalized = String(text ?? '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+    .replace(/\r/g, '')
+    .trim();
+  if (!normalized) return [];
+
+  // Split on newlines, semicolons, pipes, "or", "&", or inline numbered markers ("1.", "2)", etc.)
+  const rawParts = normalized
+    .replace(/(?:^|\s)[1-9][.)]\s+/g, '\n')
+    .split(/\n+|;+|\|+|\s+(?:or|&|and)\s+/i);
+
+  const slots = [];
+  const seen = new Set();
+  for (const part of rawParts) {
+    const clean = part.replace(/^[\s\-–—•*]+/, '').replace(/[\s,]+$/, '').replace(/\s+/g, ' ').trim();
+    if (clean.length < 4) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    slots.push(clean.slice(0, 120));
+    if (slots.length >= 6) break;
+  }
+  return slots;
 }

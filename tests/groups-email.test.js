@@ -4,11 +4,21 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from '../src/bot/flow.js';
-import { extractEmail, parseExtendCommand, parseRequirementInput, stripMentionIds } from '../src/bot/parser.js';
+import {
+  extractEmail,
+  extractEmails,
+  parseExtendCommand,
+  parseInterviewSlots,
+  parseRequirementInput,
+  stripMentionIds,
+} from '../src/bot/parser.js';
+import { isCrossReplyToOtherMember } from '../src/bot/whatsapp.js';
+import { isPdfBuffer } from '../src/routes/candidates.js';
 import { renderCandidateListPng } from '../src/services/listImage.js';
 import {
   buildCandidateEmailContent,
   isValidEmail,
+  resolveEmailRecipients,
   sanitizeEmailList,
 } from '../src/services/mailer.js';
 
@@ -198,11 +208,14 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       },
       text: 'edgeexa extend 5',
       candidates,
-      config: groupConfig,
+      config: { ...groupConfig, isGroupSession: false },
     });
     assert.equal(wakeExt.extendSessionMinutes, 5);
     assert.equal(wakeExt.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.deepEqual(wakeExt.nextSession.matchedCandidateIds, ['EMP-101', 'EMP-102']);
+    assert.match(wakeExt.replies[0].text, /Session extended by 5 minutes/i);
+    assert.match(wakeExt.replies[0].text, /current bench snapshot/i);
+    assert.match(wakeExt.replies[0].text, /\*back\* — Previous Menu/);
 
     const supportExt = handleBotMessage({
       session: { state: 'AWAITING_SUPPORT_QUERY', requirement: {}, matchedCandidateIds: [] },
@@ -305,7 +318,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     });
     assert.equal(res.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.equal(res.replies[0].type, 'full_list_image');
-    assert.equal(computeReplyDelayMs(res.replies[0]), 10000);
+    assert.equal(computeReplyDelayMs(res.replies[0]), 8000);
     assert.deepEqual([...res.nextSession.matchedCandidateIds].sort(), ['EMP-101', 'EMP-102', 'EMP-103']);
   });
 
@@ -357,18 +370,46 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     });
     assert.equal(tooShortSlot.nextSession.state, 'AWAITING_INTERVIEW_SLOT');
 
-    // Ensure mentioning an employee ID inside the slot text does not hijack the state
-    const enteredSlot = handleBotMessage({
+    // Only 1 slot must be rejected (minimum 2 required).
+    const onlyOneSlot = handleBotMessage({
       session: pickedSlots.nextSession,
-      text: 'EMP-102 tomorrow 3:00 PM IST',
+      text: 'Tomorrow 3:00 PM IST',
       candidates,
       config: groupConfig,
     });
-    assert.equal(enteredSlot.nextSession.state, 'AWAITING_EMAIL');
-    assert.equal(enteredSlot.nextSession.preferredInterviewSlot, 'EMP-102 tomorrow 3:00 PM IST');
+    assert.equal(onlyOneSlot.nextSession.state, 'AWAITING_INTERVIEW_SLOT');
+    assert.match(onlyOneSlot.replies[0].text, /at least \*2 preferred interview slots\*/i);
+
+    // Ensure mentioning an employee ID inside 2 slots does not hijack the state
+    const enteredSlots = handleBotMessage({
+      session: pickedSlots.nextSession,
+      text: '1. EMP-102 tomorrow 3:00 PM IST\n2. 26 Dec, 11:00 AM IST',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(enteredSlots.nextSession.state, 'AWAITING_CALENDAR_INVITE');
+    assert.match(enteredSlots.nextSession.preferredInterviewSlot, /EMP-102 tomorrow 3:00 PM IST/);
+    assert.match(enteredSlots.nextSession.preferredInterviewSlot, /26 Dec, 11:00 AM IST/);
+
+    const badCal = handleBotMessage({
+      session: enteredSlots.nextSession,
+      text: 'maybe',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(badCal.nextSession.state, 'AWAITING_CALENDAR_INVITE');
+
+    const calYes = handleBotMessage({
+      session: enteredSlots.nextSession,
+      text: '1',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(calYes.nextSession.state, 'AWAITING_EMAIL');
+    assert.equal(calYes.nextSession.wantsCalendarInvite, true);
 
     const badEmail = handleBotMessage({
-      session: enteredSlot.nextSession,
+      session: calYes.nextSession,
       text: 'not an email',
       candidates,
       config: groupConfig,
@@ -377,16 +418,26 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.equal(badEmail.emailAction, undefined);
 
     const goodEmail = handleBotMessage({
-      session: enteredSlot.nextSession,
+      session: calYes.nextSession,
       text: 'send it to Hiring.Lead@Acme.com please',
       candidates,
       config: groupConfig,
     });
-    assert.equal(goodEmail.nextSession.state, 'NEW');
-    assert.equal(goodEmail.emailAction.to, 'hiring.lead@acme.com');
-    assert.equal(goodEmail.emailAction.includeInterviewSlots, true);
-    assert.equal(goodEmail.emailAction.preferredInterviewSlot, 'EMP-102 tomorrow 3:00 PM IST');
-    assert.deepEqual(goodEmail.emailAction.candidateIds, ['EMP-102']);
+    assert.equal(goodEmail.nextSession.state, 'AWAITING_EXTRA_EMAILS');
+    assert.equal(goodEmail.nextSession.savedEmail, 'hiring.lead@acme.com');
+
+    const finalStep = handleBotMessage({
+      session: goodEmail.nextSession,
+      text: 'cto@acme.com, hr@acme.com',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(finalStep.nextSession.state, 'NEW');
+    assert.equal(finalStep.emailAction.to, 'hiring.lead@acme.com');
+    assert.deepEqual(finalStep.emailAction.extraEmails, ['cto@acme.com', 'hr@acme.com']);
+    assert.equal(finalStep.emailAction.includeInterviewSlots, true);
+    assert.equal(finalStep.emailAction.wantsCalendarInvite, true);
+    assert.deepEqual(finalStep.emailAction.candidateIds, ['EMP-102']);
   });
 
   it('supports CV-only email and declining interview prompt', () => {
@@ -445,21 +496,112 @@ describe('email parser & mailer helpers', () => {
     };
     const withSlots = buildCandidateEmailContent({
       candidates: [xssCandidate],
-      groupName: 'Client <b>A</b>',
       includeInterviewSlots: true,
       preferredInterviewSlot: 'Friday 11 AM IST <script>x</script>',
+      wantsCalendarInvite: true,
     });
     assert.doesNotMatch(withSlots.html, /<script>/);
     assert.match(withSlots.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-    assert.match(withSlots.html, /Requested Interview Slot/);
+    assert.match(withSlots.html, /Preferred Interview Slots/);
+    assert.match(withSlots.html, /Calendar Invite Requested:<\/strong> Yes/);
     assert.match(withSlots.html, /Friday 11 AM IST/);
 
     const withoutSlots = buildCandidateEmailContent({
       candidates: [candidates[0]],
       includeInterviewSlots: false,
     });
-    assert.doesNotMatch(withoutSlots.html, /Requested Interview Slot/);
+    assert.doesNotMatch(withoutSlots.html, /Preferred Interview Slots/);
     assert.doesNotMatch(withoutSlots.html, /Salary Range:/);
+  });
+
+  it('supports 2+ slot parsing, extra emails, navigation history, cross-reply guard, PDF priority, and spokesperson routing', () => {
+    // 2+ slot parsing
+    assert.equal(parseInterviewSlots('Tomorrow, 3:00 PM IST').length, 1);
+    assert.equal(parseInterviewSlots('Tomorrow 3 PM IST or Tomorrow 3 PM IST').length, 1);
+    assert.equal(parseInterviewSlots('Tomorrow 3 PM IST or 26 Dec, 11 AM IST').length, 2);
+    assert.equal(parseInterviewSlots('1. Mon 10 AM IST\n2. Tue 2 PM IST').length, 2);
+    assert.deepEqual(
+      extractEmails('add hr@acme.com, Lead@Acme.com and hr@acme.com'),
+      ['hr@acme.com', 'lead@acme.com'],
+    );
+
+    // Navigation: welcome menu has NO nav footer; subsequent menus have all 3 controls
+    const welcome = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
+    assert.doesNotMatch(welcome.replies[0].text, /\*back\* — Previous Menu/);
+
+    const snap = handleBotMessage({ session: welcome.nextSession, text: '1', candidates, config: groupConfig });
+    assert.equal(snap.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.match(snap.replies[1].text, /\*back\* — Previous Menu/);
+    assert.match(snap.replies[1].text, /\*menu\* — Main Menu/);
+    assert.match(snap.replies[1].text, /\*0\* \/ \*abort\* — Abort Session/);
+
+    const emp = handleBotMessage({ session: snap.nextSession, text: '101', candidates, config: groupConfig });
+    assert.equal(emp.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
+
+    // "back" restores EXACT prior snapshot content (full_list_image + caption)
+    const backToSnap = handleBotMessage({ session: emp.nextSession, text: 'back', candidates, config: groupConfig });
+    assert.equal(backToSnap.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(backToSnap.replies[0].type, 'full_list_image');
+    assert.match(backToSnap.replies[1].text, /current bench snapshot/i);
+
+    // Cross-reply guard
+    assert.equal(
+      isCrossReplyToOtherMember({
+        quotedParticipant: '919999999999@s.whatsapp.net',
+        senderJid: '918299630937@s.whatsapp.net',
+        botBareIds: ['918384868688@s.whatsapp.net', '12345@lid'],
+      }),
+      true,
+    );
+    assert.equal(
+      isCrossReplyToOtherMember({
+        quotedParticipant: '918384868688@s.whatsapp.net',
+        senderJid: '918299630937@s.whatsapp.net',
+        botBareIds: ['918384868688@s.whatsapp.net'],
+      }),
+      false,
+    );
+    assert.equal(
+      isCrossReplyToOtherMember({
+        quotedParticipant: '918299630937@s.whatsapp.net',
+        senderJid: '918299630937@s.whatsapp.net',
+        botBareIds: ['918384868688@s.whatsapp.net'],
+      }),
+      false,
+    );
+
+    // Spokesperson TO / Client CC routing + fallback
+    const routed = resolveEmailRecipients({
+      clientEmail: 'client@acme.com',
+      spokespersonEmail: 'spoke@edgeexa.com',
+      extraEmails: ['mgr@acme.com', 'spoke@edgeexa.com'],
+      groupCcEmails: ['ops@edgeexa.com', 'client@acme.com'],
+    });
+    assert.equal(routed.to, 'spoke@edgeexa.com');
+    assert.deepEqual(routed.cc, ['client@acme.com', 'mgr@acme.com', 'ops@edgeexa.com']);
+    assert.equal(routed.usedFallback, false);
+
+    const fallback = resolveEmailRecipients({
+      clientEmail: 'client@acme.com',
+      spokespersonEmail: '',
+      extraEmails: ['mgr@acme.com'],
+      groupCcEmails: ['ops@edgeexa.com'],
+    });
+    assert.equal(fallback.to, 'client@acme.com');
+    assert.deepEqual(fallback.cc, ['mgr@acme.com', 'ops@edgeexa.com']);
+    assert.equal(fallback.usedFallback, true);
+
+    // PDF magic bytes + email PDF-only priority (hides image link when cvPdfUrl present)
+    assert.equal(isPdfBuffer(Buffer.from('%PDF-1.7\nhello')), true);
+    assert.equal(isPdfBuffer(Buffer.from('not a pdf')), false);
+    const pdfEmail = buildCandidateEmailContent({
+      candidates: [{ ...candidates[0], cvPdfUrl: 'https://res.cloudinary.com/demo/raw/upload/emp-101.pdf' }],
+      includeInterviewSlots: false,
+    });
+    assert.match(pdfEmail.html, /Download Full CV \(PDF\)/);
+    assert.doesNotMatch(pdfEmail.html, /View Full CV/);
+    assert.match(pdfEmail.text, /Full CV \(PDF\):/);
+    assert.doesNotMatch(pdfEmail.text, /CV Link:/);
   });
 
   it('includes salaryRange only in email content and never leaks it onto WhatsApp messages', () => {

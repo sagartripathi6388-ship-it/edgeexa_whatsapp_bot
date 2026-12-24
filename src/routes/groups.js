@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { getDbStatus } from '../config/db.js';
 import { logger } from '../config/logger.js';
@@ -8,6 +9,7 @@ import {
   saveGroupMenuMessage,
 } from '../config/settings.js';
 import { GroupConfig } from '../models/GroupConfig.js';
+import { Spokesperson } from '../models/Spokesperson.js';
 import { isMailerConfigured, isValidEmail, sanitizeEmailList } from '../services/mailer.js';
 
 const groupUpdateSchema = z.object({
@@ -17,6 +19,7 @@ const groupUpdateSchema = z.object({
   showAllCandidates: z.boolean().default(true),
   assignedCandidateIds: z.array(z.string().trim().toUpperCase().max(30)).default([]),
   ccEmails: z.array(z.string().trim().max(160)).default([]),
+  spokespersonId: z.string().trim().nullable().optional(),
 });
 
 export function createGroupsRouter(botManager) {
@@ -33,6 +36,7 @@ export function createGroupsRouter(botManager) {
     if (!isConnected || !ownerPhone) {
       return res.json({
         groups: [],
+        spokespeople: getDbStatus().connected ? await Spokesperson.find().sort({ name: 1 }).lean() : [],
         groupMenuMessage: await getGroupMenuMessage(),
         whatsappConnected: false,
         ownerPhone: '',
@@ -48,14 +52,20 @@ export function createGroupsRouter(botManager) {
       logger.warn({ err: err.message }, 'Failed to fetch participating WhatsApp groups');
     }
 
-    const savedConfigs = getDbStatus().connected
-      ? await GroupConfig.find({ ownerPhone }).lean()
-      : [];
+    const [savedConfigs, spokespeople] = getDbStatus().connected
+      ? await Promise.all([
+          GroupConfig.find({ ownerPhone }).lean(),
+          Spokesperson.find().sort({ name: 1 }).lean(),
+        ])
+      : [[], []];
     const savedMap = new Map(savedConfigs.map((cfg) => [cfg.jid, cfg]));
+    const spMap = new Map(spokespeople.map((sp) => [String(sp._id), sp]));
     const merged = [];
 
     for (const lg of liveGroups) {
       const saved = savedMap.get(lg.jid);
+      const spId = saved?.spokespersonId ? String(saved.spokespersonId) : '';
+      const sp = spId ? spMap.get(spId) : null;
       merged.push({
         jid: lg.jid,
         name: lg.name,
@@ -66,12 +76,16 @@ export function createGroupsRouter(botManager) {
         showAllCandidates: saved?.showAllCandidates !== false,
         assignedCandidateIds: saved?.assignedCandidateIds || [],
         ccEmails: saved?.ccEmails || [],
+        spokespersonId: sp ? spId : '',
+        spokespersonName: sp?.name || '',
+        spokespersonEmail: sp?.email || '',
       });
     }
 
     const groupMenuMessage = await getGroupMenuMessage();
     res.json({
       groups: merged,
+      spokespeople,
       groupMenuMessage,
       whatsappConnected: true,
       ownerPhone,
@@ -139,6 +153,18 @@ export function createGroupsRouter(botManager) {
       });
     }
 
+    let resolvedSpokespersonId = null;
+    if (parsed.data.spokespersonId) {
+      if (!mongoose.isValidObjectId(parsed.data.spokespersonId)) {
+        return res.status(400).json({ error: 'Invalid spokesperson selection.' });
+      }
+      const spExists = await Spokesperson.findById(parsed.data.spokespersonId).select('_id').lean();
+      if (!spExists) {
+        return res.status(400).json({ error: 'Selected spokesperson no longer exists.' });
+      }
+      resolvedSpokespersonId = spExists._id;
+    }
+
     try {
       const updated = await GroupConfig.findOneAndUpdate(
         { ownerPhone, jid: groupJid },
@@ -152,6 +178,7 @@ export function createGroupsRouter(botManager) {
             showAllCandidates: parsed.data.showAllCandidates,
             assignedCandidateIds: cleanAssigned,
             ccEmails: cleanCc,
+            spokespersonId: resolvedSpokespersonId,
           },
         },
         { upsert: true, returnDocument: 'after', runValidators: true },

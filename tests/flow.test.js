@@ -137,13 +137,13 @@ describe('matcher', () => {
 });
 
 describe('computeReplyDelayMs', () => {
-  it('returns 5s for short text responses and 10s for long text or image responses', () => {
+  it('returns 5s for short text responses and 8s for long text or image responses', () => {
     assert.equal(computeReplyDelayMs({ type: 'text', text: 'Hi, how can we help?' }), 5000);
     assert.equal(computeReplyDelayMs({ type: 'text', text: 'x'.repeat(249) }), 5000);
-    assert.equal(computeReplyDelayMs({ type: 'text', text: 'x'.repeat(250) }), 10000);
+    assert.equal(computeReplyDelayMs({ type: 'text', text: 'x'.repeat(250) }), 8000);
     assert.equal(
       computeReplyDelayMs({ type: 'image', candidateId: 'EMP-101', url: 'https://example.com/a.jpg' }),
-      10000,
+      8000,
     );
   });
 });

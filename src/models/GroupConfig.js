@@ -12,6 +12,12 @@ const groupConfigSchema = new mongoose.Schema(
     showAllCandidates: { type: Boolean, default: true },
     assignedCandidateIds: { type: [String], default: [] },
     ccEmails: { type: [String], default: [] },
+    spokespersonId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Spokesperson',
+      default: null,
+      index: true,
+    },
   },
   {
     timestamps: true,

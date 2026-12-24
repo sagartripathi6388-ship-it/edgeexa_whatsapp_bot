@@ -82,14 +82,48 @@ export function uploadImageBuffer(buffer, { publicId } = {}) {
   });
 }
 
-export async function deleteImage(publicId) {
+export function uploadRawBuffer(buffer, { publicId, folderSuffix = 'pdfs' } = {}) {
+  if (!configured) {
+    throw new Error('Cloudinary is not configured. Set CLOUDINARY_URL in .env.');
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error('Cannot upload an empty PDF buffer.');
+  }
+
+  return new Promise((resolve, reject) => {
+    const uploadOptions = {
+      folder: folderSuffix ? `${targetFolder}/${folderSuffix}` : targetFolder,
+      resource_type: 'raw',
+      overwrite: true,
+    };
+
+    if (publicId) {
+      uploadOptions.public_id = publicId;
+    }
+
+    const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
+      if (error || !result?.secure_url) {
+        return reject(error || new Error('Cloudinary PDF upload returned no secure_url.'));
+      }
+      resolve({
+        secureUrl: result.secure_url,
+        publicId: result.public_id,
+        bytes: result.bytes,
+      });
+    });
+
+    stream.end(buffer);
+  });
+}
+
+export async function deleteImage(publicId, { resourceType = 'image' } = {}) {
   if (!configured || !publicId) {
     return;
   }
   try {
-    await cloudinary.uploader.destroy(publicId, { resource_type: 'image' });
+    await cloudinary.uploader.destroy(publicId, { resource_type: resourceType });
   } catch (err) {
     // Log cleanup failures without blocking the caller's delete/update flow.
-    logger.warn({ err: err.message, publicId }, 'Failed to delete old Cloudinary asset');
+    logger.warn({ err: err.message, publicId, resourceType }, 'Failed to delete old Cloudinary asset');
   }
 }

@@ -20,6 +20,7 @@ import { GroupConfig } from '../models/GroupConfig.js';
 import { Lead } from '../models/Lead.js';
 import { Session } from '../models/Session.js';
 import { Settings } from '../models/Settings.js';
+import { Spokesperson } from '../models/Spokesperson.js';
 import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
 import { renderCandidateListPng } from '../services/listImage.js';
 import { sendCandidateProfileEmail } from '../services/mailer.js';
@@ -82,6 +83,26 @@ function extractMentionedJids(message) {
   }
   const mentioned = unwrapped.content?.contextInfo?.mentionedJid;
   return Array.isArray(mentioned) ? mentioned : [];
+}
+
+export function extractQuotedParticipant(message) {
+  const unwrapped = unwrapMessageContent(message);
+  if (!unwrapped || !unwrapped.content || typeof unwrapped.content !== 'object') {
+    return '';
+  }
+  const participant = unwrapped.content?.contextInfo?.participant;
+  return typeof participant === 'string' ? participant.trim() : '';
+}
+
+export function isCrossReplyToOtherMember({ quotedParticipant, senderJid, botBareIds = [] }) {
+  if (!quotedParticipant) return false;
+  const quotedBare = normalizeBareId(quotedParticipant);
+  if (!quotedBare) return false;
+  const senderBare = normalizeBareId(senderJid);
+  if (senderBare && quotedBare === senderBare) return false;
+  const botSet = new Set(botBareIds.map((id) => normalizeBareId(id)).filter(Boolean));
+  if (botSet.has(quotedBare)) return false;
+  return true;
 }
 
 function normalizeBareId(jid) {
@@ -389,7 +410,10 @@ export class WhatsAppBotManager {
                 emailTargetIds: [],
                 includeInterviewSlots: false,
                 preferredInterviewSlot: '',
+                wantsCalendarInvite: null,
+                extraEmails: [],
                 savedEmail: '',
+                navHistory: [],
                 warnedAt: null,
                 cleanupAt: new Date(claimNow.getTime() + cleanupMs),
               },
@@ -760,6 +784,7 @@ export class WhatsAppBotManager {
               : candidates;
           try {
             const pngBuffer = renderCandidateListPng(subset, { heading: reply.heading });
+            // Send the Bench Snapshot table PNG standalone (never as a quoted reply bubble).
             await sock.sendMessage(
               targetJid,
               {
@@ -768,7 +793,7 @@ export class WhatsAppBotManager {
                 ...(reply.caption ? { caption: reply.caption } : {}),
                 ...(mentionList ? { mentions: mentionList } : {}),
               },
-              baseOptions,
+              undefined,
             );
           } catch (err) {
             logger.error({ err: err.message }, 'Failed to render/send full list PNG');
@@ -909,8 +934,8 @@ export class WhatsAppBotManager {
         return;
       }
 
-      const hasWake = matchesWakeWord(text, this.config.wakeWords);
-      explicitlyTriggeredInGroup = mentioned || hasWake;
+      // Groups are strictly @tag-only (no wake-up word trigger in groups).
+      explicitlyTriggeredInGroup = mentioned;
       replyMode = groupConfig.replyMode === 'group' ? 'group' : 'dm';
 
       if (replyMode === 'dm') {
@@ -966,6 +991,53 @@ export class WhatsAppBotManager {
           ? existingSession
           : null;
 
+      // Cross-reply guard: in a group, if User A has an active session and quotes User B's message,
+      // warn A instead of feeding that group chatter into the bot's state machine.
+      if (fromGroup && replyMode === 'group' && activeSession && !explicitlyTriggeredInGroup) {
+        const quotedRaw = extractQuotedParticipant(msg.message);
+        if (quotedRaw) {
+          const isExplicitAbort = parseExtendCommand(text, { allowBareMinutes: false })?.action === 'close';
+          if (!isExplicitAbort) {
+            let quotedResolved = quotedRaw;
+            if (quotedRaw.endsWith('@lid')) {
+              try {
+                const mappedPn = await sock.signalRepository?.lidMapping?.getPNForLID?.(quotedRaw);
+                const normalizedPn = mappedPn ? normalizeBareId(mappedPn) : '';
+                if (normalizedPn.endsWith('@s.whatsapp.net')) {
+                  quotedResolved = normalizedPn;
+                }
+              } catch (err) {
+                logger.debug({ err: err.message, quotedRaw }, 'Failed to resolve PN for quoted LID');
+              }
+            }
+            const botIds = getBotBareIds(sock);
+            const senderIdsToCheck =
+              quotedRaw.endsWith('@lid') && rawParticipant.endsWith('@lid')
+                ? [senderJid, rawParticipant]
+                : [senderJid];
+            const isSelfQuote = senderIdsToCheck.some(
+              (id) => normalizeBareId(id) === normalizeBareId(quotedResolved) || normalizeBareId(id) === normalizeBareId(quotedRaw),
+            );
+            if (!isSelfQuote && isCrossReplyToOtherMember({ quotedParticipant: quotedResolved, senderJid, botBareIds: botIds })) {
+              const senderTag = rawParticipant.split('@')[0].split(':')[0];
+              try {
+                await sock.sendMessage(
+                  remoteJid,
+                  {
+                    text: `@${senderTag} It looks like you replied to another member's message in the group chat. If you're busy with that conversation, please reply *abort* to end this session — otherwise reply directly here to continue.`,
+                    mentions: [rawParticipant],
+                  },
+                  { quoted: msg },
+                );
+              } catch (err) {
+                logger.warn({ err: err.message, jid: remoteJid }, 'Failed to send cross-reply warning');
+              }
+              return;
+            }
+          }
+        }
+      }
+
       // If a DM reply continues a session that started inside a group (replyMode='dm'),
       // preserve that group's employee filter, menu text, and CC emails across the whole flow.
       let effectiveGroupConfig = groupConfig;
@@ -1018,7 +1090,9 @@ export class WhatsAppBotManager {
             await sock.sendMessage(
               targetReplyJid,
               {
-                text: `${tagPrefix}⏱️ This session has already ended. Send *${primaryWake}*${fromGroup ? ' (or tag me)' : ''} anytime to begin a new session.`,
+                text: fromGroup
+                  ? `${tagPrefix}⏱️ This session has already ended. Tag me in this group anytime to begin a new session.`
+                  : `${tagPrefix}⏱️ This session has already ended. Send *${primaryWake}* anytime to begin a new session.`,
                 ...(mentionId ? { mentions: [mentionId] } : {}),
               },
               inGroupReply ? { quoted: msg } : undefined,
@@ -1053,7 +1127,10 @@ export class WhatsAppBotManager {
                 emailTargetIds: [],
                 includeInterviewSlots: false,
                 preferredInterviewSlot: '',
+                wantsCalendarInvite: null,
+                extraEmails: [],
                 savedEmail: '',
+                navHistory: [],
                 warnedAt: null,
                 expiresAt: new Date(now),
                 cleanupAt: new Date(now + cleanupMs),
@@ -1077,7 +1154,13 @@ export class WhatsAppBotManager {
               emailTargetIds: nextSession.emailTargetIds || [],
               includeInterviewSlots: Boolean(nextSession.includeInterviewSlots),
               preferredInterviewSlot: nextSession.preferredInterviewSlot || '',
+              wantsCalendarInvite:
+                typeof nextSession.wantsCalendarInvite === 'boolean'
+                  ? nextSession.wantsCalendarInvite
+                  : null,
+              extraEmails: Array.isArray(nextSession.extraEmails) ? nextSession.extraEmails : [],
               savedEmail: nextSession.savedEmail || '',
+              navHistory: Array.isArray(nextSession.navHistory) ? nextSession.navHistory : [],
               warnedAt: null,
               expiresAt: computeSessionExpiresAt({
                 nowMs: now,
@@ -1161,14 +1244,23 @@ export class WhatsAppBotManager {
         const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
           ? effectiveGroupConfig.ccEmails
           : [];
+        const spokesperson = effectiveGroupConfig?.spokespersonId
+          ? await Spokesperson.findOne({
+              _id: effectiveGroupConfig.spokespersonId,
+              active: true,
+            }).lean()
+          : null;
+        const extraEmails = Array.isArray(emailAction.extraEmails) ? emailAction.extraEmails : [];
 
         const emailResult = await sendCandidateProfileEmail({
           to: emailAction.to,
+          spokespersonEmail: spokesperson?.email || '',
+          extraEmails,
           ccEmails,
           candidates: selectedCandidates,
-          groupName,
           includeInterviewSlots: emailAction.includeInterviewSlots,
           preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
+          wantsCalendarInvite: emailAction.wantsCalendarInvite,
         });
 
         await Lead.create({
@@ -1179,9 +1271,17 @@ export class WhatsAppBotManager {
           groupJid: sourceGroupJid,
           groupName,
           email: emailAction.to,
+          toEmails: emailResult.toEmails || [spokesperson?.email || emailAction.to],
+          extraEmails,
           ccEmails: emailResult.ccEmails || ccEmails,
+          spokespersonId: spokesperson?._id || null,
+          spokespersonEmail: spokesperson?.email || '',
           includeInterviewSlots: emailAction.includeInterviewSlots,
           preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
+          wantsCalendarInvite:
+            typeof emailAction.wantsCalendarInvite === 'boolean'
+              ? emailAction.wantsCalendarInvite
+              : null,
           emailStatus: emailResult.status,
           requirement: emailAction.requirement || EMPTY_REQUIREMENT,
           candidateIds: selectedCandidates.map((c) => c.candidateId),
@@ -1189,14 +1289,25 @@ export class WhatsAppBotManager {
           status: 'NEW',
         });
 
-        const footer = `🙏 _Thank you for connecting with *EdgeExa*. Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to reconnect._`;
+        const footer = effectiveGroupConfig
+          ? '🙏 _Thank you for connecting with *EdgeExa*. Tag me in this group anytime to reconnect._'
+          : `🙏 _Thank you for connecting with *EdgeExa*. Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to reconnect._`;
+        const recipientNote = spokesperson?.email
+          ? `to *${spokesperson.email}* (with *${emailAction.to}*${extraEmails.length ? ` and ${extraEmails.join(', ')}` : ''} in CC)`
+          : `to *${emailAction.to}*${extraEmails.length ? ` (CC: ${extraEmails.join(', ')})` : ''}`;
+        const slotSummary = String(emailAction.preferredInterviewSlot || '').replace(/\n+/g, ' | ');
+        const calNote =
+          typeof emailAction.wantsCalendarInvite === 'boolean'
+            ? ` Calendar invite: *${emailAction.wantsCalendarInvite ? 'Yes' : 'No'}*.`
+            : '';
+
         if (emailResult.status === 'SENT') {
           outgoingReplies.push({
             type: 'text',
             text: [
               emailAction.includeInterviewSlots
-                ? `✅ Your request is confirmed. I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''}, profile details, and your proposed interview slot (*${emailAction.preferredInterviewSlot}*) to *${emailAction.to}*. Our team will follow up with a calendar confirmation shortly.`
-                : `✅ Sent successfully. You'll find the full CV${selectedCandidates.length > 1 ? 's' : ''} and profile details in your inbox at *${emailAction.to}*.`,
+                ? `✅ Your request is confirmed. I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''}, profile details, and your preferred slots (*${slotSummary}*) ${recipientNote}.${calNote} Our team will confirm a slot shortly.`
+                : `✅ Sent successfully. I've emailed the full CV${selectedCandidates.length > 1 ? 's' : ''} and profile details ${recipientNote}.`,
               '',
               footer,
             ].join('\n'),

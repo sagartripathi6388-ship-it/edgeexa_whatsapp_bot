@@ -12,6 +12,7 @@ import { createCandidatesRouter } from './routes/candidates.js';
 import { createClientsRouter } from './routes/clients.js';
 import { createGroupsRouter } from './routes/groups.js';
 import { createLeadsRouter } from './routes/leads.js';
+import { createSpokespeopleRouter } from './routes/spokespeople.js';
 import { createWhatsAppRouter } from './routes/whatsapp.js';
 import { configureMailer, isMailerConfigured } from './services/mailer.js';
 
@@ -89,6 +90,7 @@ async function bootstrap() {
   app.use('/api/candidates', authGate, createCandidatesRouter());
   app.use('/api/clients', authGate, createClientsRouter());
   app.use('/api/groups', authGate, createGroupsRouter(botManager));
+  app.use('/api/spokespeople', authGate, createSpokespeopleRouter());
   app.use('/api/leads', authGate, createLeadsRouter());
 
   app.use('/api', (req, res) => {

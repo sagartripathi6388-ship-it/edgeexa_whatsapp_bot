@@ -78,9 +78,19 @@ describe('saved client email confirmation flow', () => {
       candidates,
       config: cfg,
     });
-    assert.equal(accepted.nextSession.state, 'NEW');
-    assert.equal(accepted.emailAction.to, 'hr@acme.com');
-    assert.deepEqual(accepted.emailAction.candidateIds, ['EMP-101']);
+    assert.equal(accepted.nextSession.state, 'AWAITING_EXTRA_EMAILS');
+    assert.equal(accepted.nextSession.savedEmail, 'hr@acme.com');
+
+    const sent = handleBotMessage({
+      session: accepted.nextSession,
+      text: 'skip',
+      candidates,
+      config: cfg,
+    });
+    assert.equal(sent.nextSession.state, 'NEW');
+    assert.equal(sent.emailAction.to, 'hr@acme.com');
+    assert.deepEqual(sent.emailAction.extraEmails, []);
+    assert.deepEqual(sent.emailAction.candidateIds, ['EMP-101']);
   });
 
   it('lets user switch to a different email or type a new email directly', () => {
@@ -109,9 +119,19 @@ describe('saved client email confirmation flow', () => {
       candidates,
       config: baseConfig,
     });
-    assert.equal(directNew.nextSession.state, 'NEW');
-    assert.equal(directNew.emailAction.to, 'new@acme.com');
-    assert.equal(directNew.emailAction.preferredInterviewSlot, 'Tomorrow 3 PM');
+    assert.equal(directNew.nextSession.state, 'AWAITING_EXTRA_EMAILS');
+    assert.equal(directNew.nextSession.savedEmail, 'new@acme.com');
+
+    const withExtra = handleBotMessage({
+      session: directNew.nextSession,
+      text: 'lead@acme.com, mgr@acme.com',
+      candidates,
+      config: baseConfig,
+    });
+    assert.equal(withExtra.nextSession.state, 'NEW');
+    assert.equal(withExtra.emailAction.to, 'new@acme.com');
+    assert.deepEqual(withExtra.emailAction.extraEmails, ['lead@acme.com', 'mgr@acme.com']);
+    assert.equal(withExtra.emailAction.preferredInterviewSlot, 'Tomorrow 3 PM');
   });
 
   it('goes straight to AWAITING_EMAIL when no saved email exists', () => {

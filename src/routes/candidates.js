@@ -2,7 +2,12 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import multer from 'multer';
 import { z } from 'zod';
-import { deleteImage, isCloudinaryConfigured, uploadImageBuffer } from '../config/cloudinary.js';
+import {
+  deleteImage,
+  isCloudinaryConfigured,
+  uploadImageBuffer,
+  uploadRawBuffer,
+} from '../config/cloudinary.js';
 import { getDbStatus } from '../config/db.js';
 import { logger } from '../config/logger.js';
 import { isSafeHttpsUrl } from '../bot/flow.js';
@@ -10,18 +15,44 @@ import { Candidate } from '../models/Candidate.js';
 import { GroupConfig } from '../models/GroupConfig.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_IMAGE_BYTES, files: 1 },
+  limits: { fileSize: MAX_PDF_BYTES, files: 2 },
   fileFilter: (req, file, cb) => {
-    if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
-      return cb(new Error('Only JPEG, PNG, and WebP images are allowed.'));
+    if (file.fieldname === 'image') {
+      if (!ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype)) {
+        return cb(new Error('Only JPEG, PNG, and WebP images are allowed for Profile Snapshot.'));
+      }
+      return cb(null, true);
     }
-    cb(null, true);
+    if (file.fieldname === 'cvPdf') {
+      if (file.mimetype !== 'application/pdf') {
+        return cb(new Error('Only PDF files are allowed for Full CV upload.'));
+      }
+      return cb(null, true);
+    }
+    return cb(new Error(`Unexpected upload field: ${file.fieldname}`));
   },
 });
+
+export function isPdfBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 5) return false;
+  // "%PDF-" magic bytes
+  return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+}
+
+function sanitizePdfFilename(rawName, fallbackId = 'cv') {
+  const base = String(rawName || '')
+    .split(/[\\/]/)
+    .pop()
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .slice(0, 120);
+  if (base && base.toLowerCase().endsWith('.pdf')) return base;
+  return `${String(fallbackId).replace(/[^A-Za-z0-9_-]/g, '') || 'cv'}-CV.pdf`;
+}
 
 function detectImageType(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
@@ -104,6 +135,8 @@ const candidateCreateSchema = z.object({
   certifications: z.array(z.string().trim().max(100)).default([]),
   summary: z.string().trim().max(1000).default(''),
   cvImageUrl: z.string().trim().nullable().optional(),
+  cvPdfUrl: z.string().trim().nullable().optional(),
+  cvPdfFilename: z.string().trim().max(160).nullable().optional(),
   active: z.boolean().default(true),
 });
 
@@ -121,16 +154,24 @@ function normalizeBody(raw) {
   if ('cvImageUrl' in obj && obj.cvImageUrl === '') {
     obj.cvImageUrl = null;
   }
+  if ('cvPdfUrl' in obj && obj.cvPdfUrl === '') {
+    obj.cvPdfUrl = null;
+    obj.cvPdfPublicId = null;
+    obj.cvPdfFilename = null;
+  }
   return obj;
 }
 
 function handleUpload(req, res, next) {
-  upload.single('image')(req, res, (err) => {
+  upload.fields([
+    { name: 'image', maxCount: 1 },
+    { name: 'cvPdf', maxCount: 1 },
+  ])(req, res, (err) => {
     if (!err) return next();
     if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).json({ error: 'Image must be 5 MB or smaller (WhatsApp limit).' });
+      return res.status(400).json({ error: 'Uploaded file exceeds the size limit (5 MB image / 10 MB PDF).' });
     }
-    return res.status(400).json({ error: err.message || 'Invalid image upload.' });
+    return res.status(400).json({ error: err.message || 'Invalid file upload.' });
   });
 }
 
@@ -168,10 +209,19 @@ export function createCandidatesRouter() {
     if (data.cvImageUrl && !isSafeHttpsUrl(data.cvImageUrl)) {
       return res.status(400).json({ error: 'cvImageUrl must be a public https:// URL.' });
     }
+    if (data.cvPdfUrl && !isSafeHttpsUrl(data.cvPdfUrl)) {
+      return res.status(400).json({ error: 'cvPdfUrl must be a public https:// URL.' });
+    }
+
+    const imageFile = req.files?.image?.[0] || null;
+    const pdfFile = req.files?.cvPdf?.[0] || null;
 
     let uploaded = null;
-    if (req.file) {
-      const detectedMime = detectImageType(req.file.buffer);
+    if (imageFile) {
+      if (imageFile.size > MAX_IMAGE_BYTES) {
+        return res.status(400).json({ error: 'Profile image must be 5 MB or smaller (WhatsApp limit).' });
+      }
+      const detectedMime = detectImageType(imageFile.buffer);
       if (!detectedMime) {
         return res.status(400).json({ error: 'Uploaded file is not a valid JPEG, PNG, or WebP image.' });
       }
@@ -179,7 +229,7 @@ export function createCandidatesRouter() {
         return res.status(503).json({ error: 'CLOUDINARY_URL is not configured on the server.' });
       }
       try {
-        uploaded = await uploadImageBuffer(req.file.buffer, {
+        uploaded = await uploadImageBuffer(imageFile.buffer, {
           publicId: data.candidateId.toLowerCase(),
         });
         data.cvImageUrl = uploaded.secureUrl;
@@ -188,6 +238,30 @@ export function createCandidatesRouter() {
       } catch (err) {
         logger.error({ err: err.message }, 'Cloudinary upload failed');
         return res.status(502).json({ error: 'Image upload to Cloudinary failed.' });
+      }
+    }
+
+    let uploadedPdf = null;
+    if (pdfFile) {
+      if (!isPdfBuffer(pdfFile.buffer)) {
+        if (uploaded?.publicId) await deleteImage(uploaded.publicId);
+        return res.status(400).json({ error: 'Uploaded CV file is not a valid PDF.' });
+      }
+      if (!isCloudinaryConfigured()) {
+        if (uploaded?.publicId) await deleteImage(uploaded.publicId);
+        return res.status(503).json({ error: 'CLOUDINARY_URL is not configured on the server.' });
+      }
+      try {
+        uploadedPdf = await uploadRawBuffer(pdfFile.buffer, {
+          publicId: `${data.candidateId.toLowerCase()}-cv.pdf`,
+        });
+        data.cvPdfUrl = uploadedPdf.secureUrl;
+        data.cvPdfPublicId = uploadedPdf.publicId;
+        data.cvPdfFilename = sanitizePdfFilename(pdfFile.originalname, data.candidateId);
+      } catch (err) {
+        if (uploaded?.publicId) await deleteImage(uploaded.publicId);
+        logger.error({ err: err.message }, 'Cloudinary PDF upload failed');
+        return res.status(502).json({ error: 'PDF CV upload to Cloudinary failed.' });
       }
     }
 
@@ -202,6 +276,9 @@ export function createCandidatesRouter() {
       // Avoid leaving orphaned Cloudinary assets when DB creation fails (e.g. duplicate candidateId).
       if (uploaded?.publicId) {
         await deleteImage(uploaded.publicId);
+      }
+      if (uploadedPdf?.publicId) {
+        await deleteImage(uploadedPdf.publicId, { resourceType: 'raw' });
       }
       if (err?.code === 11000) {
         return res.status(409).json({ error: `Candidate ID ${data.candidateId} already exists.` });
@@ -235,12 +312,22 @@ export function createCandidatesRouter() {
     if (data.cvImageUrl && !isSafeHttpsUrl(data.cvImageUrl)) {
       return res.status(400).json({ error: 'cvImageUrl must be a public https:// URL.' });
     }
+    if (data.cvPdfUrl && !isSafeHttpsUrl(data.cvPdfUrl)) {
+      return res.status(400).json({ error: 'cvPdfUrl must be a public https:// URL.' });
+    }
 
+    const imageFile = req.files?.image?.[0] || null;
+    const pdfFile = req.files?.cvPdf?.[0] || null;
     let uploaded = null;
+    let uploadedPdf = null;
     const oldPublicId = existing.cvImagePublicId;
+    const oldPdfPublicId = existing.cvPdfPublicId;
 
-    if (req.file) {
-      const detectedMime = detectImageType(req.file.buffer);
+    if (imageFile) {
+      if (imageFile.size > MAX_IMAGE_BYTES) {
+        return res.status(400).json({ error: 'Profile image must be 5 MB or smaller (WhatsApp limit).' });
+      }
+      const detectedMime = detectImageType(imageFile.buffer);
       if (!detectedMime) {
         return res.status(400).json({ error: 'Uploaded file is not a valid JPEG, PNG, or WebP image.' });
       }
@@ -249,7 +336,7 @@ export function createCandidatesRouter() {
       }
       try {
         const publicId = (data.candidateId || existing.candidateId).toLowerCase();
-        uploaded = await uploadImageBuffer(req.file.buffer, { publicId });
+        uploaded = await uploadImageBuffer(imageFile.buffer, { publicId });
         data.cvImageUrl = uploaded.secureUrl;
         data.cvImagePublicId = uploaded.publicId;
         data.cvMediaType = detectedMime;
@@ -259,12 +346,49 @@ export function createCandidatesRouter() {
       }
     }
 
+    if (pdfFile) {
+      if (!isPdfBuffer(pdfFile.buffer)) {
+        if (uploaded?.publicId && uploaded.publicId !== oldPublicId) {
+          await deleteImage(uploaded.publicId);
+        }
+        return res.status(400).json({ error: 'Uploaded CV file is not a valid PDF.' });
+      }
+      if (!isCloudinaryConfigured()) {
+        if (uploaded?.publicId && uploaded.publicId !== oldPublicId) {
+          await deleteImage(uploaded.publicId);
+        }
+        return res.status(503).json({ error: 'CLOUDINARY_URL is not configured on the server.' });
+      }
+      try {
+        const pdfId = `${(data.candidateId || existing.candidateId).toLowerCase()}-cv.pdf`;
+        uploadedPdf = await uploadRawBuffer(pdfFile.buffer, { publicId: pdfId });
+        data.cvPdfUrl = uploadedPdf.secureUrl;
+        data.cvPdfPublicId = uploadedPdf.publicId;
+        data.cvPdfFilename = sanitizePdfFilename(
+          pdfFile.originalname,
+          data.candidateId || existing.candidateId,
+        );
+      } catch (err) {
+        if (uploaded?.publicId && uploaded.publicId !== oldPublicId) {
+          await deleteImage(uploaded.publicId);
+        }
+        logger.error({ err: err.message }, 'Cloudinary PDF upload failed on update');
+        return res.status(502).json({ error: 'PDF CV upload to Cloudinary failed.' });
+      }
+    } else if ('cvPdfUrl' in data && data.cvPdfUrl === null) {
+      data.cvPdfPublicId = null;
+      data.cvPdfFilename = null;
+    }
+
     Object.assign(existing, data);
     try {
       await existing.save();
     } catch (err) {
       if (uploaded?.publicId && uploaded.publicId !== oldPublicId) {
         await deleteImage(uploaded.publicId);
+      }
+      if (uploadedPdf?.publicId && uploadedPdf.publicId !== oldPdfPublicId) {
+        await deleteImage(uploadedPdf.publicId, { resourceType: 'raw' });
       }
       if (err?.code === 11000) {
         return res.status(409).json({ error: 'Candidate ID already exists.' });
@@ -273,9 +397,16 @@ export function createCandidatesRouter() {
       return res.status(500).json({ error: 'Failed to update candidate.' });
     }
 
-    // Only delete the previous Cloudinary asset if it was replaced by a different publicId.
+    // Only delete the previous Cloudinary assets if replaced by a different publicId or cleared.
     if (uploaded?.publicId && oldPublicId && oldPublicId !== uploaded.publicId) {
       await deleteImage(oldPublicId);
+    }
+    if (
+      oldPdfPublicId &&
+      ((uploadedPdf?.publicId && oldPdfPublicId !== uploadedPdf.publicId) ||
+        (!uploadedPdf && data.cvPdfUrl === null))
+    ) {
+      await deleteImage(oldPdfPublicId, { resourceType: 'raw' });
     }
 
     return res.json({ candidate: existing });
@@ -294,6 +425,9 @@ export function createCandidatesRouter() {
 
     if (deleted.cvImagePublicId) {
       await deleteImage(deleted.cvImagePublicId);
+    }
+    if (deleted.cvPdfPublicId) {
+      await deleteImage(deleted.cvPdfPublicId, { resourceType: 'raw' });
     }
 
     await GroupConfig.updateMany(
