@@ -174,7 +174,7 @@ describe('flowchart state machine', () => {
       const res = handleBotMessage({ session: null, text: msg, candidates: withUrls, config: botConfig });
       assert.equal(res.ignore, undefined);
       assert.equal(res.nextSession.state, 'MAIN_MENU');
-      assert.match(res.replies[0].text, /Explore Profiles/);
+      assert.match(res.replies[0].text, /Explore Bench Profiles/);
     }
   });
 
@@ -188,7 +188,7 @@ describe('flowchart state machine', () => {
     assert.equal(res.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.equal(res.replies[0].type, 'full_list_image');
     assert.deepEqual([...res.nextSession.matchedCandidateIds].sort(), ['EMP-101', 'EMP-102', 'EMP-103']);
-    assert.match(res.replies[0].caption, /View snapshots of available \*ServiceNow\* professionals on bench/i);
+    assert.match(res.replies[0].caption, /current bench snapshot of available \*ServiceNow\* professionals/i);
   });
 
   it('supports single-line wake-up + EMP-103 lookup', () => {
@@ -201,14 +201,14 @@ describe('flowchart state machine', () => {
     assert.equal(res.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
     assert.equal(res.replies[0].type, 'image');
     assert.equal(res.replies[0].candidateId, 'EMP-103');
-    assert.match(res.replies[1].text, /Schedule Interview/i);
+    assert.match(res.replies[1].text, /Schedule an Interview/i);
     assert.equal(res.lead.type, 'CV_REQUEST');
   });
 
   it('walks Explore Profiles -> Request CV with Cloudinary image delivery', () => {
     const s1 = handleBotMessage({ session: null, text: 'hi edgeexa', candidates: withUrls, config: botConfig });
     assert.equal(s1.nextSession.state, 'MAIN_MENU');
-    assert.match(s1.replies[0].text, /Explore Profiles/);
+    assert.match(s1.replies[0].text, /Explore Bench Profiles/);
 
     const s2 = handleBotMessage({ session: s1.nextSession, text: '1', candidates: withUrls, config: botConfig });
     assert.equal(s2.nextSession.state, 'AWAITING_REQUIREMENT');
@@ -272,7 +272,7 @@ describe('flowchart state machine', () => {
     });
     assert.equal(missing.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.equal(missing.lead, null);
-    assert.match(missing.replies[0].text, /No active profile found for \*EMP-999\*/);
+    assert.match(missing.replies[0].text, /couldn't find an active profile for \*EMP-999\*/i);
 
     const inactiveList = withUrls.map((c) => (c.candidateId === 'EMP-103' ? { ...c, active: false } : c));
     const inactive = handleBotMessage({
@@ -282,7 +282,7 @@ describe('flowchart state machine', () => {
       config: botConfig,
     });
     assert.equal(inactive.lead, null);
-    assert.match(inactive.replies[0].text, /No active profile found/);
+    assert.match(inactive.replies[0].text, /couldn't find an active profile/i);
   });
 
   it('does not hijack support queries that mention an employee ID', () => {
@@ -306,7 +306,7 @@ describe('flowchart state machine', () => {
     });
     assert.equal(res.replies.some((r) => r.type === 'image'), false);
     assert.match(res.replies[0].text, /EMP-101/);
-    assert.match(res.replies[res.replies.length - 1].text, /representative will share the CV/i);
+    assert.match(res.replies[res.replies.length - 1].text, /representative will share the Profile Snapshot/i);
     assert.equal(res.lead.type, 'CV_REQUEST');
   });
 
@@ -340,7 +340,7 @@ describe('flowchart state machine', () => {
     assert.equal(s2.nextSession.state, 'NEW');
     assert.equal(s2.lead.type, 'HELP_SUPPORT');
     assert.equal(s2.lead.queryText, 'Do you support contract-to-hire for Europe?');
-    assert.match(s2.replies[0].text, /executive will connect with you shortly over a call/i);
+    assert.match(s2.replies[0].text, /representative will reach out to you shortly/i);
     assert.match(s2.replies[0].text, /Send \*edgeexa\*/i);
   });
 

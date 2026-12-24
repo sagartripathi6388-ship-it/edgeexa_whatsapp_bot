@@ -86,14 +86,15 @@ export function formatPlatformLabel(candidates) {
 
 export function buildMainMenuText() {
   return [
-    '👋 Welcome to *EdgeExa*! We help you connect with vetted tech consultants quickly.',
+    '👋 Welcome to *EdgeExa*.',
+    'I help you connect with vetted technology professionals aligned to your project goals.',
     '',
-    '*How can we help you?*',
-    '1. 🔍 Explore Profiles',
-    '2. 📞 Contact Us',
-    '3. 🆘 Help & Support',
+    '*How may I assist you today?*',
+    '1. 🔍 *Explore Bench Profiles*',
+    '2. 📞 *Speak with a Representative*',
+    '3. 🆘 *Help & Support*',
     '',
-    '_Reply with 1, 2, or 3._',
+    '_Please reply with *1*, *2*, or *3*._',
   ].join('\n');
 }
 
@@ -103,46 +104,46 @@ export function buildGroupMenuText(customText = '', candidates = []) {
   const platformLabel = formatPlatformLabel(candidates);
   const optionOneLabel = platformLabel
     ? `Available ${platformLabel} Professionals`
-    : 'Available Professionals (Snapshots)';
+    : 'Available Professionals';
   return [
-    '👋 Welcome to *EdgeExa*! How can we help you?',
+    '👋 Welcome to *EdgeExa*. How may I assist you today?',
     '',
-    `1. 📋 *${optionOneLabel}* _(bench snapshot image)_`,
-    '2. 🎯 *Specific Need* _(filter by platform, modules, experience, or ID)_',
+    `1. 📋 *${optionOneLabel}* _(bench snapshot)_`,
+    '2. 🎯 *Specific Need* _(filter by modules, experience, or role)_',
     '',
-    '_Reply with 1 or 2._',
+    '_Please reply with *1* or *2*._',
   ].join('\n');
 }
 
 function buildClosingFooter(primaryWakeWord = 'edgeexa') {
-  return `🙏 _Thank you for connecting with EdgeExa! Send *${primaryWakeWord}* (or tag me in a group) anytime to start again._`;
+  return `🙏 _Thank you for connecting with *EdgeExa*. Send *${primaryWakeWord}* (or tag me in a group) anytime to reconnect._`;
 }
 
 function buildRequirementPromptText() {
   return [
-    '🎯 Please share your *Specific Need* (Platform, Modules, Experience & Role):',
+    '🎯 Please share your *requirement details* (Platform, Modules, Experience & Role):',
     '',
-    'Example:',
+    '*Example:*',
     'Platform: ServiceNow',
     'Modules: ITSM, IRM',
-    'Experience: 5-7 years',
+    'Experience: 5–7 years',
     'Role: Specialist',
     '',
-    '_Or type it in one line, e.g. `ServiceNow ITSM 5+ years` or `Ivanti 5+ yrs`._',
-    '_Reply *0* to go back to the menu._',
+    '_Or send it in a single line, e.g. `ServiceNow ITSM 5+ years` or `Ivanti 5+ yrs`._',
+    '_Reply *0* to return to the menu._',
   ].join('\n');
 }
 
 function buildContactUsText(rep, primaryWakeWord) {
-  const header = rep.role ? `*${rep.name}* (${rep.role})` : `*${rep.name}*`;
+  const header = rep.role ? `*${rep.name}* — ${rep.role}` : `*${rep.name}*`;
   const lines = [
-    '📞 You can reach our representative directly:',
+    '📞 Feel free to reach out to our representative directly:',
     '',
     header,
-    `📱 Phone / WhatsApp: ${rep.phone}`,
+    `📱 ${rep.phone}`,
   ];
-  if (rep.email) lines.push(`✉️ Email: ${rep.email}`);
-  if (rep.hours) lines.push(`🕒 Hours: ${rep.hours}`);
+  if (rep.email) lines.push(`✉️ ${rep.email}`);
+  if (rep.hours) lines.push(`🕒 ${rep.hours}`);
   lines.push('', buildClosingFooter(primaryWakeWord));
   return lines.join('\n');
 }
@@ -222,20 +223,24 @@ function buildMenuEntry(config, candidates) {
   };
 }
 
+function shortCandidateId(id) {
+  return String(id || '').replace(/^EMP-/i, '');
+}
+
 function buildPostCvOptionsText(selectedIds, matchedIds) {
   const viewedLabel = selectedIds.join(', ');
   const lines = [
-    `*What would you like to do next?* _(Selected: ${viewedLabel})_`,
-    '1. 📅 Schedule Interview',
-    '2. ✉️ Email CV & Details Only',
+    `*How would you like to proceed?* _(Selected: ${viewedLabel})_`,
+    '1. 📅 *Schedule an Interview*',
+    '2. ✉️ *Email Full CV & Details Only*',
   ];
   if (matchedIds.length > 0) {
-    lines.push('3. 🔁 Select Another / Back to List');
-    lines.push('4. ✅ Close');
+    lines.push('3. 🔁 *Explore More / Back to Snapshot*');
+    lines.push('4. ✅ *Conclude Session*');
   } else {
-    lines.push('3. ✅ Close');
+    lines.push('3. ✅ *Conclude Session*');
   }
-  lines.push('', `_Or reply directly with another Employee ID (e.g. *EMP-102*) to view it too._`);
+  lines.push('', `_Tip: Reply directly with another Profile ID (e.g. *102*) to add it to your shortlist._`);
   return lines.join('\n');
 }
 
@@ -260,13 +265,13 @@ function buildCandidateImageCaption(candidate) {
   return caption.length > 1000 ? `${caption.slice(0, 997)}...` : caption;
 }
 
-function buildSnapshotCaption(matchedList, { requirement = null, groupName = '' } = {}) {
+function buildSnapshotCaption(matchedList, { requirement = null } = {}) {
   const platformLabel = formatPlatformLabel(matchedList) || 'tech';
   const count = matchedList.length;
-  const header = `📸 View snapshots of available *${platformLabel}* professional${count === 1 ? '' : 's'} on bench${groupName ? ` (${groupName})` : ''}.`;
+  const header = `📸 Here is the current bench snapshot of available *${platformLabel}* professional${count === 1 ? '' : 's'}.`;
   const filterLine = requirement ? `🔎 Filter: *${formatRequirementSummary(requirement)}*` : '';
-  const firstId = matchedList[0]?.candidateId || 'EMP-101';
-  const secondId = matchedList[1]?.candidateId;
+  const firstId = shortCandidateId(matchedList[0]?.candidateId || 'EMP-101');
+  const secondId = matchedList[1]?.candidateId ? shortCandidateId(matchedList[1].candidateId) : '';
   const exampleHint = secondId
     ? `e.g. *${firstId}* or *${firstId}, ${secondId}*`
     : `e.g. *${firstId}*`;
@@ -275,8 +280,8 @@ function buildSnapshotCaption(matchedList, { requirement = null, groupName = '' 
     header,
     filterLine,
     '',
-    `Reply with Employee ID(s) (${exampleHint}) to get CV(s) & full details.`,
-    '• Reply *all* to receive all CVs above',
+    `Reply with the Profile ID(s) (${exampleHint}) to receive detailed *Profile Snapshots*.`,
+    '• Reply *all*',
     '• Reply *2* to refine with Specific Need',
     '• Reply *0* for Menu',
   ]
@@ -336,7 +341,7 @@ function buildCvDeliveryResult({
       replies: [
         {
           type: 'text',
-          text: `⚠️ No active profile found for *${notFoundIds.join(', ')}*.\n\n_Send *${primaryWakeWord}* (or tag me in a group) to explore available profiles._`,
+          text: `⚠️ I couldn't find an active profile for *${notFoundIds.join(', ')}*.\n\n_Send *${primaryWakeWord}* (or tag me in a group) to explore available profiles._`,
         },
       ],
       lead: null,
@@ -355,12 +360,12 @@ function buildCvDeliveryResult({
   const closingParts = [];
   if (sentImageIds.length > 0) {
     closingParts.push(
-      `✅ Shared CV profile image${sentImageIds.length > 1 ? 's' : ''} for *${sentImageIds.join(', ')}*.`,
+      `✅ Profile Snapshot${sentImageIds.length > 1 ? 's' : ''} shared for *${sentImageIds.join(', ')}*.`,
     );
   }
   if (missingImageIds.length > 0) {
     closingParts.push(
-      `ℹ️ Our representative will share the CV image for *${missingImageIds.join(', ')}* shortly.`,
+      `ℹ️ Our representative will share the Profile Snapshot for *${missingImageIds.join(', ')}* shortly.`,
     );
   }
   if (notFoundIds.length > 0) {
@@ -404,9 +409,7 @@ function collectKnownModules(candidates) {
 function buildSnapshotResponse({ matchedCandidates, requirement = null, config }) {
   const matchedIds = matchedCandidates.map((c) => c.candidateId);
   const platformLabel = formatPlatformLabel(matchedCandidates) || 'Tech';
-  const heading = config?.groupName
-    ? `${config.groupName} — Available ${platformLabel} Professionals`
-    : `Available ${platformLabel} Professionals`;
+  const heading = `Available ${platformLabel} Professionals`;
 
   return {
     nextSession: {
@@ -423,7 +426,6 @@ function buildSnapshotResponse({ matchedCandidates, requirement = null, config }
         candidateIds: matchedIds,
         caption: buildSnapshotCaption(matchedCandidates, {
           requirement,
-          groupName: config?.groupName || '',
         }),
       },
     ],
@@ -448,12 +450,12 @@ function runRequirementSearch({ parsedReq, candidates, config }) {
         {
           type: 'text',
           text: [
-            `⚠️ No active profiles matched *${formatRequirementSummary(parsedReq)}* right now.`,
+            `⚠️ I couldn't find an exact match for *${formatRequirementSummary(parsedReq)}* on the active bench at the moment.`,
             '',
-            'What would you like to do?',
-            '1. 🔎 Try another search',
-            '2. 📞 Need Assistance (our representative will contact you)',
-            '0. 🏠 Main Menu',
+            '*Next steps:*',
+            '1. 🔎 Refine your search criteria',
+            '2. 📞 Request representative assistance _(tailored sourcing)_',
+            '0. Return to Menu',
           ].join('\n'),
         },
       ],
@@ -489,10 +491,10 @@ function buildEmailStep({ current, targetIds, includeInterviewSlots, preferredIn
         {
           type: 'text',
           text: [
-            `✉️ Should we send the details & CV${targetIds.length > 1 ? 's' : ''} for *${targetIds.join(', ')}* to your saved email *${cleanSaved}*?`,
-            `1. ✅ Yes, use *${cleanSaved}*`,
-            '2. ✏️ Use a different email',
-            '0. ❌ Cancel',
+            `✉️ Shall I send the *full CV${targetIds.length > 1 ? 's' : ''} and profile details* for *${targetIds.join(', ')}* to your registered email *${cleanSaved}*?`,
+            `1. ✅ Yes, send to *${cleanSaved}*`,
+            '2. ✏️ Use a different email address',
+            '0. Abort Session',
           ].join('\n'),
         },
       ],
@@ -512,8 +514,8 @@ function buildEmailStep({ current, targetIds, includeInterviewSlots, preferredIn
       {
         type: 'text',
         text: includeInterviewSlots
-          ? `✅ Got it (*${preferredInterviewSlot}*). Now please share your *email address* so we can send the details, CV${targetIds.length > 1 ? 's' : ''}, and your requested slot.\n\n_Reply *0* to cancel._`
-          : `✉️ Please share your *email address* so we can send the details and CV${targetIds.length > 1 ? 's' : ''} for *${targetIds.join(', ')}*.\n\n_Reply *0* to cancel._`,
+          ? `✅ Noted (*${preferredInterviewSlot}*). Please share your *business email address* so I can send the full CV${targetIds.length > 1 ? 's' : ''}, profile details, and your requested slot.\n\n_Reply *0* to abort session._`
+          : `✉️ Please share your *business email address* so I can send the full CV${targetIds.length > 1 ? 's' : ''} and profile details for *${targetIds.join(', ')}*.\n\n_Reply *0* to abort session._`,
       },
     ],
     lead: null,
@@ -533,7 +535,7 @@ function startEmailOrSlotFlow({ current, targetIds, includeInterviewSlots, saved
       replies: [
         {
           type: 'text',
-          text: `📅 Great! Scheduling for *${targetIds.join(', ')}*.\nPlease share your preferred interview date & time (example: *Tomorrow 3:00 PM IST* or *24 Dec, 11 AM - 1 PM*).\n\n_Reply *0* to cancel._`,
+          text: `📅 I'm coordinating an interview for *${targetIds.join(', ')}*.\nPlease share your preferred date and time _(e.g. *Tomorrow, 3:00 PM IST* or *24 Dec, 11 AM – 1 PM*)_.\n\n_Reply *0* to abort session._`,
         },
       ],
       lead: null,
@@ -595,7 +597,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: `✅ Session extended by *${extendCmd.minutes} minutes*. Please continue where you left off!`,
+            text: `✅ Session extended by *${extendCmd.minutes} minutes*. Please continue whenever you're ready.`,
           },
         ],
         lead: null,
@@ -621,7 +623,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
   ) {
     const afterWake = hasWakeWord ? stripWakePhrase(clean, wakeWords) : clean;
 
-    const oneShotIds = extractCandidateIds(afterWake);
+    const oneShotIds = extractCandidateIds(afterWake, { allowBareNumbers: true });
     if (oneShotIds.length > 0) {
       const result = buildCvDeliveryResult({
         selectedIds: oneShotIds,
@@ -651,7 +653,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // Direct employee ID lookup (e.g. "EMP-103" or "EMP-102, EMP-103") works across active states
   // except target/support/slot/email capture (where IDs have state-specific meaning).
-  const directRequestedIds = extractCandidateIds(clean);
+  const directRequestedIds = extractCandidateIds(clean, {
+    allowBareNumbers: current.state !== 'AWAITING_REQUIREMENT',
+  });
   if (
     current.state !== 'AWAITING_SUPPORT_QUERY' &&
     current.state !== 'AWAITING_INTERVIEW_TARGET' &&
@@ -683,6 +687,20 @@ export function handleBotMessage({ session, text, candidates, config }) {
     };
   }
 
+  // In slot/email steps, "0" aborts the session directly rather than jumping back to the menu.
+  if (
+    clean === '0' &&
+    (current.state === 'AWAITING_INTERVIEW_SLOT' ||
+      current.state === 'AWAITING_EMAIL_CONFIRM' ||
+      current.state === 'AWAITING_EMAIL')
+  ) {
+    return {
+      nextSession: emptySession(),
+      replies: [{ type: 'text', text: buildClosingFooter(primaryWakeWord) }],
+      lead: null,
+    };
+  }
+
   // Allow greeting/menu/0 reset inside an active session.
   if (isGreetingOrReset(clean)) {
     return buildMenuEntry(config, activeCandidates);
@@ -704,7 +722,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
           replies: [
             {
               type: 'text',
-              text: `⚠️ No active employee profiles are assigned to this group right now.\n\n${buildClosingFooter(primaryWakeWord)}`,
+              text: `⚠️ There are currently no active profiles assigned to this group.\n\n${buildClosingFooter(primaryWakeWord)}`,
             },
           ],
           lead: null,
@@ -768,7 +786,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: '🆘 Please share your query or question below, and our team will look into it.\n\n_Reply *0* to go back to the main menu._',
+            text: '🆘 Please share your question below, and I\'ll pass it straight to our team.\n\n_Reply *0* to return to the menu._',
           },
         ],
         lead: null,
@@ -781,10 +799,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
         {
           type: 'text',
           text: [
-            '⚠️ Sorry, I did not catch that option. Please reply with:',
-            '1. 🔍 Explore Profiles',
-            '2. 📞 Contact Us',
-            '3. 🆘 Help & Support',
+            '⚠️ I didn\'t catch that option. Please reply with:',
+            '1. 🔍 *Explore Bench Profiles*',
+            '2. 📞 *Speak with a Representative*',
+            '3. 🆘 *Help & Support*',
           ].join('\n'),
         },
       ],
@@ -802,7 +820,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
           {
             type: 'text',
             text: [
-              '⚠️ I could not read your requirement. Please include a platform, module, experience, or role.',
+              '⚠️ I couldn\'t identify the requirement details. Please include a platform, module, experience, or role.',
               '',
               buildRequirementPromptText(),
             ].join('\n'),
@@ -830,7 +848,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: `✅ Thank you! Our representative has received your requirement and will contact you shortly.\n\n${buildClosingFooter(primaryWakeWord)}`,
+            text: `✅ Thank you — I've shared your requirement with our representative, who will reach out to you shortly.\n\n${buildClosingFooter(primaryWakeWord)}`,
           },
         ],
         lead: {
@@ -846,7 +864,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       replies: [
         {
           type: 'text',
-          text: 'Please reply *1* to try another search, *2* for representative assistance, or *0* for the menu.',
+          text: 'Please reply with *1* to refine your search, *2* for representative assistance, or *0* to return to the menu.',
         },
       ],
       lead: null,
@@ -888,17 +906,17 @@ export function handleBotMessage({ session, text, candidates, config }) {
       return { nextSession: result.nextSession, replies: result.replies, lead: result.lead };
     }
 
-    const firstId = (current.matchedCandidateIds || [])[0] || 'EMP-101';
+    const firstId = shortCandidateId((current.matchedCandidateIds || [])[0] || 'EMP-101');
     return {
       nextSession: current,
       replies: [
         {
           type: 'text',
           text: [
-            `Reply with Employee ID(s) to get CV(s) — e.g. *${firstId}*`,
-            '• *1* or *all* — send all shown CVs',
+            `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s).`,
+            '• *1* or *all* — receive every Profile Snapshot shown',
             '• *2* — refine with Specific Need',
-            '• *0* — Menu',
+            '• *0* — return to Menu',
           ].join('\n'),
         },
       ],
@@ -926,9 +944,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
             {
               type: 'text',
               text: [
-                '📅 Which employee(s) would you like to schedule an interview for?',
-                `1. All (${selectedIds.join(', ')})`,
-                `2. Or reply with specific ID(s), e.g. *${selectedIds[0]}*`,
+                '📅 Which shortlisted profile(s) would you like to schedule an interview for?',
+                `1. *All shortlisted* (${selectedIds.join(', ')})`,
+                `2. *Specific ID(s)* — e.g. *${shortCandidateId(selectedIds[0])}*`,
               ].join('\n'),
             },
           ],
@@ -955,9 +973,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
             {
               type: 'text',
               text: [
-                '✉️ Which employee(s) should we include in the email?',
-                `1. All (${selectedIds.join(', ')})`,
-                `2. Or reply with specific ID(s), e.g. *${selectedIds[0]}*`,
+                '✉️ Which shortlisted profile(s) should I include in the email?',
+                `1. *All shortlisted* (${selectedIds.join(', ')})`,
+                `2. *Specific ID(s)* — e.g. *${shortCandidateId(selectedIds[0])}*`,
               ].join('\n'),
             },
           ],
@@ -979,9 +997,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const candidateMap = new Map(activeCandidates.map((c) => [c.candidateId.toUpperCase(), c]));
       const listToShow = matchedIds.map((id) => candidateMap.get(id.toUpperCase())).filter(Boolean);
       const platformLabel = formatPlatformLabel(listToShow) || 'Tech';
-      const heading = config?.groupName
-        ? `${config.groupName} — Available ${platformLabel} Professionals`
-        : `Available ${platformLabel} Professionals`;
+      const heading = `Available ${platformLabel} Professionals`;
       return {
         nextSession: {
           ...current,
@@ -993,8 +1009,8 @@ export function handleBotMessage({ session, text, candidates, config }) {
             heading,
             candidateIds: listToShow.map((c) => c.candidateId),
             caption: [
-              `🔁 Here is the snapshot list again. _(Already selected: ${selectedIds.join(', ')})_`,
-              'Reply with another Employee ID (e.g. *EMP-102*) to view it too, or *all*.',
+              `🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_`,
+              'Reply with another Profile ID _(e.g. *102*)_ to review, or *all*.',
             ].join('\n'),
           },
         ],
@@ -1043,7 +1059,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
       });
     }
 
-    const chosenIds = extractCandidateIds(clean).filter((id) => poolSet.has(id));
+    const chosenIds = extractCandidateIds(clean, { allowBareNumbers: true }).filter((id) =>
+      poolSet.has(id),
+    );
     if (chosenIds.length > 0) {
       return startEmailOrSlotFlow({
         current,
@@ -1058,7 +1076,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       replies: [
         {
           type: 'text',
-          text: `⚠️ Please reply *1* for all (${poolIds.join(', ')}) or send specific ID(s) from that list (e.g. *${poolIds[0]}*).`,
+          text: `⚠️ Please reply *1* for all shortlisted (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`,
         },
       ],
       lead: null,
@@ -1081,7 +1099,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: '⚠️ Please type your preferred date & time (example: *Tomorrow 3:00 PM IST*), or reply *0* to cancel.',
+            text: '⚠️ Please share your preferred date and time _(e.g. *Tomorrow, 3:00 PM IST*)_, or reply *0* to abort session.',
           },
         ],
         lead: null,
@@ -1180,7 +1198,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: '✏️ Please type the new email address you want us to use.\n\n_Reply *0* to cancel._',
+            text: '✏️ Please enter the email address you\'d like me to use.\n\n_Reply *0* to abort session._',
           },
         ],
         lead: null,
@@ -1195,9 +1213,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
           type: 'text',
           text: [
             `Please reply with:`,
-            `1. ✅ Yes, use *${saved}*`,
-            '2. ✏️ Use a different email',
-            '0. ❌ Cancel',
+            `1. ✅ Yes, send to *${saved}*`,
+            '2. ✏️ Use a different email address',
+            '0. Abort Session',
           ].join('\n'),
         },
       ],
@@ -1222,7 +1240,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: '⚠️ Please enter a valid email address (example: `name@company.com`), or reply *0* to cancel.',
+            text: '⚠️ Please enter a valid email address _(e.g. `name@company.com`)_, or reply *0* to abort session.',
           },
         ],
         lead: null,
@@ -1256,7 +1274,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     if (!clean) {
       return {
         nextSession: current,
-        replies: [{ type: 'text', text: '🆘 Please type your question so our executive can help you.' }],
+        replies: [{ type: 'text', text: '🆘 Please type your question so I can assist you.' }],
         lead: null,
       };
     }
@@ -1266,7 +1284,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       replies: [
         {
           type: 'text',
-          text: `✅ Your query has been noted. Our executive will connect with you shortly over a call.\n\n${buildClosingFooter(primaryWakeWord)}`,
+          text: `✅ Thank you — I've logged your inquiry. An *EdgeExa* representative will reach out to you shortly.\n\n${buildClosingFooter(primaryWakeWord)}`,
         },
       ],
       lead: {

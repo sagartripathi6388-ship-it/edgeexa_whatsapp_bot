@@ -60,7 +60,7 @@ export function parseExtendCommand(text, { allowBareMinutes = false } = {}) {
     .trim();
   if (!clean) return null;
 
-  if (/^(?:close|close now|end|end session|stop|exit|bye)$/.test(clean)) {
+  if (/^(?:close|close now|end|end session|abort|abort session|cancel session|stop|exit|bye)$/.test(clean)) {
     return { action: 'close' };
   }
 
@@ -420,8 +420,9 @@ export function parseRequirementInput(input, { knownModules = [], knownOnly = fa
  * and normalizes them to "EMP-<CODE>". Requires at least one digit to avoid
  * false positives like "emp is".
  */
-export function extractCandidateIds(text) {
-  const upper = String(text ?? '').toUpperCase();
+export function extractCandidateIds(text, { allowBareNumbers = false } = {}) {
+  const clean = normalizeText(text);
+  const upper = clean.toUpperCase();
   const pattern = /\bEMP(?:[\s\-–—](?=[A-Z0-9]*\d)([A-Z0-9]{2,12})|(\d{2,6}))\b/g;
   const ids = [];
   const seen = new Set();
@@ -432,6 +433,19 @@ export function extractCandidateIds(text) {
     if (!seen.has(normalized)) {
       seen.add(normalized);
       ids.push(normalized);
+    }
+  }
+  if (
+    ids.length === 0 &&
+    allowBareNumbers &&
+    /^\d{3,6}(?:(?:\s*[,;/&]\s*|\s+and\s+|\s+)\d{3,6})*$/i.test(clean)
+  ) {
+    for (const numMatch of clean.matchAll(/\d{3,6}/g)) {
+      const normalized = `EMP-${numMatch[0]}`;
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        ids.push(normalized);
+      }
     }
   }
   return ids;

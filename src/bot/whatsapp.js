@@ -316,11 +316,11 @@ export class WhatsAppBotManager {
               ? `*${Math.round(warnLeadMs / 60_000)} minute${Math.round(warnLeadMs / 60_000) === 1 ? '' : 's'}*`
               : `*${Math.round(warnLeadMs / 1000)} seconds*`;
           const warningText = [
-            `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Do you want to continue?`,
-            '• Reply *extend 5* to keep it open for *5 min*',
-            '• Reply *extend 10* to keep it open for *10 min*',
-            '• Reply *close* to end now',
-            '_(Or reply to the previous step to continue.)_',
+            `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?`,
+            '• *extend 5* — keep open for *5 minutes*',
+            '• *extend 10* — keep open for *10 minutes*',
+            '• *close* — end session now',
+            '_(Or simply reply to the previous step.)_',
           ].join('\n');
 
           const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
@@ -796,12 +796,12 @@ export class WhatsAppBotManager {
           } catch (err) {
             logger.error(
               { err: err.message, candidateId: reply.candidateId },
-              'Failed to send candidate CV image on WhatsApp',
+              'Failed to send candidate Profile Snapshot on WhatsApp',
             );
             await sock.sendMessage(
               targetJid,
               {
-                text: `We could not load the CV image for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
+                text: `I couldn't load the Profile Snapshot for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
                 ...(mentionList ? { mentions: mentionList } : {}),
               },
               baseOptions,
@@ -1013,7 +1013,7 @@ export class WhatsAppBotManager {
             await sock.sendMessage(
               targetReplyJid,
               {
-                text: `${tagPrefix}⏱️ That session has already ended. Send *${primaryWake}*${fromGroup ? ' (or tag me)' : ''} anytime to start a fresh session.`,
+                text: `${tagPrefix}⏱️ This session has already ended. Send *${primaryWake}*${fromGroup ? ' (or tag me)' : ''} anytime to begin a new session.`,
                 ...(mentionId ? { mentions: [mentionId] } : {}),
               },
               inGroupReply ? { quoted: msg } : undefined,
@@ -1109,7 +1109,7 @@ export class WhatsAppBotManager {
           await sock.sendMessage(
             remoteJid,
             {
-              text: `@${senderTag} Please check your DM! I have sent the details to you privately.`,
+              text: `@${senderTag} Please check your DM — I've sent the details to you privately.`,
               mentions: [rawParticipant],
             },
             { quoted: msg },
@@ -1184,14 +1184,14 @@ export class WhatsAppBotManager {
           status: 'NEW',
         });
 
-        const footer = `🙏 _Thank you for connecting with EdgeExa! Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to start again._`;
+        const footer = `🙏 _Thank you for connecting with *EdgeExa*. Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to reconnect._`;
         if (emailResult.status === 'SENT') {
           outgoingReplies.push({
             type: 'text',
             text: [
               emailAction.includeInterviewSlots
-                ? `✅ We have emailed the details, CV${selectedCandidates.length > 1 ? 's' : ''}, and your requested interview slot (*${emailAction.preferredInterviewSlot}*) to *${emailAction.to}*.`
-                : `✅ We have emailed the details and CV${selectedCandidates.length > 1 ? 's' : ''} to *${emailAction.to}*.`,
+                ? `✅ Your request is confirmed. I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''}, profile details, and your proposed interview slot (*${emailAction.preferredInterviewSlot}*) to *${emailAction.to}*. Our team will follow up with a calendar confirmation shortly.`
+                : `✅ Sent successfully. You'll find the full CV${selectedCandidates.length > 1 ? 's' : ''} and profile details in your inbox at *${emailAction.to}*.`,
               '',
               footer,
             ].join('\n'),
@@ -1200,7 +1200,7 @@ export class WhatsAppBotManager {
           outgoingReplies.push({
             type: 'text',
             text: [
-              `ℹ️ We noted your email (*${emailAction.to}*), and our representative will share the requested details shortly.`,
+              `ℹ️ Thank you — I've recorded *${emailAction.to}*. Our representative will share the requested CV${selectedCandidates.length > 1 ? 's' : ''} and coordinate next steps shortly.`,
               '',
               footer,
             ].join('\n'),

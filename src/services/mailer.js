@@ -5,6 +5,8 @@ import { logger } from '../config/logger.js';
 const MAX_CV_FETCH_BYTES = 5 * 1024 * 1024;
 const CV_FETCH_TIMEOUT_MS = 10_000;
 const BRIDGE_TIMEOUT_MS = 20_000;
+const EDGEEXA_LOGO_URL =
+  'https://res.cloudinary.com/o2u475xg/image/upload/v1798092546/edgeexa/brand/edgeexa-logo.png';
 
 let transporter = null;
 let smtpUser = '';
@@ -119,10 +121,10 @@ async function fetchCvAttachment(candidate, cid) {
 
 export function buildCandidateEmailContent({
   candidates,
-  groupName = '',
   includeInterviewSlots = false,
   preferredInterviewSlot = '',
   attachmentCids = new Map(),
+  logoUrl = EDGEEXA_LOGO_URL,
 }) {
   const list = Array.isArray(candidates) ? candidates : [];
   const idLabel = list.map((c) => c.candidateId).join(', ');
@@ -133,10 +135,11 @@ export function buildCandidateEmailContent({
   const slotText = includeInterviewSlots ? String(preferredInterviewSlot || '').trim() : '';
 
   const textParts = [
+    'EdgeExa — Swiftly. Rightly.',
+    '',
     'Hello,',
     '',
-    `Please find the requested candidate profile${list.length > 1 ? 's' : ''} and CV${list.length > 1 ? 's' : ''} from EdgeExa.`,
-    groupName ? `Source Group: ${groupName}` : '',
+    `Please find the requested candidate profile${list.length > 1 ? 's' : ''} and full CV${list.length > 1 ? 's' : ''} from EdgeExa.`,
     '',
   ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
 
@@ -164,26 +167,38 @@ export function buildCandidateEmailContent({
     );
   }
 
-  textParts.push('Best regards,', 'EdgeExa Team');
+  textParts.push('Best regards,', 'EdgeExa Team', 'Swiftly. Rightly.');
+
+  const safeLogoUrl = isSafeHttpsUrl(logoUrl) ? logoUrl : '';
 
   const candidateHtmlBlocks = list
     .map((c) => {
       const cid = attachmentCids.get(String(c.candidateId).toUpperCase());
+      const expLabel = escapeHtml(c.serviceNowExperience || `${c.experienceYearsMin ?? 0}+ Years`);
       const cvBlock = cid
-        ? `<div style="margin-top:12px;"><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(c.candidateId)} CV" style="max-width:100%;height:auto;border:1px solid #d0d7de;border-radius:8px;" /></div>`
+        ? `<div style="margin-top:14px;"><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(c.candidateId)} CV" style="max-width:100%;height:auto;border:1px solid #e2e2dc;border-radius:8px;display:block;" /></div>`
         : isSafeHttpsUrl(c.cvImageUrl)
-          ? `<p style="margin:10px 0 0;"><a href="${escapeHtml(c.cvImageUrl)}">View CV Image</a></p>`
-          : '<p style="margin:10px 0 0;color:#666;">Our representative will share the CV file shortly.</p>';
+          ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvImageUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">View Full CV &rarr;</a></div>`
+          : '<p style="margin:12px 0 0;color:#616161;font-size:13px;">Our representative will share the CV file shortly.</p>';
 
       return `
-        <div style="border:1px solid #d0d7de;border-radius:10px;padding:16px;margin:16px 0;background:#ffffff;">
-          <h3 style="margin:0 0 8px;color:#0b141a;">${escapeHtml(c.candidateId)} — ${escapeHtml(c.name)}</h3>
-          <p style="margin:4px 0;"><strong>Specialty:</strong> ${escapeHtml(c.title || c.roleLabel || 'ServiceNow Specialist')}</p>
-          <p style="margin:4px 0;"><strong>Modules:</strong> ${escapeHtml((c.modules || []).join(', ') || 'N/A')}</p>
-          <p style="margin:4px 0;"><strong>Experience:</strong> ${escapeHtml(c.serviceNowExperience || `${c.experienceYearsMin ?? 0}+ Years`)} &nbsp;|&nbsp; <strong>Availability:</strong> ${escapeHtml(c.availability || 'On request')}</p>
-          <p style="margin:4px 0;"><strong>Location:</strong> ${escapeHtml(c.location || 'Remote')} &nbsp;|&nbsp; <strong>Shift:</strong> ${escapeHtml(c.workShift || 'Flexible')}</p>
-          ${c.certifications?.length ? `<p style="margin:4px 0;"><strong>Certifications:</strong> ${escapeHtml(c.certifications.join(', '))}</p>` : ''}
-          ${c.summary ? `<p style="margin:8px 0 0;color:#333;">${escapeHtml(c.summary)}</p>` : ''}
+        <div style="border:1px solid #e2e2dc;border-radius:10px;padding:18px;margin:16px 0;background:#ffffff;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-bottom:10px;">
+            <tr>
+              <td valign="middle" style="padding-right:10px;">
+                <span style="display:inline-block;background:#ffe320;color:#212121;font-weight:700;font-size:12px;padding:4px 10px;border-radius:6px;letter-spacing:0.3px;">${escapeHtml(c.candidateId)}</span>
+                <span style="font-size:17px;font-weight:700;color:#212121;margin-left:8px;vertical-align:middle;">${escapeHtml(c.name)}</span>
+              </td>
+              <td valign="middle" align="right" style="white-space:nowrap;">
+                <span style="display:inline-block;background:#212121;color:#ffe320;font-weight:700;font-size:12px;padding:4px 10px;border-radius:6px;">${expLabel}</span>
+              </td>
+            </tr>
+          </table>
+          <p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Specialty:</strong> ${escapeHtml(c.title || c.roleLabel || 'ServiceNow Specialist')} &nbsp;|&nbsp; <strong>Availability:</strong> ${escapeHtml(c.availability || 'On request')}</p>
+          <p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Modules:</strong> ${escapeHtml((c.modules || []).join(', ') || 'N/A')}</p>
+          <p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Location:</strong> ${escapeHtml(c.location || 'Remote')} &nbsp;|&nbsp; <strong>Shift:</strong> ${escapeHtml(c.workShift || 'Flexible')}</p>
+          ${c.certifications?.length ? `<p style="margin:4px 0;font-size:14px;color:#333333;"><strong>Certifications:</strong> ${escapeHtml(c.certifications.join(', '))}</p>` : ''}
+          ${c.summary ? `<p style="margin:10px 0 0;font-size:14px;color:#4a4a4a;line-height:1.5;">${escapeHtml(c.summary)}</p>` : ''}
           ${cvBlock}
         </div>`;
     })
@@ -192,21 +207,45 @@ export function buildCandidateEmailContent({
   const slotHtml =
     includeInterviewSlots && slotText
       ? `
-        <div style="border-left:4px solid #00a884;background:#eefaf6;padding:14px 16px;border-radius:6px;margin:18px 0;">
-          <h3 style="margin:0 0 8px;color:#0b4d3e;">Requested Interview Slot</h3>
-          <p style="margin:0;white-space:pre-line;color:#1b2a2f;">${escapeHtml(slotText)}</p>
-          <p style="margin:8px 0 0;font-size:13px;color:#4a5c63;">Our team will confirm this slot and share a calendar invite on this thread.</p>
+        <div style="border-left:4px solid #ffe320;background:#fff8cc;padding:14px 16px;border-radius:6px;margin:18px 0;">
+          <h3 style="margin:0 0 6px;color:#212121;font-size:15px;">Requested Interview Slot</h3>
+          <p style="margin:0;white-space:pre-line;color:#212121;font-size:14px;font-weight:600;">${escapeHtml(slotText)}</p>
+          <p style="margin:8px 0 0;font-size:13px;color:#4a4a4a;">Our team will confirm this slot and share a calendar invite on this thread.</p>
         </div>`
       : '';
 
+  const headerLogoCell = safeLogoUrl
+    ? `<td width="82" valign="middle" style="padding-right:14px;"><img src="${escapeHtml(safeLogoUrl)}" alt="EdgeExa" width="70" height="67" style="display:block;border:0;outline:none;text-decoration:none;" /></td>`
+    : '';
+
   const html = `
-    <div style="font-family:Arial,sans-serif;color:#111b21;max-width:680px;margin:0 auto;line-height:1.5;">
-      <h2 style="margin:0 0 8px;color:#007a5e;">EdgeExa — Candidate Profile${list.length > 1 ? 's' : ''}</h2>
-      <p style="margin:0 0 12px;">Please find the requested employee details and CV${list.length > 1 ? 's' : ''} below.</p>
-      ${groupName ? `<p style="margin:0 0 12px;font-size:13px;color:#555;">Group: <strong>${escapeHtml(groupName)}</strong></p>` : ''}
-      ${candidateHtmlBlocks}
-      ${slotHtml}
-      <p style="margin:20px 0 0;color:#444;">Best regards,<br/><strong>EdgeExa Team</strong></p>
+    <div style="background:#f7f7f5;padding:20px 12px;font-family:Arial,Helvetica,sans-serif;color:#212121;">
+      <div style="max-width:660px;margin:0 auto;background:#ffffff;border:1px solid #e2e2dc;border-radius:12px;overflow:hidden;">
+        <div style="height:6px;background:#212121;"></div>
+        <div style="height:4px;background:#ffe320;"></div>
+        <div style="padding:20px 24px 16px;border-bottom:1px solid #e2e2dc;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+            <tr>
+              ${headerLogoCell}
+              <td valign="middle" style="border-left:4px solid #ffe320;padding-left:14px;">
+                <h2 style="margin:0;font-size:22px;color:#212121;line-height:1.25;">Candidate Profile${list.length > 1 ? 's' : ''} &amp; Full CV${list.length > 1 ? 's' : ''}</h2>
+                <p style="margin:4px 0 0;font-size:13px;color:#616161;">EdgeExa &bull; Swiftly. Rightly.</p>
+              </td>
+            </tr>
+          </table>
+        </div>
+        <div style="padding:18px 24px 8px;">
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Hello,</p>
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Please find the requested candidate profile${list.length > 1 ? 's' : ''} and full CV${list.length > 1 ? 's' : ''} below.</p>
+          ${candidateHtmlBlocks}
+          ${slotHtml}
+          <p style="margin:20px 0 16px;font-size:14px;color:#333333;line-height:1.5;">Best regards,<br/><strong>EdgeExa Team</strong></p>
+        </div>
+        <div style="background:#212121;padding:12px 24px;text-align:center;">
+          <span style="color:#ffe320;font-weight:700;font-size:13px;">EdgeExa</span>
+          <span style="color:#d4d4ce;font-size:12px;"> &nbsp;&bull;&nbsp; Swiftly. Rightly.</span>
+        </div>
+      </div>
     </div>`;
 
   return {

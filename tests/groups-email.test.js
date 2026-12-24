@@ -38,8 +38,8 @@ describe('group 2-option flow & post-CV interview email flow', () => {
   it('opens dynamic 2-option GROUP_MENU with ServiceNow / Ivanti platform label', () => {
     const res = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
     assert.equal(res.nextSession.state, 'GROUP_MENU');
-    assert.match(res.replies[0].text, /Available ServiceNow Professionals/);
-    assert.match(res.replies[0].text, /2\. 🎯 \*Specific Need\*/);
+    assert.match(res.replies[0].text, /Available ServiceNow Professionals\* _\(bench snapshot\)_/);
+    assert.match(res.replies[0].text, /2\. 🎯 \*Specific Need\* _\(filter by modules, experience, or role\)_/);
 
     const mixed = [
       ...candidates,
@@ -47,6 +47,57 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     ];
     const mixedRes = handleBotMessage({ session: null, text: '@bot', candidates: mixed, config: groupConfig });
     assert.match(mixedRes.replies[0].text, /Available ServiceNow & Ivanti Professionals/);
+  });
+
+  it('shows short ID examples in snapshot caption and accepts bare numeric IDs safely', () => {
+    const listRes = handleBotMessage({
+      session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: '1',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(listRes.replies[0].type, 'full_list_image');
+    assert.match(listRes.replies[0].caption, /current bench snapshot of available \*ServiceNow\* professionals/i);
+    assert.doesNotMatch(listRes.replies[0].caption, /\(Test Group\)/);
+    assert.match(listRes.replies[0].caption, /e\.g\. \*101\* or \*101, 102\*/);
+    assert.match(listRes.replies[0].caption, /• Reply \*all\*$/m);
+
+    const single = handleBotMessage({
+      session: listRes.nextSession,
+      text: '101',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(single.nextSession.selectedCandidateIds, ['EMP-101']);
+
+    const pair = handleBotMessage({
+      session: listRes.nextSession,
+      text: '101, 102',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(pair.nextSession.selectedCandidateIds, ['EMP-101', 'EMP-102']);
+
+    const target = handleBotMessage({
+      session: {
+        ...pair.nextSession,
+        state: 'AWAITING_INTERVIEW_TARGET',
+        includeInterviewSlots: true,
+      },
+      text: '102',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(target.nextSession.emailTargetIds, ['EMP-102']);
+    assert.equal(target.nextSession.state, 'AWAITING_INTERVIEW_SLOT');
+
+    const wakeShort = handleBotMessage({
+      session: null,
+      text: 'edgeexa 103',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(wakeShort.nextSession.selectedCandidateIds, ['EMP-103']);
   });
 
   it('supports backtracking from EMP-103 to EMP-102 and scheduling for all or specific', () => {
@@ -86,7 +137,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(targetPrompt.nextSession.state, 'AWAITING_INTERVIEW_TARGET');
-    assert.match(targetPrompt.replies[0].text, /1\. All \(EMP-103, EMP-102\)/);
+    assert.match(targetPrompt.replies[0].text, /1\. \*All shortlisted\* \(EMP-103, EMP-102\)/);
 
     const pickOne = handleBotMessage({
       session: targetPrompt.nextSession,
@@ -195,6 +246,16 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(closed.nextSession.state, 'NEW');
+
+    assert.deepEqual(parseExtendCommand('abort session'), { action: 'close' });
+    const abortedByZero = handleBotMessage({
+      session: { state: 'AWAITING_EMAIL', requirement: {}, matchedCandidateIds: ['EMP-101'] },
+      text: '0',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(abortedByZero.nextSession.state, 'NEW');
+    assert.match(abortedByZero.replies[0].text, /Thank you for connecting/i);
   });
 
   it('preserves an active extended session timeout when the user continues chatting', () => {
@@ -255,7 +316,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(res.lead, null);
-    assert.match(res.replies[0].text, /No active profile found for \*EMP-103\*/);
+    assert.match(res.replies[0].text, /couldn't find an active profile for \*EMP-103\*/i);
 
     const emptyRes = handleBotMessage({
       session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
@@ -264,7 +325,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(emptyRes.nextSession.state, 'NEW');
-    assert.match(emptyRes.replies[0].text, /No active employee profiles/);
+    assert.match(emptyRes.replies[0].text, /no active profiles assigned/i);
   });
 
   it('captures user-provided interview slot before email and emits emailAction', () => {
@@ -353,7 +414,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(declined.nextSession.state, 'NEW');
-    assert.match(declined.replies[0].text, /Thank you for connecting with EdgeExa/i);
+    assert.match(declined.replies[0].text, /Thank you for connecting with \*?EdgeExa\*?/i);
   });
 });
 

@@ -58,7 +58,7 @@ describe('env validation', () => {
     assert.equal(cfg.showNameInSummary, true);
     assert.deepEqual(cfg.wakeWords, ['edgeexa', 'edgexa']);
     assert.equal(cfg.sessionTimeoutSeconds, 120);
-    assert.match(cfg.sessionTimeoutMessage, /Thank you for connecting with EdgeExa/i);
+    assert.match(cfg.sessionTimeoutMessage, /Thank you for connecting with \*?EdgeExa\*?/i);
     assert.equal(cfg.ephemeralSessionSecret, true);
     assert.ok(cfg.sessionSecret.length >= 64);
   });
