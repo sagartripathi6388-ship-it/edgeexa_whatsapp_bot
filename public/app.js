@@ -675,7 +675,9 @@
       warnings.push('Connect WhatsApp via QR to view and manage groups for that account.');
     }
     if (!data.mailerConfigured) {
-      warnings.push('Gmail SMTP is not configured yet (set SMTP_USER and SMTP_PASS in env to enable email delivery).');
+      warnings.push(
+        'Email sending is not configured yet (set GMAIL_BRIDGE_URL & GMAIL_BRIDGE_SECRET, or SMTP_USER & SMTP_PASS).',
+      );
     }
     if (data.fetchError) {
       warnings.push(`Could not refresh live groups: ${data.fetchError}`);
@@ -860,7 +862,8 @@
       spSelect.appendChild(noneOpt);
       for (const sp of state.spokespeople) {
         if (sp.active === false && String(sp._id) !== String(g.spokespersonId || '')) continue;
-        const opt = el('option', '', `${sp.name} (${sp.email})`);
+        const inactiveNote = sp.active === false ? ' [Inactive — falls back to client]' : '';
+        const opt = el('option', '', `${sp.name} (${sp.email})${inactiveNote}`);
         opt.value = String(sp._id);
         if (String(sp._id) === String(g.spokespersonId || '')) opt.selected = true;
         spSelect.appendChild(opt);
@@ -887,19 +890,27 @@
             .map((e) => e.trim())
             .filter(Boolean);
 
+          const nextPayload = {
+            name: g.name || '',
+            enabled: enabledCheckbox.checked,
+            replyMode: replyModeSelect.value,
+            showAllCandidates: scopeSelect.value === 'all',
+            assignedCandidateIds: selectedIds,
+            ccEmails,
+            spokespersonId: spSelect.value || null,
+          };
           await api(`/api/groups/${encodeURIComponent(g.jid)}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: g.name || '',
-              enabled: enabledCheckbox.checked,
-              replyMode: replyModeSelect.value,
-              showAllCandidates: scopeSelect.value === 'all',
-              assignedCandidateIds: selectedIds,
-              ccEmails,
-              spokespersonId: spSelect.value || null,
-            }),
+            body: JSON.stringify(nextPayload),
           });
+          // Sync in-memory group state so opening Edit on a spokesperson never shows stale checkboxes.
+          g.enabled = nextPayload.enabled;
+          g.replyMode = nextPayload.replyMode;
+          g.showAllCandidates = nextPayload.showAllCandidates;
+          g.assignedCandidateIds = [...selectedIds];
+          g.ccEmails = ccEmails;
+          g.spokespersonId = nextPayload.spokespersonId || '';
           unsavedBadge.classList.add('hidden');
           headUnsaved.classList.add('hidden');
           showToast(`Saved settings for ${g.name || g.jid}`);
@@ -1037,10 +1048,20 @@
 
       const detailParts = [];
       if (lead.groupName) detailParts.push(`Group: ${lead.groupName}`);
-      if (lead.email) detailParts.push(`Email: ${lead.email} (${lead.emailStatus || '—'})`);
+      if (lead.toEmails?.length) detailParts.push(`TO: ${lead.toEmails.join(', ')}`);
+      if (lead.email) detailParts.push(`Client Email: ${lead.email} (${lead.emailStatus || '—'})`);
+      if (lead.spokespersonEmail && (!lead.toEmails?.length || !lead.toEmails.includes(lead.spokespersonEmail))) {
+        detailParts.push(`Spokesperson: ${lead.spokespersonEmail}`);
+      }
       if (lead.preferredInterviewSlot) detailParts.push(`Slot: ${lead.preferredInterviewSlot}`);
+      if (typeof lead.wantsCalendarInvite === 'boolean') {
+        detailParts.push(`Calendar Invite: ${lead.wantsCalendarInvite ? 'Yes' : 'No'}`);
+      }
       if (lead.ccEmails?.length) detailParts.push(`CC: ${lead.ccEmails.join(', ')}`);
       if (lead.queryText) detailParts.push(`Query: ${lead.queryText}`);
+      if (lead.requirement?.platform) {
+        detailParts.push(`Platform: ${lead.requirement.platform}`);
+      }
       if (lead.requirement?.modules?.length) {
         detailParts.push(`Modules: ${lead.requirement.modules.join(', ')}`);
       }

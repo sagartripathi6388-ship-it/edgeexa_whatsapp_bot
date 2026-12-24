@@ -322,6 +322,8 @@ export function createCandidatesRouter() {
     let uploadedPdf = null;
     const oldPublicId = existing.cvImagePublicId;
     const oldPdfPublicId = existing.cvPdfPublicId;
+    const oldImageUrl = existing.cvImageUrl;
+    const oldPdfUrl = existing.cvPdfUrl;
 
     if (imageFile) {
       if (imageFile.size > MAX_IMAGE_BYTES) {
@@ -344,6 +346,8 @@ export function createCandidatesRouter() {
         logger.error({ err: err.message }, 'Cloudinary upload failed on update');
         return res.status(502).json({ error: 'Image upload to Cloudinary failed.' });
       }
+    } else if ('cvImageUrl' in data && data.cvImageUrl !== existing.cvImageUrl) {
+      data.cvImagePublicId = null;
     }
 
     if (pdfFile) {
@@ -375,9 +379,11 @@ export function createCandidatesRouter() {
         logger.error({ err: err.message }, 'Cloudinary PDF upload failed on update');
         return res.status(502).json({ error: 'PDF CV upload to Cloudinary failed.' });
       }
-    } else if ('cvPdfUrl' in data && data.cvPdfUrl === null) {
+    } else if ('cvPdfUrl' in data && data.cvPdfUrl !== existing.cvPdfUrl) {
       data.cvPdfPublicId = null;
-      data.cvPdfFilename = null;
+      if (!data.cvPdfFilename) {
+        data.cvPdfFilename = null;
+      }
     }
 
     Object.assign(existing, data);
@@ -397,15 +403,19 @@ export function createCandidatesRouter() {
       return res.status(500).json({ error: 'Failed to update candidate.' });
     }
 
-    // Only delete the previous Cloudinary assets if replaced by a different publicId or cleared.
-    if (uploaded?.publicId && oldPublicId && oldPublicId !== uploaded.publicId) {
-      await deleteImage(oldPublicId);
-    }
-    if (
+    // Delete previous Cloudinary assets if replaced by a different asset, replaced by an external URL, or cleared.
+    const replacedImage =
+      oldPublicId &&
+      ((uploaded?.publicId && oldPublicId !== uploaded.publicId) ||
+        (!uploaded && 'cvImageUrl' in data && data.cvImageUrl !== oldImageUrl));
+    const replacedPdf =
       oldPdfPublicId &&
       ((uploadedPdf?.publicId && oldPdfPublicId !== uploadedPdf.publicId) ||
-        (!uploadedPdf && data.cvPdfUrl === null))
-    ) {
+        (!uploadedPdf && 'cvPdfUrl' in data && data.cvPdfUrl !== oldPdfUrl));
+    if (replacedImage) {
+      await deleteImage(oldPublicId);
+    }
+    if (replacedPdf) {
       await deleteImage(oldPdfPublicId, { resourceType: 'raw' });
     }
 

@@ -67,6 +67,66 @@ export function computeReplyDelayMs(
   return textLen >= threshold ? longMs : shortMs;
 }
 
+function isPrivateOrReservedIpv4(ip) {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  return false;
+}
+
+function isPrivateOrReservedHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    return isPrivateOrReservedIpv4(host);
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    // IPv4-mapped IPv6 (dotted ::ffff:127.0.0.1 or hex ::ffff:7f00:1)
+    const v4MappedDotted = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (v4MappedDotted) return isPrivateOrReservedIpv4(v4MappedDotted[1]);
+    const v4MappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (v4MappedHex) {
+      const hi = parseInt(v4MappedHex[1], 16);
+      const lo = parseInt(v4MappedHex[2], 16);
+      return isPrivateOrReservedIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
+    if (/^(?:fc|fd)[0-9a-f]{2}:/.test(host)) return true; // unique local
+    if (/^fe[89ab][0-9a-f]:/.test(host)) return true; // link-local
+  }
+  return false;
+}
+
+function hasWord(text, pattern) {
+  return new RegExp(`\\b(?:${pattern})\\b`, 'i').test(text);
+}
+
+function isNegatedWord(text, pattern) {
+  return new RegExp(
+    `\\b(?:not|no|never|don'?t|dont|isn'?t|isnt|won'?t|wont|except|skip)\\b(?:\\s+\\w+){0,2}\\s+(?:${pattern})\\b`,
+    'i',
+  ).test(text);
+}
+
+function matchesPositiveKeyword(text, pattern) {
+  return hasWord(text, pattern) && !isNegatedWord(text, pattern);
+}
+
 export function isSafeHttpsUrl(value) {
   if (typeof value !== 'string' || !value.trim()) {
     return false;
@@ -74,8 +134,8 @@ export function isSafeHttpsUrl(value) {
   try {
     const url = new URL(value.trim());
     if (url.protocol !== 'https:') return false;
-    const host = url.hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+    if (url.username || url.password) return false;
+    if (isPrivateOrReservedHost(url.hostname)) return false;
     return true;
   } catch {
     return false;
@@ -832,6 +892,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
   const current = session?.state ? session : emptySession();
   const clean = normalizeText(text);
   const lower = clean.toLowerCase();
+  const menuChoice = lower.replace(/[.)]+$/, '').trim();
   const wakeWords =
     Array.isArray(config?.wakeWords) && config.wakeWords.length > 0
       ? config.wakeWords
@@ -858,10 +919,15 @@ export function handleBotMessage({ session, text, candidates, config }) {
   if (current.state !== 'NEW') {
     const allowBareMinutes =
       Boolean(current.warnedAt) && current.state !== 'AWAITING_SUPPORT_QUERY';
+    const allowBareZeroClose =
+      current.state !== 'MAIN_MENU' && current.state !== 'GROUP_MENU';
     const extendCmd =
-      parseExtendCommand(clean, { allowBareMinutes }) ||
+      parseExtendCommand(clean, { allowBareMinutes, allowBareZeroClose }) ||
       (!config?.isGroupSession && hasWakeWord
-        ? parseExtendCommand(stripWakePhrase(clean, wakeWords), { allowBareMinutes })
+        ? parseExtendCommand(stripWakePhrase(clean, wakeWords), {
+            allowBareMinutes,
+            allowBareZeroClose,
+          })
         : null);
     if (extendCmd?.action === 'extend') {
       const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
@@ -930,6 +996,23 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
   }
 
+  // Active group session + bare @bot mention (no extra text): gently re-show current step.
+  if (current.state !== 'NEW' && config?.isGroupSession && config?.groupTriggered && !clean) {
+    const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
+      includeImages: false,
+    });
+    const promptText = currentPromptReplies
+      .filter((r) => r.type === 'text' && r.text)
+      .map((r) => r.text)
+      .join('\n\n');
+    const header = "👋 I'm right here! Continuing where we left off:";
+    return {
+      nextSession: current,
+      replies: [{ type: 'text', text: promptText ? `${header}\n\n${promptText}` : header }],
+      lead: null,
+    };
+  }
+
   // Entry / wake-up handler (groups only set groupTriggered when explicitly @mentioned).
   if (
     current.state === 'NEW' ||
@@ -980,9 +1063,13 @@ export function handleBotMessage({ session, text, candidates, config }) {
   }
 
   // Direct employee ID lookup across active states (except slot/calendar/email/target/support).
-  const directRequestedIds = extractCandidateIds(clean, {
-    allowBareNumbers: current.state !== 'AWAITING_REQUIREMENT',
-  });
+  // In AWAITING_REQUIREMENT, allow bare numeric IDs only when they match an active candidate ID.
+  const activeIdSet = new Set(activeCandidates.map((c) => String(c.candidateId).toUpperCase()));
+  const rawDirectIds = extractCandidateIds(clean, { allowBareNumbers: true });
+  const directRequestedIds =
+    current.state === 'AWAITING_REQUIREMENT'
+      ? rawDirectIds.filter((id) => activeIdSet.has(id) || /\bEMP/i.test(clean) || /\b(?:employee|profile|candidate)\b/i.test(clean))
+      : rawDirectIds;
   if (
     current.state !== 'AWAITING_SUPPORT_QUERY' &&
     current.state !== 'AWAITING_INTERVIEW_TARGET' &&
@@ -1026,12 +1113,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
   // Group 1st Welcome Menu
   if (current.state === 'GROUP_MENU') {
     if (
-      lower === '1' ||
-      lower.includes('full') ||
-      lower.includes('list') ||
-      lower.includes('snapshot') ||
-      lower.includes('available') ||
-      lower === 'all'
+      menuChoice === '1' ||
+      /^(?:all|full(?:\s+list)?|list|snapshot|snapshots|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+snapshot|\s+list)?)$/i.test(
+        lower,
+      )
     ) {
       if (activeCandidates.length === 0) {
         return {
@@ -1053,13 +1138,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
 
     if (
-      lower === '2' ||
-      lower.includes('specific') ||
-      lower.includes('requirement') ||
-      lower.includes('need') ||
-      lower.includes('search') ||
-      lower.includes('filter') ||
-      lower.includes('explore')
+      menuChoice === '2' ||
+      /^(?:specific(?:\s+requirement|\s+need|\s+profile)?|requirement|need|search|filter|explore)$/i.test(
+        lower,
+      )
     ) {
       return {
         nextSession: {
@@ -1081,7 +1163,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // DM 1st Welcome Menu
   if (current.state === 'MAIN_MENU') {
-    if (lower === '1' || lower.includes('explore') || lower.includes('profile')) {
+    if (menuChoice === '1' || matchesPositiveKeyword(lower, 'explore|profile|profiles')) {
       return {
         nextSession: {
           ...emptySession(),
@@ -1093,7 +1175,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
     }
 
-    if (lower === '2' || lower.includes('contact')) {
+    if (menuChoice === '2' || matchesPositiveKeyword(lower, 'contact|representative')) {
       return {
         nextSession: emptySession(),
         replies: [{ type: 'text', text: buildContactUsText(config.rep, primaryWakeWord, config) }],
@@ -1106,7 +1188,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
     }
 
-    if (lower === '3' || lower.includes('help') || lower.includes('support')) {
+    if (menuChoice === '3' || matchesPositiveKeyword(lower, 'help|support')) {
       return {
         nextSession: {
           ...emptySession(),
@@ -1213,11 +1295,8 @@ export function handleBotMessage({ session, text, candidates, config }) {
   // After snapshot PNG
   if (current.state === 'AWAITING_NEXT_ACTION') {
     if (
-      lower === '2' ||
-      lower.includes('specific') ||
-      lower.includes('requirement') ||
-      lower.includes('need') ||
-      lower.includes('refine')
+      menuChoice === '2' ||
+      /^(?:specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(lower)
     ) {
       return {
         nextSession: {
@@ -1230,7 +1309,12 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
     }
 
-    if (lower === '1' || lower === 'all' || lower.includes('request cv') || lower.includes('cv')) {
+    if (
+      menuChoice === '1' ||
+      /^(?:all|send\s+all|show\s+all|get\s+all|request\s+cv|all\s+cv|all\s+profiles?|all\s+snapshots?|cv)$/i.test(
+        lower,
+      )
+    ) {
       const allowedIds = (current.matchedCandidateIds || []).map((id) => id.toUpperCase());
       if (allowedIds.length === 0) {
         return {
@@ -1288,7 +1372,16 @@ export function handleBotMessage({ session, text, candidates, config }) {
         : current.matchedCandidateIds || [];
     const matchedIds = Array.isArray(current.matchedCandidateIds) ? current.matchedCandidateIds : [];
 
-    if (lower === '1' || lower.includes('yes') || lower.includes('schedule') || lower.includes('interview')) {
+    const wantsClose =
+      (matchedIds.length > 0 && menuChoice === '4') ||
+      (matchedIds.length === 0 && menuChoice === '3') ||
+      /\b(?:no|nope|nah|done|cancel|thanks|thank you|not now|not interested|later|skip)\b/i.test(lower);
+
+    if (
+      !wantsClose &&
+      (menuChoice === '1' ||
+        matchesPositiveKeyword(lower, 'yes|schedule|interview'))
+    ) {
       if (selectedIds.length > 1) {
         return {
           nextSession: {
@@ -1309,7 +1402,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
       });
     }
 
-    if (lower === '2' || lower.includes('email') || lower.includes('only')) {
+    if (
+      !wantsClose &&
+      (menuChoice === '2' || matchesPositiveKeyword(lower, 'email|only'))
+    ) {
       if (selectedIds.length > 1) {
         return {
           nextSession: {
@@ -1332,7 +1428,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     if (
       matchedIds.length > 0 &&
-      (lower === '3' || lower.includes('another') || lower.includes('list') || lower.includes('explore'))
+      (menuChoice === '3' || matchesPositiveKeyword(lower, 'another|list|explore'))
     ) {
       const candidateMap = new Map(activeCandidates.map((c) => [c.candidateId.toUpperCase(), c]));
       const listToShow = matchedIds.map((id) => candidateMap.get(id.toUpperCase())).filter(Boolean);
@@ -1364,16 +1460,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
     }
 
-    const isCloseChoice =
-      (matchedIds.length > 0 && lower === '4') ||
-      (matchedIds.length === 0 && lower === '3') ||
-      lower.includes('no') ||
-      lower.includes('nope') ||
-      lower.includes('done') ||
-      lower.includes('cancel') ||
-      lower.includes('thanks') ||
-      lower.includes('thank you');
-    if (isCloseChoice) {
+    if (wantsClose) {
       return {
         nextSession: emptySession(),
         replies: [{ type: 'text', text: buildClosingFooter(primaryWakeWord, config) }],
@@ -1396,7 +1483,30 @@ export function handleBotMessage({ session, text, candidates, config }) {
         : current.matchedCandidateIds || [];
     const poolSet = new Set(poolIds.map((id) => id.toUpperCase()));
 
-    if (lower === '1' || lower === 'all' || lower.includes('all')) {
+    const mentionsAllNegated = isNegatedWord(lower, 'all');
+    const explicitChosenIds = extractCandidateIds(clean, { allowBareNumbers: true }).filter((id) =>
+      poolSet.has(id),
+    );
+    const inlinePoolIds = [];
+    if (explicitChosenIds.length === 0) {
+      for (const m of clean.matchAll(/\b(\d{3,6})\b/g)) {
+        const candidateId = `EMP-${m[1]}`;
+        if (poolSet.has(candidateId) && !inlinePoolIds.includes(candidateId)) {
+          inlinePoolIds.push(candidateId);
+        }
+      }
+    }
+    const chosenIds = explicitChosenIds.length > 0 ? explicitChosenIds : inlinePoolIds;
+    if (chosenIds.length > 0 && (mentionsAllNegated || !matchesPositiveKeyword(lower, 'all'))) {
+      return startEmailOrSlotFlow({
+        current,
+        targetIds: chosenIds,
+        includeInterviewSlots: Boolean(current.includeInterviewSlots),
+        savedClientEmail: config?.savedClientEmail || '',
+      });
+    }
+
+    if (menuChoice === '1' || menuChoice === 'all' || matchesPositiveKeyword(lower, 'all')) {
       return startEmailOrSlotFlow({
         current,
         targetIds: poolIds,
@@ -1405,9 +1515,6 @@ export function handleBotMessage({ session, text, candidates, config }) {
       });
     }
 
-    const chosenIds = extractCandidateIds(clean, { allowBareNumbers: true }).filter((id) =>
-      poolSet.has(id),
-    );
     if (chosenIds.length > 0) {
       return startEmailOrSlotFlow({
         current,
@@ -1482,10 +1589,15 @@ export function handleBotMessage({ session, text, candidates, config }) {
   // Calendar invite preference (Yes / No)
   if (current.state === 'AWAITING_CALENDAR_INVITE') {
     let wantsCalendarInvite = null;
-    if (lower === '1' || lower === 'yes' || lower === 'y' || lower.includes('yes')) {
-      wantsCalendarInvite = true;
-    } else if (lower === '2' || lower === 'no' || lower === 'n' || lower.includes('no')) {
-      wantsCalendarInvite = false;
+    const isAmbiguous =
+      /\b(?:do not know|don'?t know|not sure|maybe)\b/i.test(lower) ||
+      (hasWord(lower, 'yes|yeah|yep') && hasWord(lower, 'no|nope|nah'));
+    if (!isAmbiguous) {
+      if (menuChoice === '1' || /^(?:y|yes|yeah|yep|sure|ok|okay|please|yes please)$/i.test(lower) || matchesPositiveKeyword(lower, 'yes|yeah|yep|sure')) {
+        wantsCalendarInvite = true;
+      } else if (menuChoice === '2' || /^(?:n|no|nope|nah|skip|no thanks|not needed)$/i.test(lower) || hasWord(lower, 'no|nope|nah')) {
+        wantsCalendarInvite = false;
+      }
     }
 
     if (wantsCalendarInvite === null) {
@@ -1620,15 +1732,50 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     let extraEmails = [];
     if (!isSkip) {
-      const parsedEmails = extractEmails(clean).filter((e) => e !== clientEmail);
-      if (parsedEmails.length === 0) {
+      const allExtracted = extractEmails(clean);
+      const validSet = new Set(allExtracted);
+      const rawAtTokens = (clean.match(/[^\s,;]+@[^\s,;]+/g) || []).map((t) =>
+        t.replace(/^[<(]+|[>).,:;]+$/g, '').toLowerCase(),
+      );
+      const invalidAtTokens = rawAtTokens.filter((t) => !validSet.has(t));
+      // Also flag comma-separated non-email fragments when user tried to provide a list.
+      const commaParts = clean
+        .split(/[,;]+/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const badCommaParts =
+        commaParts.length > 1
+          ? commaParts.filter((part) => extractEmails(part).length === 0)
+          : [];
+      const badTokens = [...new Set([...invalidAtTokens, ...badCommaParts])];
+
+      if (badTokens.length > 0) {
         return {
           nextSession: current,
           replies: [
             {
               type: 'text',
               text: withNav(
-                '⚠️ Please enter valid email address(es) separated by commas, or reply *skip* / *no*.',
+                `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease re-enter valid email address(es) separated by commas, or reply *skip* / *no*.`,
+              ),
+            },
+          ],
+          lead: null,
+        };
+      }
+
+      const parsedEmails = allExtracted.filter((e) => e !== clientEmail);
+      if (parsedEmails.length === 0) {
+        const onlySelf = allExtracted.length > 0 && allExtracted.every((e) => e === clientEmail);
+        return {
+          nextSession: current,
+          replies: [
+            {
+              type: 'text',
+              text: withNav(
+                onlySelf
+                  ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or reply *skip* / *no*.`
+                  : '⚠️ Please enter valid email address(es) separated by commas, or reply *skip* / *no*.',
               ),
             },
           ],

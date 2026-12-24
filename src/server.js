@@ -47,6 +47,9 @@ async function bootstrap() {
 
   const app = express();
   app.disable('x-powered-by');
+  if (config.nodeEnv === 'production') {
+    app.set('trust proxy', 1);
+  }
   app.use(express.json({ limit: '1mb' }));
 
   // Baseline security headers

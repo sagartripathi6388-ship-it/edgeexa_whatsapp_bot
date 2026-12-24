@@ -30,13 +30,35 @@ const KNOWN_PLATFORMS = [
   { label: 'Ivanti', pattern: /\bivant[iy]\b/i },
 ];
 
-export function extractPlatform(text) {
+const ROLE_MODIFIERS = new Set([
+  'senior',
+  'sr',
+  'junior',
+  'jr',
+  'principal',
+  'staff',
+  'chief',
+  'associate',
+  'mid',
+  'mid-level',
+  'technical',
+  'functional',
+]);
+
+export function extractPlatforms(text) {
   const clean = normalizeText(text);
-  if (!clean) return '';
+  if (!clean) return [];
+  const found = [];
   for (const p of KNOWN_PLATFORMS) {
-    if (p.pattern.test(clean)) return p.label;
+    if (p.pattern.test(clean) && !found.includes(p.label)) {
+      found.push(p.label);
+    }
   }
-  return '';
+  return found;
+}
+
+export function extractPlatform(text) {
+  return extractPlatforms(text).join(' & ');
 }
 
 /**
@@ -47,7 +69,10 @@ export function extractPlatform(text) {
  * - Bare "5" / "10" accepted only when allowBareMinutes=true (after 1-min expiry warning)
  * - "close", "end", "stop", "exit" -> { action: 'close' }
  */
-export function parseExtendCommand(text, { allowBareMinutes = false } = {}) {
+export function parseExtendCommand(
+  text,
+  { allowBareMinutes = false, allowBareZeroClose = false } = {},
+) {
   const clean = normalizeText(text)
     .toLowerCase()
     .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
@@ -60,7 +85,10 @@ export function parseExtendCommand(text, { allowBareMinutes = false } = {}) {
     .trim();
   if (!clean) return null;
 
-  if (/^(?:close|close now|end|end session|abort|abort session|cancel session|stop|exit|bye)$/.test(clean)) {
+  if (
+    (allowBareZeroClose && clean === '0') ||
+    /^(?:close|close now|end|end session|abort|abort session|cancel session|stop|exit|bye)$/.test(clean)
+  ) {
     return { action: 'close' };
   }
 
@@ -145,19 +173,37 @@ export function isGreetingOrReset(text) {
 }
 
 const BUILTIN_MODULE_ALIASES = [
+  'ITOM Visibility',
+  'ITOM Health',
+  'Service Mapping',
+  'Event Management',
+  'Flow Designer',
+  'IntegrationHub',
+  'Integration Hub',
+  'Virtual Agent',
+  'Performance Analytics',
+  'App Engine',
   'Now Assist',
   'Discovery',
   'SecOps',
+  'AIOps',
+  'ITOM',
   'ITSM',
   'ITAM',
+  'ITBM',
   'CMDB',
   'CSDM',
   'HRSD',
+  'SPM',
   'IRM',
   'GRC',
   'SAM',
   'HAM',
   'CSM',
+  'SLM',
+  'UEM',
+  'Neurons',
+  'ISM',
 ];
 
 function escapeRegex(value) {
@@ -242,14 +288,46 @@ function extractKnownModules(text, knownModules = []) {
   return matches.sort((a, b) => a.index - b.index).map((m) => m.label);
 }
 
-function extractKnownRole(text) {
-  for (const roleWord of KNOWN_ROLE_KEYWORDS) {
-    const regex = new RegExp(`\\b${escapeRegex(roleWord)}\\b`, 'i');
-    if (regex.test(text)) {
-      return roleWord;
+function extractRolePhrase(text) {
+  const words = normalizeText(text).split(/\s+/).filter(Boolean);
+  for (let i = 0; i < words.length; i += 1) {
+    const cleanWord = words[i].toLowerCase().replace(/[^a-z0-9-]/g, '');
+    if (!KNOWN_ROLE_KEYWORDS.includes(cleanWord)) continue;
+    let start = i;
+    while (start > 0) {
+      const prevClean = words[start - 1].toLowerCase().replace(/[^a-z0-9-]/g, '');
+      if (ROLE_MODIFIERS.has(prevClean) || KNOWN_ROLE_KEYWORDS.includes(prevClean)) {
+        start -= 1;
+      } else {
+        break;
+      }
     }
+    return {
+      role: words.slice(start, i + 1).join(' '),
+      remainder: [...words.slice(0, start), ...words.slice(i + 1)].join(' '),
+    };
   }
-  return '';
+  return { role: '', remainder: text };
+}
+
+function isConversationalQuestion(raw) {
+  const clean = normalizeText(raw).toLowerCase();
+  if (!clean) return false;
+  if (
+    /^(?:ok|okay|k|kk|yes|yeah|yep|yup|no|nope|nah|hmm+|hm+|sure|done|wait|checking|cool|great|nice|fine|good|thanks|thank you|ty|thx|call me|busy|later|one min|one sec|hold on|lol|haha+)$/.test(
+      clean,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:how\s+(?:much|many|are|is|do|did|can|could|should)|who\s+|why\s+|when\s+|where\s+|did\s+you|can\s+you|could\s+you|please\s+test|pls\s+test|pls\s+do|please\s+do|have\s+you|are\s+you|is\s+it|is\s+this|you\s+asked|not\s+appropriate|don'?t\s+involve)\b/.test(
+      clean,
+    )
+  ) {
+    return true;
+  }
+  return clean.endsWith('?') && clean.split(/\s+/).length >= 3;
 }
 
 function splitTokens(raw) {
@@ -355,16 +433,19 @@ export function parseRequirementInput(input, { knownModules = [], knownOnly = fa
     modules = splitTokens(modulesRaw);
   } else if (!foundStructured) {
     const matchedKnown = extractKnownModules(raw, knownModules);
+    if (!foundStructured && isConversationalQuestion(raw)) {
+      return null;
+    }
     if (matchedKnown.length > 0) {
       modules = matchedKnown;
       if (!role) {
-        role = extractKnownRole(raw);
+        role = extractRolePhrase(raw).role;
       }
     } else if (knownOnly) {
       if (experienceMin === null && !platform) {
         return null;
       }
-      role = extractKnownRole(raw);
+      role = extractRolePhrase(raw).role;
     } else {
       // Strip the matched experience fragment before tokenizing unknown/custom modules.
       let remainder = raw;
@@ -374,12 +455,17 @@ export function parseRequirementInput(input, { knownModules = [], knownOnly = fa
 
       for (const token of splitTokens(remainder)) {
         const lower = token.toLowerCase();
-        if (!role && KNOWN_ROLE_KEYWORDS.some((rk) => lower === rk || lower.endsWith(` ${rk}`))) {
-          role = token;
+        if (NOISE_WORDS.has(lower)) {
           continue;
         }
 
-        if (NOISE_WORDS.has(lower)) {
+        const roleSplit = extractRolePhrase(token);
+        if (!role && roleSplit.role) {
+          role = roleSplit.role;
+          const leftover = stripEdgeNoiseWords(roleSplit.remainder.replace(/\s+/g, ' ').trim());
+          if (leftover.length >= 2) {
+            modules.push(leftover);
+          }
           continue;
         }
 
@@ -423,10 +509,11 @@ export function parseRequirementInput(input, { knownModules = [], knownOnly = fa
 export function extractCandidateIds(text, { allowBareNumbers = false } = {}) {
   const clean = normalizeText(text);
   const upper = clean.toUpperCase();
-  const pattern = /\bEMP(?:[\s\-–—](?=[A-Z0-9]*\d)([A-Z0-9]{2,12})|(\d{2,6}))\b/g;
   const ids = [];
   const seen = new Set();
-  for (const match of upper.matchAll(pattern)) {
+
+  const explicitPattern = /\bEMP(?:[\s\-–—](?=[A-Z0-9]*\d)([A-Z0-9]{2,12})|(\d{2,6}))\b/g;
+  for (const match of upper.matchAll(explicitPattern)) {
     const suffix = match[1] || match[2];
     if (!suffix) continue;
     const normalized = `EMP-${suffix}`;
@@ -435,13 +522,28 @@ export function extractCandidateIds(text, { allowBareNumbers = false } = {}) {
       ids.push(normalized);
     }
   }
+
+  if (ids.length === 0) {
+    const contextualPattern = /\b(?:EMPLOYEE|PROFILE|CANDIDATE)\s*(?:ID|NO|NUMBER|#)?\s*[:#-]?\s*(\d{2,6})\b/g;
+    for (const match of upper.matchAll(contextualPattern)) {
+      const normalized = `EMP-${match[1]}`;
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        ids.push(normalized);
+      }
+    }
+  }
+
   if (
     ids.length === 0 &&
     allowBareNumbers &&
     /^\d{3,6}(?:(?:\s*[,;/&]\s*|\s+and\s+|\s+)\d{3,6})*$/i.test(clean)
   ) {
     for (const numMatch of clean.matchAll(/\d{3,6}/g)) {
-      const normalized = `EMP-${numMatch[0]}`;
+      const rawNum = numMatch[0];
+      // Avoid interpreting a bare calendar year (e.g. "2026") as an employee ID.
+      if (/^(?:19|20)\d{2}$/.test(rawNum)) continue;
+      const normalized = `EMP-${rawNum}`;
       if (!seen.has(normalized)) {
         seen.add(normalized);
         ids.push(normalized);
@@ -492,9 +594,16 @@ export function extractEmails(text) {
   return unique;
 }
 
+function looksLikeCompleteSlot(part) {
+  return /\b(?:am|pm|morning|afternoon|evening|night|noon|ist|utc|gmt|est|pst|cst|mst|cet)\b|\d{1,2}:\d{2}/i.test(
+    part,
+  );
+}
+
 /**
  * Splits a user's interview slot message into distinct slot strings.
- * Avoids splitting on commas inside a single date/time (e.g. "24 Dec, 11 AM - 1 PM").
+ * Avoids splitting on commas inside a single date/time (e.g. "24 Dec, 11 AM - 1 PM"),
+ * while still handling comma-separated complete slots (e.g. "Tomorrow morning, Friday evening").
  */
 export function parseInterviewSlots(text) {
   const normalized = String(text ?? '')
@@ -503,10 +612,30 @@ export function parseInterviewSlots(text) {
     .trim();
   if (!normalized) return [];
 
-  // Split on newlines, semicolons, pipes, "or", "&", or inline numbered markers ("1.", "2)", etc.)
-  const rawParts = normalized
+  // Split on newlines, semicolons, pipes, "or", "&", "and", or inline numbered markers ("1.", "2)").
+  let rawParts = normalized
     .replace(/(?:^|\s)[1-9][.)]\s+/g, '\n')
     .split(/\n+|;+|\|+|\s+(?:or|&|and)\s+/i);
+
+  // If still a single chunk with commas, split on commas only when every chunk looks like its own slot,
+  // or pair date+time chunks like "25 Dec, 10 AM, 26 Dec, 2 PM".
+  if (rawParts.length === 1 && rawParts[0].includes(',')) {
+    const commaParts = rawParts[0]
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (commaParts.length >= 2 && commaParts.every((p) => looksLikeCompleteSlot(p))) {
+      rawParts = commaParts;
+    } else if (commaParts.length >= 4 && commaParts.length % 2 === 0) {
+      const paired = [];
+      for (let i = 0; i < commaParts.length; i += 2) {
+        paired.push(`${commaParts[i]}, ${commaParts[i + 1]}`);
+      }
+      if (paired.every((p) => looksLikeCompleteSlot(p))) {
+        rawParts = paired;
+      }
+    }
+  }
 
   const slots = [];
   const seen = new Set();

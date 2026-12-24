@@ -3,6 +3,7 @@ import { isSafeHttpsUrl } from '../bot/flow.js';
 import { logger } from '../config/logger.js';
 
 const MAX_CV_FETCH_BYTES = 10 * 1024 * 1024;
+const MAX_FETCH_REDIRECTS = 3;
 const CV_FETCH_TIMEOUT_MS = 12_000;
 const BRIDGE_TIMEOUT_MS = 25_000;
 const EDGEEXA_LOGO_URL =
@@ -120,8 +121,26 @@ export function isMailerConfigured() {
 }
 
 async function fetchUrlBuffer(url, maxBytes) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(CV_FETCH_TIMEOUT_MS) });
-  if (!res.ok) return null;
+  let currentUrl = String(url || '').trim();
+  let res = null;
+  for (let hop = 0; hop <= MAX_FETCH_REDIRECTS; hop += 1) {
+    if (!isSafeHttpsUrl(currentUrl)) {
+      logger.warn({ url: currentUrl }, 'Blocked unsafe CV fetch target');
+      return null;
+    }
+    res = await fetch(currentUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(CV_FETCH_TIMEOUT_MS),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location || hop === MAX_FETCH_REDIRECTS) return null;
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    break;
+  }
+  if (!res || !res.ok) return null;
   const contentLength = Number(res.headers.get('content-length') || 0);
   if (contentLength > maxBytes) return null;
   const arrayBuf = await res.arrayBuffer();
@@ -236,10 +255,10 @@ export function buildCandidateEmailContent({
     );
   }
 
-  if (includeInterviewSlots && slotText) {
+  if (includeInterviewSlots && (slotText || calendarLabel)) {
     textParts.push(
-      'Preferred Interview Slots (provided by requester):',
-      slotText,
+      slotText ? 'Preferred Interview Slots (provided by requester):' : '',
+      slotText || '',
       calendarLabel ? `Calendar Invite Requested: ${calendarLabel}` : '',
       'Our team will confirm a slot and coordinate next steps on this thread.',
       '',
@@ -373,6 +392,7 @@ export async function sendCandidateProfileEmail({
 
   const attachments = [];
   const attachmentCids = new Map();
+  const failedPdfIds = [];
   for (const c of candidates) {
     const cid = `${String(c.candidateId || 'cv').toLowerCase().replace(/[^a-z0-9]/g, '')}@edgeexa`;
     const att = await fetchCvAttachment(c, cid);
@@ -381,6 +401,8 @@ export async function sendCandidateProfileEmail({
       if (att.kind === 'image' && !bridgeConfig) {
         attachmentCids.set(String(c.candidateId).toUpperCase(), cid);
       }
+    } else if (isSafeHttpsUrl(c.cvPdfUrl)) {
+      failedPdfIds.push(String(c.candidateId).toUpperCase());
     }
   }
 
@@ -426,10 +448,10 @@ export async function sendCandidateProfileEmail({
         { to: routed.to, ccCount: routed.cc.length, attachmentCount: attachments.length, via: 'apps-script' },
         'Sent candidate email',
       );
-      return { status: 'SENT', toEmails: [routed.to], ccEmails: routed.cc };
+      return { status: 'SENT', toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
     } catch (err) {
       logger.error({ err: err.message, to: routed.to, via: 'apps-script' }, 'Failed to send candidate email');
-      return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc };
+      return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
     }
   }
 
@@ -447,9 +469,9 @@ export async function sendCandidateProfileEmail({
       { to: routed.to, ccCount: routed.cc.length, messageId: info.messageId, via: 'smtp' },
       'Sent candidate email',
     );
-    return { status: 'SENT', messageId: info.messageId, toEmails: [routed.to], ccEmails: routed.cc };
+    return { status: 'SENT', messageId: info.messageId, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
   } catch (err) {
     logger.error({ err: err.message, to: routed.to, via: 'smtp' }, 'Failed to send candidate email');
-    return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc };
+    return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
   }
 }

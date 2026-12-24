@@ -22,9 +22,9 @@ const spokespersonSchema = z.object({
     .optional(),
 });
 
-async function syncSpokespersonGroups({ spokespersonId, groupJids, botManager }) {
+async function validateGroupAttachment({ groupJids, botManager }) {
   if (!Array.isArray(groupJids)) {
-    return;
+    return null;
   }
   const waStatus = botManager?.getStatus?.();
   const ownerPhone = waStatus?.connectedUser?.phone || '';
@@ -37,6 +37,14 @@ async function syncSpokespersonGroups({ spokespersonId, groupJids, botManager })
   if (invalid.length > 0) {
     throw Object.assign(new Error('One or more selected group JIDs are invalid.'), { status: 400 });
   }
+  return { ownerPhone, cleanJids };
+}
+
+async function syncSpokespersonGroups({ spokespersonId, validated, botManager }) {
+  if (!validated) {
+    return;
+  }
+  const { ownerPhone, cleanJids } = validated;
 
   // Look up live names so newly-linked GroupConfig docs keep human-readable names.
   let liveNameMap = new Map();
@@ -86,13 +94,15 @@ export function createSpokespeopleRouter(botManager) {
   router.get('/', async (req, res) => {
     const waStatus = botManager?.getStatus?.();
     const ownerPhone = waStatus?.status === 'connected' ? waStatus?.connectedUser?.phone || '' : '';
-    const groupFilter = ownerPhone
-      ? { spokespersonId: { $ne: null }, ownerPhone }
-      : { spokespersonId: { $ne: null } };
 
+    // Never expose group names belonging to another WhatsApp account while offline.
     const [spokespeople, attachedGroups] = await Promise.all([
       Spokesperson.find().sort({ name: 1 }).lean(),
-      GroupConfig.find(groupFilter).select('jid name spokespersonId ownerPhone').lean(),
+      ownerPhone
+        ? GroupConfig.find({ spokespersonId: { $ne: null }, ownerPhone })
+            .select('jid name spokespersonId ownerPhone')
+            .lean()
+        : Promise.resolve([]),
     ]);
 
     const groupsBySp = new Map();
@@ -131,12 +141,14 @@ export function createSpokespeopleRouter(botManager) {
 
     const { groupJids, ...fields } = parsed.data;
     try {
+      // Validate group attachments BEFORE creating the spokesperson so failures don't leave partial records.
+      const validated = await validateGroupAttachment({ groupJids, botManager });
       const created = await Spokesperson.create(fields);
-      if (Array.isArray(groupJids)) {
+      if (validated) {
         try {
           await syncSpokespersonGroups({
             spokespersonId: created._id,
-            groupJids,
+            validated,
             botManager,
           });
         } catch (syncErr) {
@@ -149,6 +161,9 @@ export function createSpokespeopleRouter(botManager) {
       }
       return res.status(201).json({ spokesperson: created });
     } catch (err) {
+      if (err?.status) {
+        return res.status(err.status).json({ error: err.message });
+      }
       if (err?.code === 11000) {
         return res.status(409).json({ error: `A spokesperson with email ${fields.email} already exists.` });
       }
@@ -172,6 +187,7 @@ export function createSpokespeopleRouter(botManager) {
 
     const { groupJids, ...fields } = parsed.data;
     try {
+      const validated = await validateGroupAttachment({ groupJids, botManager });
       const updated = await Spokesperson.findByIdAndUpdate(
         id,
         { $set: fields },
@@ -180,10 +196,10 @@ export function createSpokespeopleRouter(botManager) {
       if (!updated) {
         return res.status(404).json({ error: 'Spokesperson not found.' });
       }
-      if (Array.isArray(groupJids)) {
+      if (validated) {
         await syncSpokespersonGroups({
           spokespersonId: updated._id,
-          groupJids,
+          validated,
           botManager,
         });
       }

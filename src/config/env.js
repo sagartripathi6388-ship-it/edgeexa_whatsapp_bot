@@ -61,6 +61,13 @@ export function loadEnv(source = process.env) {
     throw new Error('SESSION_SECRET must be set (at least 32 characters) when NODE_ENV=production.');
   }
 
+  if (Boolean(data.GMAIL_BRIDGE_URL) !== Boolean(data.GMAIL_BRIDGE_SECRET)) {
+    throw new Error('Set both GMAIL_BRIDGE_URL and GMAIL_BRIDGE_SECRET together (or leave both empty).');
+  }
+  if (data.GMAIL_BRIDGE_URL && !data.GMAIL_BRIDGE_URL.startsWith('https://')) {
+    throw new Error('GMAIL_BRIDGE_URL must use https://.');
+  }
+
   // Generate an ephemeral CSPRNG secret in non-production when SESSION_SECRET is unset
   // (sessions invalidate cleanly on restart rather than using a hardcoded weak secret).
   const sessionSecret = data.SESSION_SECRET || crypto.randomBytes(32).toString('hex');

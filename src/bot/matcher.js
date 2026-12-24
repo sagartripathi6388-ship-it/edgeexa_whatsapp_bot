@@ -25,6 +25,21 @@ function getCertSearchTerms(moduleNorm) {
   return CERT_ALIAS_MAP[moduleNorm] || [moduleNorm];
 }
 
+const ROLE_MODIFIERS = new Set([
+  'senior',
+  'sr',
+  'junior',
+  'jr',
+  'principal',
+  'staff',
+  'chief',
+  'associate',
+  'mid',
+  'mid-level',
+  'technical',
+  'functional',
+]);
+
 function hasRoleAffinity(candidate, roleLower) {
   if (!roleLower) return false;
   const haystack = [
@@ -35,7 +50,19 @@ function hasRoleAffinity(candidate, roleLower) {
     .join(' ')
     .toLowerCase();
 
-  return haystack.includes(roleLower);
+  if (haystack.includes(roleLower)) {
+    return true;
+  }
+
+  // Fallback for modified role phrases like "senior developer": match the core role keyword.
+  const coreTokens = roleLower
+    .split(/\s+/)
+    .map((t) => t.replace(/[^a-z0-9-]/g, ''))
+    .filter((t) => t.length >= 3 && !ROLE_MODIFIERS.has(t));
+  if (coreTokens.length === 0) {
+    return false;
+  }
+  return coreTokens.every((token) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(haystack));
 }
 
 /**
@@ -49,7 +76,10 @@ export function matchCandidates(candidates, requirement, { limit = 5 } = {}) {
   );
 
   const reqModules = (requirement?.modules || []).map((m) => m.trim().toLowerCase()).filter(Boolean);
-  const reqPlatform = (requirement?.platform || '').trim().toLowerCase();
+  const reqPlatforms = (requirement?.platform || '')
+    .split(/\s*[&,]\s*/)
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
   const reqMin = requirement?.experienceMin ?? null;
   const reqMax = requirement?.experienceMax ?? null;
   const roleLower = (requirement?.role || '').trim().toLowerCase();
@@ -59,11 +89,11 @@ export function matchCandidates(candidates, requirement, { limit = 5 } = {}) {
   const certPool = [];
 
   for (const candidate of activeCandidates) {
-    if (reqPlatform) {
+    if (reqPlatforms.length > 0) {
       const candPlatform = (candidate.platformNormalized || candidate.platform || 'servicenow')
         .trim()
         .toLowerCase();
-      if (candPlatform !== reqPlatform && !candPlatform.includes(reqPlatform)) {
+      if (!reqPlatforms.some((rp) => candPlatform === rp || candPlatform.includes(rp))) {
         continue;
       }
     }
@@ -78,9 +108,15 @@ export function matchCandidates(candidates, requirement, { limit = 5 } = {}) {
     ).map((m) => String(m).trim().toLowerCase());
 
     const candCerts = (candidate.certifications || []).join(' ').toLowerCase();
-    const roleBonus = hasRoleAffinity(candidate, roleLower) ? 0.5 : 0;
+    const roleMatches = hasRoleAffinity(candidate, roleLower);
+    const roleBonus = roleMatches ? 0.5 : 0;
 
     if (reqModules.length === 0) {
+      // When the user specified only a role (no module), enforce it as a hard filter
+      // so e.g. "ServiceNow Developer" never returns unrelated non-developer specialists.
+      if (roleLower && !roleMatches) {
+        continue;
+      }
       exactPool.push({
         candidate,
         matchType: 'EXACT',

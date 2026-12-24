@@ -26,7 +26,16 @@ import { renderCandidateListPng } from '../services/listImage.js';
 import { sendCandidateProfileEmail } from '../services/mailer.js';
 import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from './flow.js';
 import { useMongoAuthState } from './mongoAuthState.js';
-import { matchesWakeWord, parseExtendCommand, stripMentionIds } from './parser.js';
+import {
+  extractCandidateIds,
+  extractEmails,
+  isGreetingOrReset,
+  matchesWakeWord,
+  normalizeText,
+  parseExtendCommand,
+  parseRequirementInput,
+  stripMentionIds,
+} from './parser.js';
 
 const MAX_SEEN_IDS = 1000;
 const SEEN_TTL_MS = 5 * 60 * 1000;
@@ -37,6 +46,54 @@ const WARNING_LEAD_MS = 60_000;
 const DELAY_GRACE_MS = 60_000;
 const LATE_EXTEND_NOTICE_MS = 2 * 60_000;
 const GROUP_CACHE_TTL_MS = 30_000;
+const CHATTER_WARNING_COOLDOWN_MS = 10_000;
+const MAX_SESSION_TRACKER_KEYS = 500;
+
+const STRUCTURED_GROUP_STATES = new Set([
+  'GROUP_MENU',
+  'AWAITING_REQUIREMENT',
+  'AWAITING_NO_MATCH_ACTION',
+  'AWAITING_NEXT_ACTION',
+  'AWAITING_INTERVIEW_PROMPT',
+  'AWAITING_INTERVIEW_TARGET',
+  'AWAITING_INTERVIEW_SLOT',
+  'AWAITING_CALENDAR_INVITE',
+  'AWAITING_EMAIL_CONFIRM',
+  'AWAITING_EMAIL',
+  'AWAITING_EXTRA_EMAILS',
+]);
+
+const SLOT_DATE_TIME_RE =
+  /\b(?:am|pm|morning|afternoon|evening|night|noon|today|tomorrow|mon|monday|tue|tuesday|wed|wednesday|thu|thursday|fri|friday|sat|saturday|sun|sunday|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|ist|utc|gmt|est|pst|cst|mst|cet|next\s+week)\b|\d{1,2}:\d{2}|\d{1,2}[/-]\d{1,2}|\d{1,2}(?:st|nd|rd|th)\b/i;
+
+function getStepHintForChatter(state) {
+  switch (state) {
+    case 'GROUP_MENU':
+      return 'Reply 1 for Available Professionals or 2 for Specific Requirement.';
+    case 'AWAITING_REQUIREMENT':
+      return 'Share platform/module/experience (e.g. ServiceNow ITSM 5+ yrs), or 0/abort.';
+    case 'AWAITING_NO_MATCH_ACTION':
+      return 'Reply 1 to refine your search or 2 for representative assistance.';
+    case 'AWAITING_NEXT_ACTION':
+      return 'Reply with Profile ID(s) (e.g. 101), all, 2 to refine, back, or menu.';
+    case 'AWAITING_INTERVIEW_PROMPT':
+      return 'Reply 1 to Schedule Interview, 2 for Email CV Only, 3 for Snapshot, or 4 to close.';
+    case 'AWAITING_INTERVIEW_TARGET':
+      return 'Reply 1 for all shortlisted, or specific ID(s) like 101.';
+    case 'AWAITING_INTERVIEW_SLOT':
+      return 'Share at least 2 preferred interview slots (date & time).';
+    case 'AWAITING_CALENDAR_INVITE':
+      return 'Reply 1 for Yes or 2 for No regarding the calendar invite.';
+    case 'AWAITING_EMAIL_CONFIRM':
+      return 'Reply 1 to confirm your saved email, 2 to change it, or 3 to close.';
+    case 'AWAITING_EMAIL':
+      return 'Enter your business email address (e.g. name@company.com).';
+    case 'AWAITING_EXTRA_EMAILS':
+      return 'Enter extra CC email(s) separated by commas, or reply skip / no.';
+    default:
+      return 'Reply with the requested option to continue.';
+  }
+}
 
 const EMPTY_REQUIREMENT = {
   raw: '',
@@ -103,6 +160,126 @@ export function isCrossReplyToOtherMember({ quotedParticipant, senderJid, botBar
   const botSet = new Set(botBareIds.map((id) => normalizeBareId(id)).filter(Boolean));
   if (botSet.has(quotedBare)) return false;
   return true;
+}
+
+export function hasOtherMemberMention({ mentionedJids = [], botBareIds = [] }) {
+  if (!Array.isArray(mentionedJids) || mentionedJids.length === 0) return false;
+  const botSet = new Set(botBareIds.map((id) => normalizeBareId(id)).filter(Boolean));
+  return mentionedJids.some((jid) => {
+    const bare = normalizeBareId(jid);
+    return Boolean(bare && !botSet.has(bare));
+  });
+}
+
+export function isLikelyGroupChatter(
+  text,
+  state,
+  { wakeWords = ['edgeexa', 'edgexa'], allowBareMinutes = false, poolIds = [], knownModules = [] } = {},
+) {
+  if (!STRUCTURED_GROUP_STATES.has(state)) return false;
+  const clean = normalizeText(text);
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  const stripped = lower.replace(/[.)]+$/, '').trim();
+
+  // Global navigation, abort, extend, and greeting commands are always valid.
+  if (
+    ['0', 'abort', 'abort session', 'back', 'prev', 'previous', 'previous menu', 'go back', 'menu', 'main menu', 'home', 'start over'].includes(
+      stripped,
+    )
+  ) {
+    return false;
+  }
+  if (isGreetingOrReset(clean) || matchesWakeWord(clean, wakeWords)) return false;
+  if (parseExtendCommand(clean, { allowBareMinutes, allowBareZeroClose: state !== 'GROUP_MENU' })) {
+    return false;
+  }
+
+  const hasCandidateId = extractCandidateIds(clean, { allowBareNumbers: true }).length > 0;
+
+  switch (state) {
+    case 'GROUP_MENU':
+      if (hasCandidateId) return false;
+      return !/^(?:1|2|all|full(?:\s+list)?|list|snapshot|snapshots|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+snapshot|\s+list)?|specific(?:\s+requirement|\s+need|\s+profile)?|requirement|need|search|filter|explore)$/i.test(
+        stripped,
+      );
+
+    case 'AWAITING_REQUIREMENT': {
+      if (/\bEMP[\s\-–—]?\d/i.test(clean) || /\b(?:employee|profile|candidate)\s*#?\s*\d{2,6}\b/i.test(clean)) {
+        return false;
+      }
+      if (/^\d{3,6}$/.test(stripped) && !/^(?:19|20)\d{2}$/.test(stripped)) {
+        return false;
+      }
+      const parsed = parseRequirementInput(clean, { knownModules });
+      if (!parsed) return true;
+      const wordCount = clean.split(/\s+/).filter(Boolean).length;
+      const isStructured = /\b(?:platform|modules?|experience|exp|role)\s*[:=-]/i.test(clean);
+      const hasStrongSignal =
+        Boolean(parsed.platform) ||
+        parsed.experienceMin !== null ||
+        Boolean(parsed.role) ||
+        isStructured;
+      if (!hasStrongSignal && wordCount >= 4) {
+        return true;
+      }
+      return false;
+    }
+
+    case 'AWAITING_NO_MATCH_ACTION':
+      if (hasCandidateId) return false;
+      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
+        stripped,
+      );
+
+    case 'AWAITING_NEXT_ACTION':
+      if (hasCandidateId) return false;
+      return !/^(?:1|2|all|send\s+all|show\s+all|get\s+all|request\s+cv|all\s+cv|all\s+profiles?|all\s+snapshots?|cv|specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(
+        stripped,
+      );
+
+    case 'AWAITING_INTERVIEW_PROMPT':
+      if (hasCandidateId) return false;
+      return !/^(?:1|2|3|4|yes|y|no|nope|nah|done|cancel|thanks|thank\s+you|not\s+now|not\s+interested|skip|conclude|schedule(?:\s+(?:an\s+)?interview)?|interview|book(?:\s+(?:an\s+)?interview)?|email(?:\s+(?:only|cv|details|full\s+cv))?|cv\s+only|details\s+only|send\s+(?:email|cv)|email\s+me|another|explore(?:\s+more)?|list|snapshot|back\s+to\s+snapshot|show\s+list)$/i.test(
+        stripped,
+      );
+
+    case 'AWAITING_INTERVIEW_TARGET': {
+      if (/^(?:1|all|all\s+shortlisted|both)$/i.test(stripped)) return false;
+      if (hasCandidateId) return false;
+      const poolSet = new Set((Array.isArray(poolIds) ? poolIds : []).map((id) => String(id).toUpperCase()));
+      for (const m of clean.matchAll(/\b(\d{3,6})\b/g)) {
+        if (poolSet.has(`EMP-${m[1]}`)) return false;
+      }
+      return true;
+    }
+
+    case 'AWAITING_INTERVIEW_SLOT':
+      if (/^(?:cancel|skip|no)$/i.test(stripped)) return false;
+      return !SLOT_DATE_TIME_RE.test(clean);
+
+    case 'AWAITING_CALENDAR_INVITE':
+      return !/^(?:1|2|y|n|yes|no|yeah|yep|nope|nah|sure|ok|okay|please|yes\s+please|no\s+thanks|skip|not\s+needed)$/i.test(
+        stripped,
+      );
+
+    case 'AWAITING_EMAIL_CONFIRM':
+      if (extractEmails(clean).length > 0) return false;
+      return !/^(?:1|2|3|y|n|yes|no|confirm|same|different|new|change|update|edit|cancel|skip|yes\s*,?\s*(?:please|confirm|same))$/i.test(
+        stripped,
+      );
+
+    case 'AWAITING_EMAIL':
+      if (/^(?:no|cancel|skip)$/i.test(stripped)) return false;
+      return !clean.includes('@');
+
+    case 'AWAITING_EXTRA_EMAILS':
+      if (/^(?:skip|no|none|na|n\/a|nope|no\s+thanks|nothing)$/i.test(stripped)) return false;
+      return !clean.includes('@');
+
+    default:
+      return false;
+  }
 }
 
 function normalizeBareId(jid) {
@@ -191,9 +368,35 @@ export class WhatsAppBotManager {
     this.seenMessageIds = new Map();
     this.retriedWarningKeys = new Set();
     this.userQueues = new Map();
+    this.sessionAbortControllers = new Map();
+    this.chatterWarnedAt = new Map();
     this.groupCache = { fetchedAt: 0, groups: [] };
     this.authBackend = 'file'; // 'mongo' | 'file'
     this.clearMongoAuth = null;
+  }
+
+  _setBoundedMap(map, key, value) {
+    if (map.size >= MAX_SESSION_TRACKER_KEYS && !map.has(key)) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    map.set(key, value);
+  }
+
+  _preemptSessionReplies(sessionKey) {
+    const existing = this.sessionAbortControllers.get(sessionKey);
+    if (existing) {
+      existing.abort();
+      this.sessionAbortControllers.delete(sessionKey);
+    }
+  }
+
+  _createSessionAbortController(sessionKey) {
+    const prev = this.sessionAbortControllers.get(sessionKey);
+    if (prev) prev.abort();
+    const controller = new AbortController();
+    this._setBoundedMap(this.sessionAbortControllers, sessionKey, controller);
+    return controller;
   }
 
   getStatus() {
@@ -692,7 +895,10 @@ export class WhatsAppBotManager {
             emailTargetIds: [],
             includeInterviewSlots: false,
             preferredInterviewSlot: '',
+            wantsCalendarInvite: null,
+            extraEmails: [],
             savedEmail: '',
+            navHistory: [],
             warnedAt: null,
             expiresAt: now,
             cleanupAt: new Date(now.getTime() + cleanupMs),
@@ -735,13 +941,24 @@ export class WhatsAppBotManager {
     }
   }
 
-  async _sendReplies({ sock, targetJid, replies, quotedMsg, mentionJid, candidates }) {
+  async _sendReplies({
+    sock,
+    targetJid,
+    replies,
+    quotedMsg,
+    mentionJid,
+    candidates,
+    sessionSignal = null,
+  }) {
     const baseOptions = quotedMsg ? { quoted: quotedMsg } : undefined;
     const mentionList = mentionJid && isGroupJid(targetJid) ? [mentionJid] : undefined;
+    const combinedSignal = sessionSignal
+      ? AbortSignal.any([this.delayAbortController.signal, sessionSignal])
+      : this.delayAbortController.signal;
 
     let prevReplyType = '';
     for (const reply of replies) {
-      if (this.stopping || this.sock !== sock) {
+      if (this.stopping || this.sock !== sock || sessionSignal?.aborted) {
         return;
       }
 
@@ -762,7 +979,7 @@ export class WhatsAppBotManager {
       }
 
       try {
-        await delay(waitMs, undefined, { signal: this.delayAbortController.signal });
+        await delay(waitMs, undefined, { signal: combinedSignal });
       } catch (err) {
         if (err?.name === 'AbortError') {
           return;
@@ -770,7 +987,7 @@ export class WhatsAppBotManager {
         throw err;
       }
 
-      if (this.stopping || this.sock !== sock) {
+      if (this.stopping || this.sock !== sock || sessionSignal?.aborted) {
         return;
       }
 
@@ -900,7 +1117,7 @@ export class WhatsAppBotManager {
           resolvedAltJid = normalizedPn;
         }
       } catch (err) {
-        logger.debug({ err: err.message, rawParticipant }, 'Failed to resolve PN for LID participant');
+        logger.warn({ err: err.message, rawParticipant }, 'Failed to resolve PN for LID participant');
       }
     }
     const senderJid = resolvedAltJid || rawParticipant;
@@ -956,7 +1173,7 @@ export class WhatsAppBotManager {
             state: { $ne: 'NEW' },
             expiresAt: { $gt: new Date() },
           })
-            .select('_id')
+            .select('_id state')
             .lean();
           if (!existingGroupSession) {
             const isLateExtend =
@@ -973,6 +1190,42 @@ export class WhatsAppBotManager {
             if (!recentlyEnded) {
               return;
             }
+          } else {
+            const allowBareZeroClose =
+              existingGroupSession.state !== 'MAIN_MENU' &&
+              existingGroupSession.state !== 'GROUP_MENU';
+            if (
+              parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose })?.action ===
+              'close'
+            ) {
+              this._preemptSessionReplies(sessionKey);
+            }
+          }
+        }
+      }
+    }
+
+    // In DMs, also preempt any queued stale reply when the user sends explicit abort/0.
+    if (!fromGroup) {
+      const mightAbort =
+        parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose: true })?.action ===
+        'close';
+      if (mightAbort) {
+        const currentDmSession = await Session.findOne({
+          jid: sessionKey,
+          state: { $ne: 'NEW' },
+          expiresAt: { $gt: new Date() },
+        })
+          .select('state')
+          .lean();
+        if (currentDmSession) {
+          const allowBareZeroClose =
+            currentDmSession.state !== 'MAIN_MENU' && currentDmSession.state !== 'GROUP_MENU';
+          if (
+            parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose })?.action ===
+            'close'
+          ) {
+            this._preemptSessionReplies(sessionKey);
           }
         }
       }
@@ -991,49 +1244,111 @@ export class WhatsAppBotManager {
           ? existingSession
           : null;
 
-      // Cross-reply guard: in a group, if User A has an active session and quotes User B's message,
-      // warn A instead of feeding that group chatter into the bot's state machine.
+      // Group chatter / cross-reply / other-member @tag guard:
+      // protect active group sessions from unrelated team messages without advancing state.
       if (fromGroup && replyMode === 'group' && activeSession && !explicitlyTriggeredInGroup) {
-        const quotedRaw = extractQuotedParticipant(msg.message);
-        if (quotedRaw) {
-          const isExplicitAbort = parseExtendCommand(text, { allowBareMinutes: false })?.action === 'close';
-          if (!isExplicitAbort) {
-            let quotedResolved = quotedRaw;
-            if (quotedRaw.endsWith('@lid')) {
-              try {
-                const mappedPn = await sock.signalRepository?.lidMapping?.getPNForLID?.(quotedRaw);
-                const normalizedPn = mappedPn ? normalizeBareId(mappedPn) : '';
-                if (normalizedPn.endsWith('@s.whatsapp.net')) {
-                  quotedResolved = normalizedPn;
+        const allowBareZeroClose =
+          activeSession.state !== 'MAIN_MENU' && activeSession.state !== 'GROUP_MENU';
+        const isExplicitAbort =
+          parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose })?.action ===
+          'close';
+
+        if (!isExplicitAbort) {
+          const botIds = getBotBareIds(sock);
+          const mentionedJids = extractMentionedJids(msg.message);
+          const taggedOtherMember = hasOtherMemberMention({
+            mentionedJids,
+            botBareIds: botIds,
+          });
+          let quotedOtherMember = false;
+
+          if (!taggedOtherMember) {
+            const quotedRaw = extractQuotedParticipant(msg.message);
+            if (quotedRaw) {
+              let quotedResolved = quotedRaw;
+              if (quotedRaw.endsWith('@lid')) {
+                try {
+                  const mappedPn = await sock.signalRepository?.lidMapping?.getPNForLID?.(quotedRaw);
+                  const normalizedPn = mappedPn ? normalizeBareId(mappedPn) : '';
+                  if (normalizedPn.endsWith('@s.whatsapp.net')) {
+                    quotedResolved = normalizedPn;
+                  }
+                } catch (err) {
+                  logger.debug({ err: err.message, quotedRaw }, 'Failed to resolve PN for quoted LID');
                 }
-              } catch (err) {
-                logger.debug({ err: err.message, quotedRaw }, 'Failed to resolve PN for quoted LID');
               }
+              const senderIdsToCheck =
+                quotedRaw.endsWith('@lid') && rawParticipant.endsWith('@lid')
+                  ? [senderJid, rawParticipant]
+                  : [senderJid];
+              const isSelfQuote = senderIdsToCheck.some(
+                (id) =>
+                  normalizeBareId(id) === normalizeBareId(quotedResolved) ||
+                  normalizeBareId(id) === normalizeBareId(quotedRaw),
+              );
+              quotedOtherMember =
+                !isSelfQuote &&
+                isCrossReplyToOtherMember({
+                  quotedParticipant: quotedResolved,
+                  senderJid,
+                  botBareIds: botIds,
+                });
             }
-            const botIds = getBotBareIds(sock);
-            const senderIdsToCheck =
-              quotedRaw.endsWith('@lid') && rawParticipant.endsWith('@lid')
-                ? [senderJid, rawParticipant]
-                : [senderJid];
-            const isSelfQuote = senderIdsToCheck.some(
-              (id) => normalizeBareId(id) === normalizeBareId(quotedResolved) || normalizeBareId(id) === normalizeBareId(quotedRaw),
-            );
-            if (!isSelfQuote && isCrossReplyToOtherMember({ quotedParticipant: quotedResolved, senderJid, botBareIds: botIds })) {
-              const senderTag = rawParticipant.split('@')[0].split(':')[0];
-              try {
-                await sock.sendMessage(
-                  remoteJid,
-                  {
-                    text: `@${senderTag} It looks like you replied to another member's message in the group chat. If you're busy with that conversation, please reply *abort* to end this session — otherwise reply directly here to continue.`,
-                    mentions: [rawParticipant],
-                  },
-                  { quoted: msg },
-                );
-              } catch (err) {
-                logger.warn({ err: err.message, jid: remoteJid }, 'Failed to send cross-reply warning');
-              }
+          }
+
+          let unusualChatter = false;
+          if (!taggedOtherMember && !quotedOtherMember) {
+            let knownModules = [];
+            if (activeSession.state === 'AWAITING_REQUIREMENT') {
+              const scopedForCheck = await getScopedCandidates(groupConfig);
+              knownModules = scopedForCheck.flatMap((c) =>
+                Array.isArray(c.modules) ? c.modules : [],
+              );
+            }
+            unusualChatter = isLikelyGroupChatter(text, activeSession.state, {
+              wakeWords: this.config.wakeWords,
+              allowBareMinutes: Boolean(activeSession.warnedAt),
+              poolIds:
+                Array.isArray(activeSession.selectedCandidateIds) &&
+                activeSession.selectedCandidateIds.length > 0
+                  ? activeSession.selectedCandidateIds
+                  : activeSession.matchedCandidateIds || [],
+              knownModules,
+            });
+          }
+
+          if (taggedOtherMember || quotedOtherMember || unusualChatter) {
+            const lastWarnTs = this.chatterWarnedAt.get(sessionKey) || 0;
+            if (now - lastWarnTs < CHATTER_WARNING_COOLDOWN_MS) {
               return;
             }
+            this._setBoundedMap(this.chatterWarnedAt, sessionKey, now);
+            const senderTag = rawParticipant.split('@')[0].split(':')[0];
+            const stepHint = getStepHintForChatter(activeSession.state);
+            const leadLine = taggedOtherMember
+              ? `@${senderTag} It looks like you tagged another member in the group — are you busy with that conversation?`
+              : quotedOtherMember
+                ? `@${senderTag} It looks like you replied to another member's message in the group — are you busy with that conversation?`
+                : `@${senderTag} It looks like this message isn't for the current step — are you chatting with someone else in the group?`;
+            const warningText = [
+              leadLine,
+              '• If yes — please reply *0* or *abort* to end this session.',
+              '• Otherwise — reply directly to continue:',
+              `_${stepHint}_`,
+            ].join('\n');
+            try {
+              await sock.sendMessage(
+                remoteJid,
+                {
+                  text: warningText,
+                  mentions: [rawParticipant],
+                },
+                { quoted: msg },
+              );
+            } catch (err) {
+              logger.warn({ err: err.message, jid: remoteJid }, 'Failed to send group chatter warning');
+            }
+            return;
           }
         }
       }
@@ -1241,97 +1556,135 @@ export class WhatsAppBotManager {
           .map((id) => candidateMap.get(String(id).toUpperCase()))
           .filter(Boolean);
 
-        const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
-          ? effectiveGroupConfig.ccEmails
-          : [];
-        const spokesperson = effectiveGroupConfig?.spokespersonId
-          ? await Spokesperson.findOne({
-              _id: effectiveGroupConfig.spokespersonId,
-              active: true,
-            }).lean()
-          : null;
-        const extraEmails = Array.isArray(emailAction.extraEmails) ? emailAction.extraEmails : [];
-
-        const emailResult = await sendCandidateProfileEmail({
-          to: emailAction.to,
-          spokespersonEmail: spokesperson?.email || '',
-          extraEmails,
-          ccEmails,
-          candidates: selectedCandidates,
-          includeInterviewSlots: emailAction.includeInterviewSlots,
-          preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
-          wantsCalendarInvite: emailAction.wantsCalendarInvite,
-        });
-
-        await Lead.create({
-          type: emailAction.includeInterviewSlots ? 'INTERVIEW_REQUEST' : 'EMAIL_CV_REQUEST',
-          phone,
-          jid: senderJid,
-          pushName,
-          groupJid: sourceGroupJid,
-          groupName,
-          email: emailAction.to,
-          toEmails: emailResult.toEmails || [spokesperson?.email || emailAction.to],
-          extraEmails,
-          ccEmails: emailResult.ccEmails || ccEmails,
-          spokespersonId: spokesperson?._id || null,
-          spokespersonEmail: spokesperson?.email || '',
-          includeInterviewSlots: emailAction.includeInterviewSlots,
-          preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
-          wantsCalendarInvite:
-            typeof emailAction.wantsCalendarInvite === 'boolean'
-              ? emailAction.wantsCalendarInvite
-              : null,
-          emailStatus: emailResult.status,
-          requirement: emailAction.requirement || EMPTY_REQUIREMENT,
-          candidateIds: selectedCandidates.map((c) => c.candidateId),
-          queryText: '',
-          status: 'NEW',
-        });
-
         const footer = effectiveGroupConfig
           ? '🙏 _Thank you for connecting with *EdgeExa*. Tag me in this group anytime to reconnect._'
           : `🙏 _Thank you for connecting with *EdgeExa*. Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to reconnect._`;
-        const recipientNote = spokesperson?.email
-          ? `to *${spokesperson.email}* (with *${emailAction.to}*${extraEmails.length ? ` and ${extraEmails.join(', ')}` : ''} in CC)`
-          : `to *${emailAction.to}*${extraEmails.length ? ` (CC: ${extraEmails.join(', ')})` : ''}`;
-        const slotSummary = String(emailAction.preferredInterviewSlot || '').replace(/\n+/g, ' | ');
-        const calNote =
-          typeof emailAction.wantsCalendarInvite === 'boolean'
-            ? ` Calendar invite: *${emailAction.wantsCalendarInvite ? 'Yes' : 'No'}*.`
-            : '';
 
-        if (emailResult.status === 'SENT') {
+        if (selectedCandidates.length === 0) {
+          logger.warn(
+            { candidateIds: emailAction.candidateIds, to: emailAction.to },
+            'Skipped outbound email because selected candidates are no longer active',
+          );
           outgoingReplies.push({
             type: 'text',
             text: [
-              emailAction.includeInterviewSlots
-                ? `✅ Your request is confirmed. I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''}, profile details, and your preferred slots (*${slotSummary}*) ${recipientNote}.${calNote} Our team will confirm a slot shortly.`
-                : `✅ Sent successfully. I've emailed the full CV${selectedCandidates.length > 1 ? 's' : ''} and profile details ${recipientNote}.`,
+              '⚠️ Those profile(s) are no longer active on the bench, so no email was sent. Please start a new search to view currently available professionals.',
               '',
               footer,
             ].join('\n'),
           });
         } else {
-          outgoingReplies.push({
-            type: 'text',
-            text: [
-              `ℹ️ Thank you — I've recorded *${emailAction.to}*. Our representative will share the requested CV${selectedCandidates.length > 1 ? 's' : ''} and coordinate next steps shortly.`,
-              '',
-              footer,
-            ].join('\n'),
+          const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
+            ? effectiveGroupConfig.ccEmails
+            : [];
+          const spokesperson = effectiveGroupConfig?.spokespersonId
+            ? await Spokesperson.findOne({
+                _id: effectiveGroupConfig.spokespersonId,
+                active: true,
+              }).lean()
+            : null;
+          const extraEmails = Array.isArray(emailAction.extraEmails) ? emailAction.extraEmails : [];
+
+          const emailResult = await sendCandidateProfileEmail({
+            to: emailAction.to,
+            spokespersonEmail: spokesperson?.email || '',
+            extraEmails,
+            ccEmails,
+            candidates: selectedCandidates,
+            includeInterviewSlots: emailAction.includeInterviewSlots,
+            preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
+            wantsCalendarInvite: emailAction.wantsCalendarInvite,
           });
+
+          const displayTo = emailResult.toEmails?.[0] || spokesperson?.email || emailAction.to;
+          const displayCc = (emailResult.ccEmails || []).filter(
+            (e) => String(e).toLowerCase() !== String(displayTo).toLowerCase(),
+          );
+
+          await Lead.create({
+            type: emailAction.includeInterviewSlots ? 'INTERVIEW_REQUEST' : 'EMAIL_CV_REQUEST',
+            phone,
+            jid: senderJid,
+            pushName,
+            groupJid: sourceGroupJid,
+            groupName,
+            email: emailAction.to,
+            toEmails: emailResult.toEmails || [displayTo],
+            extraEmails,
+            ccEmails: emailResult.ccEmails || ccEmails,
+            spokespersonId: spokesperson?._id || null,
+            spokespersonEmail: spokesperson?.email || '',
+            includeInterviewSlots: emailAction.includeInterviewSlots,
+            preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
+            wantsCalendarInvite:
+              typeof emailAction.wantsCalendarInvite === 'boolean'
+                ? emailAction.wantsCalendarInvite
+                : null,
+            emailStatus: emailResult.status,
+            requirement: emailAction.requirement || EMPTY_REQUIREMENT,
+            candidateIds: selectedCandidates.map((c) => c.candidateId),
+            queryText: '',
+            status: 'NEW',
+          });
+
+          const recipientNote =
+            displayCc.length > 0
+              ? `to *${displayTo}* (with *${displayCc.join(', ')}* in CC)`
+              : `to *${displayTo}*`;
+          const slotSummary = String(emailAction.preferredInterviewSlot || '').replace(/\n+/g, ' | ');
+          const calNote =
+            typeof emailAction.wantsCalendarInvite === 'boolean'
+              ? ` Calendar invite: *${emailAction.wantsCalendarInvite ? 'Yes' : 'No'}*.`
+              : '';
+
+          if (emailResult.status === 'SENT') {
+            const pdfNote =
+              Array.isArray(emailResult.failedPdfIds) && emailResult.failedPdfIds.length > 0
+                ? `\n_Note: The PDF attachment for ${emailResult.failedPdfIds.join(', ')} could not be downloaded automatically; our team will follow up directly if needed._`
+                : '';
+            outgoingReplies.push({
+              type: 'text',
+              text: [
+                emailAction.includeInterviewSlots
+                  ? `✅ Your request is confirmed. I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''}, profile details, and your preferred slots (*${slotSummary}*) ${recipientNote}.${calNote} Our team will confirm a slot shortly.${pdfNote}`
+                  : `✅ Sent successfully. I've emailed the full CV${selectedCandidates.length > 1 ? 's' : ''} and profile details ${recipientNote}.${pdfNote}`,
+                '',
+                footer,
+              ].join('\n'),
+            });
+          } else {
+            outgoingReplies.push({
+              type: 'text',
+              text: [
+                `ℹ️ Thank you — I've recorded *${emailAction.to}*. Our representative will share the requested CV${selectedCandidates.length > 1 ? 's' : ''} and coordinate next steps shortly.`,
+                '',
+                footer,
+              ].join('\n'),
+            });
+          }
         }
       }
 
-      await this._sendReplies({
-        sock,
-        targetJid: targetReplyJid,
-        replies: outgoingReplies,
-        quotedMsg: fromGroup && replyMode === 'group' ? msg : null,
-        mentionJid: fromGroup && replyMode === 'group' ? rawParticipant : null,
-        candidates,
-      });
+      if (nextSession.state === 'NEW') {
+        this.chatterWarnedAt.delete(sessionKey);
+      }
+
+      const replyController = this._createSessionAbortController(sessionKey);
+      try {
+        await this._sendReplies({
+          sock,
+          targetJid: targetReplyJid,
+          replies: outgoingReplies,
+          quotedMsg: fromGroup && replyMode === 'group' ? msg : null,
+          mentionJid: fromGroup && replyMode === 'group' ? rawParticipant : null,
+          candidates,
+          sessionSignal: replyController.signal,
+        });
+      } finally {
+        if (this.sessionAbortControllers.get(sessionKey) === replyController) {
+          this.sessionAbortControllers.delete(sessionKey);
+        }
+      }
 
       if (nextSession.state !== 'NEW' && !this.stopping && this.sock === sock) {
         const sentAt = Date.now();
@@ -1386,6 +1739,9 @@ export class WhatsAppBotManager {
     this.cancelReconnect();
     this.stopExpirySweep();
     this.delayAbortController.abort();
+    for (const c of this.sessionAbortControllers.values()) c.abort();
+    this.sessionAbortControllers.clear();
+    this.chatterWarnedAt.clear();
     const currentSock = this.sock;
     this.sock = null;
 
@@ -1420,6 +1776,9 @@ export class WhatsAppBotManager {
     this.cancelReconnect();
     this.stopExpirySweep();
     this.delayAbortController.abort();
+    for (const c of this.sessionAbortControllers.values()) c.abort();
+    this.sessionAbortControllers.clear();
+    this.chatterWarnedAt.clear();
     this._teardownSocket();
     if (this.status !== 'logged_out') {
       this.status = 'disconnected';

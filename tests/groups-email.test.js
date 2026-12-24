@@ -3,8 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from '../src/bot/flow.js';
+import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage, isSafeHttpsUrl } from '../src/bot/flow.js';
+import { matchCandidates } from '../src/bot/matcher.js';
 import {
+  extractCandidateIds,
   extractEmail,
   extractEmails,
   parseExtendCommand,
@@ -12,7 +14,13 @@ import {
   parseRequirementInput,
   stripMentionIds,
 } from '../src/bot/parser.js';
-import { isCrossReplyToOtherMember } from '../src/bot/whatsapp.js';
+import {
+  hasOtherMemberMention,
+  isCrossReplyToOtherMember,
+  isLikelyGroupChatter,
+} from '../src/bot/whatsapp.js';
+import { loadEnv } from '../src/config/env.js';
+import { Lead } from '../src/models/Lead.js';
 import { isPdfBuffer } from '../src/routes/candidates.js';
 import { renderCandidateListPng } from '../src/services/listImage.js';
 import {
@@ -659,5 +667,274 @@ describe('renderCandidateListPng', () => {
   it('handles empty candidate list without crashing', () => {
     const png = renderCandidateListPng([], { heading: 'Empty Group' });
     assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  });
+});
+
+describe('P0/P1/P2 audit regression tests', () => {
+  it('parses ITOM & role separately and enforces strict role matching instead of returning all candidates', () => {
+    const itomReq = parseRequirementInput('Itom senior developer', { knownModules: ['ITSM', 'IRM'] });
+    assert.deepEqual(itomReq.modules, ['ITOM']);
+    assert.equal(itomReq.role, 'senior developer');
+    assert.deepEqual(matchCandidates(candidates, itomReq, { limit: 10 }), []);
+
+    const devReq = parseRequirementInput('ServiceNow Developer', { knownModules: ['ITSM'] });
+    assert.equal(devReq.platform, 'ServiceNow');
+    assert.deepEqual(devReq.modules, []);
+    assert.equal(devReq.role, 'Developer');
+    assert.deepEqual(matchCandidates(candidates, devReq, { limit: 10 }), []);
+
+    const specReq = parseRequirementInput('ServiceNow Specialist', { knownModules: ['ITSM'] });
+    assert.equal(matchCandidates(candidates, specReq, { limit: 10 }).length, 3);
+
+    const unknownModReq = parseRequirementInput('Workday senior developer', { knownModules: [] });
+    assert.deepEqual(unknownModReq.modules, ['Workday']);
+    assert.equal(unknownModReq.role, 'senior developer');
+
+    const multiPlatReq = parseRequirementInput('ServiceNow & Ivanti 5+ yrs', { knownModules: [] });
+    assert.equal(multiPlatReq.platform, 'ServiceNow & Ivanti');
+    assert.equal(multiPlatReq.experienceMin, 5);
+    const mixed = [
+      ...candidates,
+      { candidateId: 'EMP-201', platform: 'Ivanti', modules: ['ISM'], experienceYearsMin: 6, active: true },
+    ];
+    assert.equal(matchCandidates(mixed, multiPlatReq, { limit: 10 }).length, 4);
+
+    assert.equal(parseRequirementInput('How much has dheerendra tested it ?', { knownModules: ['ITSM'] }), null);
+  });
+
+  it('guards against substring traps, punctuated options, and bare @tag in active group sessions', () => {
+    // GROUP_MENU negation + punctuated choice
+    const negAvail = handleBotMessage({
+      session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: 'I am not available now',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(negAvail.nextSession.state, 'GROUP_MENU');
+
+    const dotOne = handleBotMessage({
+      session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: '1.',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(dotOne.nextSession.state, 'AWAITING_NEXT_ACTION');
+
+    const parenOne = handleBotMessage({
+      session: { state: 'MAIN_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: '1)',
+      candidates,
+      config: { ...groupConfig, isGroupSession: false },
+    });
+    assert.equal(parenOne.nextSession.state, 'AWAITING_REQUIREMENT');
+
+    // AWAITING_NEXT_ACTION negation + bare @tag reminder
+    const notCv = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
+      text: 'do not send cv',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(notCv.nextSession.state, 'AWAITING_NEXT_ACTION');
+
+    const bareTag = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-103'] },
+      text: '',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(bareTag.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.match(bareTag.replies[0].text, /I'm right here/i);
+
+    // AWAITING_INTERVIEW_PROMPT: "knowledge" / "now" must NOT abort; "not now" closes instead of scheduling
+    for (const msg of ['I need more knowledge on his profile', 'can we do this now']) {
+      const r = handleBotMessage({
+        session: {
+          state: 'AWAITING_INTERVIEW_PROMPT',
+          matchedCandidateIds: ['EMP-101'],
+          selectedCandidateIds: ['EMP-101'],
+          requirement: {},
+        },
+        text: msg,
+        candidates,
+        config: groupConfig,
+      });
+      assert.equal(r.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
+    }
+
+    const schedLater = handleBotMessage({
+      session: {
+        state: 'AWAITING_INTERVIEW_PROMPT',
+        matchedCandidateIds: ['EMP-101'],
+        selectedCandidateIds: ['EMP-101'],
+        requirement: {},
+      },
+      text: 'schedule later, not now',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(schedLater.nextSession.state, 'NEW');
+
+    // AWAITING_INTERVIEW_TARGET: "not all, only 101" selects only EMP-101
+    const notAll = handleBotMessage({
+      session: {
+        state: 'AWAITING_INTERVIEW_TARGET',
+        matchedCandidateIds: ['EMP-101', 'EMP-102'],
+        selectedCandidateIds: ['EMP-101', 'EMP-102'],
+        includeInterviewSlots: true,
+        requirement: {},
+      },
+      text: 'not all, only 101',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(notAll.nextSession.emailTargetIds, ['EMP-101']);
+
+    // AWAITING_CALENDAR_INVITE: ambiguous/non-answers re-prompt instead of defaulting false/true
+    for (const msg of ['I do not know', 'please no, wait yes or no?']) {
+      const r = handleBotMessage({
+        session: {
+          state: 'AWAITING_CALENDAR_INVITE',
+          emailTargetIds: ['EMP-101'],
+          selectedCandidateIds: ['EMP-101'],
+          includeInterviewSlots: true,
+          preferredInterviewSlot: 'a\nb',
+          requirement: {},
+        },
+        text: msg,
+        candidates,
+        config: groupConfig,
+      });
+      assert.equal(r.nextSession.state, 'AWAITING_CALENDAR_INVITE');
+    }
+  });
+
+  it('catches other-member @tags, unusual group chatter, and 0 abort safely', () => {
+    const botIds = ['918384868688@s.whatsapp.net', '111222@lid'];
+    assert.equal(
+      hasOtherMemberMention({ mentionedJids: ['919999999999@s.whatsapp.net'], botBareIds: botIds }),
+      true,
+    );
+    assert.equal(
+      hasOtherMemberMention({ mentionedJids: ['111222:4@lid'], botBareIds: botIds }),
+      false,
+    );
+
+    assert.equal(isLikelyGroupChatter('How much has dheerendra tested it ?', 'AWAITING_NEXT_ACTION'), true);
+    assert.equal(isLikelyGroupChatter('you asked not to involve him', 'AWAITING_NEXT_ACTION'), true);
+    assert.equal(isLikelyGroupChatter('Pls do all the developer level testing', 'AWAITING_NEXT_ACTION'), true);
+    assert.equal(isLikelyGroupChatter('ok', 'AWAITING_NEXT_ACTION'), true);
+    assert.equal(isLikelyGroupChatter('call me', 'AWAITING_NEXT_ACTION'), true);
+    assert.equal(isLikelyGroupChatter('yes', 'AWAITING_NEXT_ACTION'), true);
+    assert.equal(isLikelyGroupChatter('ok', 'GROUP_MENU'), true);
+    assert.equal(isLikelyGroupChatter('Pls do all the developer level testing', 'AWAITING_REQUIREMENT'), true);
+    assert.equal(isLikelyGroupChatter('ok', 'AWAITING_REQUIREMENT'), true);
+    assert.equal(isLikelyGroupChatter('ServiceNow ITSM 5+ yrs', 'AWAITING_REQUIREMENT', { knownModules: ['ITSM'] }), false);
+    assert.equal(isLikelyGroupChatter('Itom senior developer', 'AWAITING_REQUIREMENT', { knownModules: ['ITSM'] }), false);
+    assert.equal(isLikelyGroupChatter('ok', 'AWAITING_INTERVIEW_SLOT'), true);
+    assert.equal(isLikelyGroupChatter('Tomorrow 3 PM', 'AWAITING_INTERVIEW_SLOT'), false);
+    assert.equal(isLikelyGroupChatter('not all, only 101', 'AWAITING_INTERVIEW_TARGET', { poolIds: ['EMP-101', 'EMP-102'] }), false);
+    assert.equal(isLikelyGroupChatter('101, 102', 'AWAITING_NEXT_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('0', 'AWAITING_NEXT_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('all', 'AWAITING_NEXT_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('hr@edgeexa.com', 'AWAITING_EMAIL'), false);
+    assert.equal(isLikelyGroupChatter('call me', 'AWAITING_EMAIL'), true);
+    assert.equal(isLikelyGroupChatter('How much has dheerendra tested it ?', 'AWAITING_SUPPORT_QUERY'), false);
+    assert.equal(isLikelyGroupChatter('5', 'GROUP_MENU', { allowBareMinutes: true }), false);
+    assert.equal(isLikelyGroupChatter('5', 'GROUP_MENU', { allowBareMinutes: false }), true);
+
+    // Ensure "Pls do all the developer level testing" never triggers "all" even inside handleBotMessage
+    const plsAll = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101', 'EMP-102'] },
+      text: 'Pls do all the developer level testing',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(plsAll.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(plsAll.lead, null);
+
+    // Ensure "I need more knowledge..." still stays safe in AWAITING_INTERVIEW_PROMPT
+    assert.equal(isLikelyGroupChatter('I need more knowledge on his profile', 'AWAITING_INTERVIEW_PROMPT'), true);
+
+    assert.equal(parseExtendCommand('0'), null);
+    assert.deepEqual(parseExtendCommand('0', { allowBareZeroClose: true }), { action: 'close' });
+  });
+
+  it('handles contextual IDs, year exclusion, AWAITING_REQUIREMENT active IDs, extra-email errors, and slots', () => {
+    assert.deepEqual(extractCandidateIds('Tell me more about employee 101', { allowBareNumbers: true }), ['EMP-101']);
+    assert.deepEqual(extractCandidateIds('2026', { allowBareNumbers: true }), []);
+
+    const bareActiveInReq = handleBotMessage({
+      session: { state: 'AWAITING_REQUIREMENT', requirement: {}, matchedCandidateIds: [] },
+      text: '101',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(bareActiveInReq.nextSession.selectedCandidateIds, ['EMP-101']);
+
+    const badExtra = handleBotMessage({
+      session: {
+        state: 'AWAITING_EXTRA_EMAILS',
+        savedEmail: 'a@b.com',
+        emailTargetIds: ['EMP-101'],
+        selectedCandidateIds: ['EMP-101'],
+        requirement: {},
+      },
+      text: 'hr@co.com, invalid-email',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(badExtra.nextSession.state, 'AWAITING_EXTRA_EMAILS');
+    assert.match(badExtra.replies[0].text, /invalid-email/i);
+
+    const selfExtra = handleBotMessage({
+      session: {
+        state: 'AWAITING_EXTRA_EMAILS',
+        savedEmail: 'a@b.com',
+        emailTargetIds: ['EMP-101'],
+        selectedCandidateIds: ['EMP-101'],
+        requirement: {},
+      },
+      text: 'a@b.com',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(selfExtra.nextSession.state, 'AWAITING_EXTRA_EMAILS');
+    assert.match(selfExtra.replies[0].text, /already included/i);
+
+    assert.equal(parseInterviewSlots('24 Dec, 11 AM - 1 PM').length, 1);
+    assert.equal(parseInterviewSlots('Tomorrow morning, Day after tomorrow evening').length, 2);
+    assert.equal(parseInterviewSlots('25 Dec, 10 AM, 26 Dec, 2 PM').length, 2);
+  });
+
+  it('hardens SSRF URL checks, Lead.requirement.platform schema, and bridge env validation', () => {
+    for (const bad of [
+      'https://169.254.169.254/latest/meta-data/',
+      'https://10.0.0.1/internal',
+      'https://192.168.1.1/admin',
+      'https://172.16.0.5/private',
+      'https://[::ffff:127.0.0.1]/secret',
+      'https://0.0.0.0/test',
+      'https://user:pass@example.com/cv.pdf',
+    ]) {
+      assert.equal(isSafeHttpsUrl(bad), false, `expected blocked: ${bad}`);
+    }
+    assert.equal(isSafeHttpsUrl('https://res.cloudinary.com/demo/cv.pdf'), true);
+
+    assert.ok(Lead.schema.path('requirement.platform'));
+
+    assert.throws(
+      () => loadEnv({ NODE_ENV: 'development', GMAIL_BRIDGE_URL: 'https://script.google.com/macros/s/x/exec' }),
+      /together/i,
+    );
+    assert.throws(
+      () =>
+        loadEnv({
+          NODE_ENV: 'development',
+          GMAIL_BRIDGE_URL: 'http://insecure.example/exec',
+          GMAIL_BRIDGE_SECRET: 'secret',
+        }),
+      /https:\/\//i,
+    );
   });
 });

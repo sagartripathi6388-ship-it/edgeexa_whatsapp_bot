@@ -43,6 +43,7 @@ const leadSchema = new mongoose.Schema(
     },
     requirement: {
       raw: { type: String, default: '' },
+      platform: { type: String, default: '' },
       modules: { type: [String], default: [] },
       experienceMin: { type: Number, default: null },
       experienceMax: { type: Number, default: null },
