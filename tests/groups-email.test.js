@@ -16,8 +16,10 @@ import {
 } from '../src/bot/parser.js';
 import {
   hasOtherMemberMention,
+  isBotInResolvedMentions,
   isCrossReplyToOtherMember,
   isLikelyGroupChatter,
+  resolveMentionedJids,
 } from '../src/bot/whatsapp.js';
 import { loadEnv } from '../src/config/env.js';
 import { Lead } from '../src/models/Lead.js';
@@ -181,7 +183,12 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.deepEqual(parseExtendCommand('restore this session for 10 minutes'), { action: 'extend', minutes: 10 });
     assert.deepEqual(parseExtendCommand('extend 15 min'), { action: 'extend', minutes: 15 });
     assert.deepEqual(parseExtendCommand('10 min'), { action: 'extend', minutes: 10 });
-    assert.deepEqual(parseExtendCommand('continue'), { action: 'extend', minutes: 5 });
+    assert.equal(parseExtendCommand('continue'), null);
+    assert.equal(parseExtendCommand('stay'), null);
+    assert.equal(parseExtendCommand('keep going'), null);
+    assert.deepEqual(parseExtendCommand('continue', { allowBareExtendWords: true }), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('stay', { allowBareExtendWords: true }), { action: 'extend', minutes: 5 });
+    assert.deepEqual(parseExtendCommand('keep going', { allowBareExtendWords: true }), { action: 'extend', minutes: 5 });
     assert.deepEqual(parseExtendCommand('close'), { action: 'close' });
     assert.deepEqual(parseExtendCommand('*close*'), { action: 'close' });
     assert.deepEqual(parseExtendCommand('please close'), { action: 'close' });
@@ -950,6 +957,131 @@ describe('P0/P1/P2 audit regression tests', () => {
           GMAIL_BRIDGE_SECRET: 'secret',
         }),
       /https:\/\//i,
+    );
+  });
+
+  it('restores bench snapshot on back/previous after invalid ID lookup and avoids misleading hint', () => {
+    const welcome = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
+    const snap = handleBotMessage({ session: welcome.nextSession, text: '1', candidates, config: groupConfig });
+    assert.equal(snap.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.deepEqual(snap.nextSession.navHistory.map((h) => h.state), ['GROUP_MENU']);
+
+    const bad1 = handleBotMessage({ session: snap.nextSession, text: '192', candidates, config: groupConfig });
+    assert.equal(bad1.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(bad1.lead, null);
+    assert.match(bad1.replies[0].text, /EMP-192/);
+    assert.match(bad1.replies[0].text, /Available Profile IDs: \*101\*, \*102\*, \*103\*/);
+    assert.doesNotMatch(bad1.replies[0].text, /Tag me in this group/i);
+    assert.deepEqual(bad1.nextSession.navHistory.map((h) => h.state), ['GROUP_MENU', 'AWAITING_NEXT_ACTION']);
+
+    // Second invalid ID must not push duplicate snapshot history entries.
+    const bad2 = handleBotMessage({ session: bad1.nextSession, text: '193', candidates, config: groupConfig });
+    assert.deepEqual(bad2.nextSession.navHistory.map((h) => h.state), ['GROUP_MENU', 'AWAITING_NEXT_ACTION']);
+
+    // First "back" / "previous" returns the bench snapshot PNG; second returns GROUP_MENU.
+    const backToSnap = handleBotMessage({ session: bad2.nextSession, text: 'previous', candidates, config: groupConfig });
+    assert.equal(backToSnap.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(backToSnap.replies[0].type, 'full_list_image');
+    assert.deepEqual(backToSnap.nextSession.navHistory.map((h) => h.state), ['GROUP_MENU']);
+
+    const backToMenu = handleBotMessage({ session: backToSnap.nextSession, text: 'back', candidates, config: groupConfig });
+    assert.equal(backToMenu.nextSession.state, 'GROUP_MENU');
+    assert.deepEqual(backToMenu.nextSession.navHistory, []);
+  });
+
+  it('gates bare continue/stay/keep going behind warnedAt so normal replies never extend sessions', () => {
+    const noWarn = handleBotMessage({
+      session: {
+        state: 'AWAITING_INTERVIEW_PROMPT',
+        requirement: {},
+        matchedCandidateIds: ['EMP-102'],
+        selectedCandidateIds: ['EMP-102'],
+        warnedAt: null,
+      },
+      text: 'Continue',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(noWarn.extendSessionMinutes, undefined);
+    assert.equal(noWarn.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
+    assert.doesNotMatch(noWarn.replies[0].text, /Session extended/i);
+
+    const withWarn = handleBotMessage({
+      session: {
+        state: 'AWAITING_INTERVIEW_PROMPT',
+        requirement: {},
+        matchedCandidateIds: ['EMP-102'],
+        selectedCandidateIds: ['EMP-102'],
+        warnedAt: new Date(),
+      },
+      text: 'Continue',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(withWarn.extendSessionMinutes, 5);
+    assert.match(withWarn.replies[0].text, /Session extended by 5 minutes/i);
+
+    const supportWithWarn = handleBotMessage({
+      session: {
+        state: 'AWAITING_SUPPORT_QUERY',
+        requirement: {},
+        matchedCandidateIds: [],
+        warnedAt: new Date(),
+      },
+      text: 'continue',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(supportWithWarn.extendSessionMinutes, undefined);
+    assert.equal(supportWithWarn.lead?.type, 'HELP_SUPPORT');
+
+    assert.equal(isLikelyGroupChatter('Continue', 'AWAITING_INTERVIEW_PROMPT', { allowBareMinutes: false }), true);
+    assert.equal(isLikelyGroupChatter('Continue', 'AWAITING_INTERVIEW_PROMPT', { allowBareMinutes: true }), false);
+  });
+
+  it('resolves bot @lid mentions via lidMapping to prevent false other-member warnings', async () => {
+    const botBareIds = ['918384868688@s.whatsapp.net'];
+    const mockSock = {
+      signalRepository: {
+        lidMapping: {
+          getPNForLID: async (lid) => {
+            if (lid === '555666@lid') return '918384868688@s.whatsapp.net';
+            if (lid === '777888@lid') return '919999999999@s.whatsapp.net';
+            return null;
+          },
+        },
+      },
+    };
+    const msgBotLid = {
+      extendedTextMessage: {
+        text: '@555666 help',
+        contextInfo: { mentionedJid: ['555666@lid'] },
+      },
+    };
+    const resolvedBot = await resolveMentionedJids(msgBotLid, mockSock);
+    assert.equal(isBotInResolvedMentions(resolvedBot, botBareIds), true);
+    assert.equal(
+      hasOtherMemberMention({
+        mentionedJids: resolvedBot.map((m) => m.resolved || m.raw),
+        botBareIds,
+      }),
+      false,
+    );
+
+    const msgOtherLid = {
+      extendedTextMessage: {
+        text: '@777888 hi',
+        contextInfo: { mentionedJid: ['777888@lid'] },
+      },
+    };
+    const resolvedOther = await resolveMentionedJids(msgOtherLid, mockSock);
+    assert.equal(isBotInResolvedMentions(resolvedOther, botBareIds), false);
+    assert.equal(
+      hasOtherMemberMention({
+        mentionedJids: resolvedOther.map((m) => m.resolved || m.raw),
+        botBareIds,
+      }),
+      true,
     );
   });
 });

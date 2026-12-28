@@ -191,7 +191,13 @@ export function isLikelyGroupChatter(
     return false;
   }
   if (isGreetingOrReset(clean) || matchesWakeWord(clean, wakeWords)) return false;
-  if (parseExtendCommand(clean, { allowBareMinutes, allowBareZeroClose: state !== 'GROUP_MENU' })) {
+  if (
+    parseExtendCommand(clean, {
+      allowBareMinutes,
+      allowBareZeroClose: state !== 'GROUP_MENU',
+      allowBareExtendWords: allowBareMinutes,
+    })
+  ) {
     return false;
   }
   // Short bare numbers (e.g. "3", "45", "99") are menu/extend typos, not group chatter.
@@ -295,10 +301,19 @@ function normalizeBareId(jid) {
 }
 
 function getBotBareIds(sock) {
-  return [sock?.user?.id, sock?.user?.lid]
-    .filter(Boolean)
-    .map((id) => normalizeBareId(id))
-    .filter(Boolean);
+  return [
+    ...new Set(
+      [
+        sock?.user?.id,
+        sock?.user?.lid,
+        sock?.authState?.creds?.me?.id,
+        sock?.authState?.creds?.me?.lid,
+      ]
+        .filter(Boolean)
+        .map((id) => normalizeBareId(id))
+        .filter(Boolean),
+    ),
+  ];
 }
 
 function getBotNumericIds(sock) {
@@ -307,14 +322,40 @@ function getBotNumericIds(sock) {
     .filter(Boolean);
 }
 
-function isBotMentioned(msg, sock) {
-  const mentioned = extractMentionedJids(msg?.message);
-  if (mentioned.length === 0) return false;
+async function resolveJidWithLidMap(rawJid, sock) {
+  const bare = normalizeBareId(rawJid);
+  if (!bare || !bare.endsWith('@lid')) return bare;
+  try {
+    const mappedPn = await sock?.signalRepository?.lidMapping?.getPNForLID?.(bare);
+    const normalizedPn = mappedPn ? normalizeBareId(mappedPn) : '';
+    if (normalizedPn.endsWith('@s.whatsapp.net')) {
+      return normalizedPn;
+    }
+  } catch (err) {
+    logger.debug({ err: err.message, rawJid: bare }, 'Failed to resolve PN for LID');
+  }
+  return bare;
+}
 
-  const botIds = new Set(getBotBareIds(sock));
+export async function resolveMentionedJids(message, sock) {
+  const mentioned = extractMentionedJids(message);
+  if (mentioned.length === 0) return [];
+  return Promise.all(
+    mentioned.map(async (jid) => {
+      const raw = normalizeBareId(jid);
+      const resolved = await resolveJidWithLidMap(raw, sock);
+      return { raw, resolved };
+    }),
+  );
+}
+
+export function isBotInResolvedMentions(resolvedMentions, botBareIds = []) {
+  if (!Array.isArray(resolvedMentions) || resolvedMentions.length === 0) return false;
+  const botIds = new Set(botBareIds.map((id) => normalizeBareId(id)).filter(Boolean));
   if (botIds.size === 0) return false;
-
-  return mentioned.some((jid) => botIds.has(normalizeBareId(jid)));
+  return resolvedMentions.some(
+    ({ raw, resolved }) => (raw && botIds.has(raw)) || (resolved && botIds.has(resolved)),
+  );
 }
 
 function jidToPhone(jid, altJid) {
@@ -1098,11 +1139,25 @@ export class WhatsAppBotManager {
     }
 
     const rawText = extractIncomingText(msg.message).trim();
-    const mentioned = fromGroup ? isBotMentioned(msg, sock) : false;
+    const botBareIds = fromGroup ? getBotBareIds(sock) : [];
+    const resolvedMentions = fromGroup ? await resolveMentionedJids(msg.message, sock) : [];
+    const mentioned = fromGroup ? isBotInResolvedMentions(resolvedMentions, botBareIds) : false;
     if (!rawText && !mentioned) {
       return;
     }
-    const text = fromGroup && mentioned ? stripMentionIds(rawText, getBotNumericIds(sock)) : rawText;
+    const botMentionNumericIds = mentioned
+      ? [
+          ...new Set([
+            ...getBotNumericIds(sock),
+            ...resolvedMentions
+              .filter(({ raw, resolved }) => botBareIds.includes(raw) || botBareIds.includes(resolved))
+              .flatMap(({ raw, resolved }) => [raw, resolved])
+              .map((id) => (id ? id.split('@')[0] : ''))
+              .filter(Boolean),
+          ]),
+        ]
+      : [];
+    const text = fromGroup && mentioned ? stripMentionIds(rawText, botMentionNumericIds) : rawText;
 
     const pushName = String(msg?.pushName || '').trim().slice(0, 120);
 
@@ -1261,29 +1316,16 @@ export class WhatsAppBotManager {
           'close';
 
         if (!isExplicitAbort) {
-          const botIds = getBotBareIds(sock);
-          const mentionedJids = extractMentionedJids(msg.message);
           const taggedOtherMember = hasOtherMemberMention({
-            mentionedJids,
-            botBareIds: botIds,
+            mentionedJids: resolvedMentions.map((m) => m.resolved || m.raw),
+            botBareIds,
           });
           let quotedOtherMember = false;
 
           if (!taggedOtherMember) {
             const quotedRaw = extractQuotedParticipant(msg.message);
             if (quotedRaw) {
-              let quotedResolved = quotedRaw;
-              if (quotedRaw.endsWith('@lid')) {
-                try {
-                  const mappedPn = await sock.signalRepository?.lidMapping?.getPNForLID?.(quotedRaw);
-                  const normalizedPn = mappedPn ? normalizeBareId(mappedPn) : '';
-                  if (normalizedPn.endsWith('@s.whatsapp.net')) {
-                    quotedResolved = normalizedPn;
-                  }
-                } catch (err) {
-                  logger.debug({ err: err.message, quotedRaw }, 'Failed to resolve PN for quoted LID');
-                }
-              }
+              const quotedResolved = await resolveJidWithLidMap(quotedRaw, sock);
               const senderIdsToCheck =
                 quotedRaw.endsWith('@lid') && rawParticipant.endsWith('@lid')
                   ? [senderJid, rawParticipant]
@@ -1298,7 +1340,7 @@ export class WhatsAppBotManager {
                 isCrossReplyToOtherMember({
                   quotedParticipant: quotedResolved,
                   senderJid,
-                  botBareIds: botIds,
+                  botBareIds,
                 });
             }
           }
@@ -1340,7 +1382,7 @@ export class WhatsAppBotManager {
             const warningText = [
               leadLine,
               '• If yes — please reply *0* or *abort* to end this session.',
-              '• Otherwise — reply directly to continue:',
+              '• Otherwise — reply with your option below:',
               `_${stepHint}_`,
             ].join('\n');
             try {

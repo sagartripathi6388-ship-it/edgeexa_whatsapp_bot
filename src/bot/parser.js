@@ -64,14 +64,15 @@ export function extractPlatform(text) {
 /**
  * Parses session-warning commands without colliding with menu numbers 1/2/3:
  * - Strips WhatsApp formatting (*bold*, _italic_, ~strike~, quotes, trailing punctuation)
- * - "extend 5", "extend for 5 min", "5 min", "5m", "continue", "keep open" -> { action: 'extend', minutes: 5 }
+ * - "extend 5", "extend for 5 min", "5 min", "5m", "keep open", "restore session" -> { action: 'extend', minutes: 5 }
  * - "extend 10", "restore this session for 10 minutes", "10 min" -> { action: 'extend', minutes: 10 }
  * - Bare "5"–"30" (minutes) accepted only when allowBareMinutes=true (after 1-min expiry warning; 1–4 stay reserved for menu numbers)
+ * - Bare "continue", "keep going", "stay" accepted only when allowBareExtendWords=true (after 1-min expiry warning)
  * - "close", "end", "stop", "exit" -> { action: 'close' }
  */
 export function parseExtendCommand(
   text,
-  { allowBareMinutes = false, allowBareZeroClose = false } = {},
+  { allowBareMinutes = false, allowBareZeroClose = false, allowBareExtendWords = false } = {},
 ) {
   const clean = normalizeText(text)
     .toLowerCase()
@@ -120,7 +121,10 @@ export function parseExtendCommand(
     return null;
   }
 
-  if (/^(?:extend|continue|keep open|keep going|restore|restore session|stay)$/.test(clean)) {
+  if (/^(?:extend|keep open|restore|restore session)$/.test(clean)) {
+    return { action: 'extend', minutes: 5 };
+  }
+  if (allowBareExtendWords && /^(?:continue|keep going|stay)$/.test(clean)) {
     return { action: 'extend', minutes: 5 };
   }
   return null;

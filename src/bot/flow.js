@@ -322,10 +322,14 @@ function snapshotSession(session) {
   };
 }
 
-function pushHistory(current, nextState) {
+function pushHistory(current, nextState, { allowSameState = false } = {}) {
   const existing = Array.isArray(current?.navHistory) ? current.navHistory : [];
   const snap = snapshotSession(current);
-  if (!snap || snap.state === nextState) {
+  if (!snap || (!allowSameState && snap.state === nextState)) {
+    return existing.slice(-MAX_NAV_HISTORY);
+  }
+  const last = existing[existing.length - 1];
+  if (last?.state === snap.state) {
     return existing.slice(-MAX_NAV_HISTORY);
   }
   return [...existing, snap].slice(-MAX_NAV_HISTORY);
@@ -618,6 +622,7 @@ function buildCvDeliveryResult({
   maxProfiles = 10,
   primaryWakeWord = 'edgeexa',
   config = {},
+  inActiveSession = false,
 }) {
   const candidateMap = new Map(
     (Array.isArray(candidates) ? candidates : []).map((c) => [
@@ -662,6 +667,32 @@ function buildCvDeliveryResult({
 
   const deliveredIds = [...sentImageIds, ...missingImageIds];
   if (deliveredIds.length === 0) {
+    if (inActiveSession) {
+      const poolIds = (Array.isArray(existingMatchedIds) && existingMatchedIds.length > 0
+        ? existingMatchedIds
+        : candidates.filter((c) => c && c.active !== false).map((c) => c.candidateId)
+      )
+        .filter((id) => {
+          const cand = candidateMap.get(String(id).toUpperCase());
+          return cand && cand.active !== false;
+        })
+        .slice(0, 6);
+      const validHint =
+        poolIds.length > 0
+          ? `Available Profile IDs: ${poolIds.map((id) => `*${shortCandidateId(id)}*`).join(', ')}.\n\n_Reply with a valid Profile ID (or *all* to view every profile shown)._`
+          : '_No active profiles are currently available._';
+      return {
+        found: false,
+        replies: [
+          {
+            type: 'text',
+            text: withNav(`⚠️ I couldn't find an active profile for *${notFoundIds.join(', ')}*.\n\n${validHint}`),
+          },
+        ],
+        lead: null,
+      };
+    }
+
     const hint = config?.isGroupSession
       ? '_Tag me in this group to explore available profiles._'
       : `_Send *${primaryWakeWord}* (or tag me in a group) to explore available profiles._`;
@@ -916,18 +947,19 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // Handle session extend/close commands in any active state.
   // On extend, immediately re-show the current step's prompt text so there is zero confusion.
+  // Bare conversational words ("continue", "keep going", "stay") and bare minutes (5–30)
+  // are only treated as extend commands after the 1-minute expiry warning has fired.
   if (current.state !== 'NEW') {
     const allowBareMinutes =
       Boolean(current.warnedAt) && current.state !== 'AWAITING_SUPPORT_QUERY';
+    const allowBareExtendWords = allowBareMinutes;
     const allowBareZeroClose =
       current.state !== 'MAIN_MENU' && current.state !== 'GROUP_MENU';
+    const extendOpts = { allowBareMinutes, allowBareZeroClose, allowBareExtendWords };
     const extendCmd =
-      parseExtendCommand(clean, { allowBareMinutes, allowBareZeroClose }) ||
+      parseExtendCommand(clean, extendOpts) ||
       (!config?.isGroupSession && hasWakeWord
-        ? parseExtendCommand(stripWakePhrase(clean, wakeWords), {
-            allowBareMinutes,
-            allowBareZeroClose,
-          })
+        ? parseExtendCommand(stripWakePhrase(clean, wakeWords), extendOpts)
         : null);
     if (extendCmd?.action === 'extend') {
       const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
@@ -1102,6 +1134,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       maxProfiles: config.maxProfilesPerSearch || 10,
       primaryWakeWord,
       config,
+      inActiveSession: true,
     });
     if (result.found) {
       return {
@@ -1110,8 +1143,17 @@ export function handleBotMessage({ session, text, candidates, config }) {
         lead: result.lead,
       };
     }
+    const isNonMenuActive =
+      current.state !== 'NEW' &&
+      current.state !== 'MAIN_MENU' &&
+      current.state !== 'GROUP_MENU';
     return {
-      nextSession: current,
+      nextSession: isNonMenuActive
+        ? {
+            ...current,
+            navHistory: pushHistory(current, current.state, { allowSameState: true }),
+          }
+        : current,
       replies: result.replies,
       lead: null,
     };
@@ -1350,6 +1392,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         maxProfiles: config.maxProfilesPerSearch || 10,
         primaryWakeWord,
         config,
+        inActiveSession: true,
       });
       if (!result.found) {
         return { nextSession: current, replies: result.replies, lead: null };
