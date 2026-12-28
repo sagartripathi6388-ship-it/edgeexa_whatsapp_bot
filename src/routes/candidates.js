@@ -14,6 +14,7 @@ import { isSafeHttpsUrl } from '../bot/flow.js';
 import { Candidate } from '../models/Candidate.js';
 import { allocateNextCandidateId, peekNextCandidateId } from '../models/Counter.js';
 import { GroupConfig } from '../models/GroupConfig.js';
+import { findDuplicateCandidate, formatDuplicateMessage } from '../services/cvDedupe.js';
 import {
   DOCX_MIME_TYPE,
   MAX_CV_BYTES,
@@ -337,9 +338,13 @@ export function createCandidatesRouter(config = {}) {
         model: geminiConfig.model || 'gemini-3.5-flash-lite',
       });
 
-      const existingByHash = await Candidate.findOne({ cvFileHash: parsed.cvFileHash })
-        .select('candidateId name active')
-        .lean();
+      const duplicate = await findDuplicateCandidate({
+        cvFileHash: parsed.cvFileHash,
+        name: parsed.extracted?.name,
+        platform: parsed.extracted?.platform,
+        modules: parsed.extracted?.modules,
+        experienceYearsMin: parsed.extracted?.experienceYearsMin,
+      });
       const suggestedCandidateId = await peekNextCandidateId();
 
       return res.json({
@@ -351,13 +356,8 @@ export function createCandidatesRouter(config = {}) {
         mimeType: parsed.mimeType,
         filename: parsed.sanitizedFilename,
         suggestedCandidateId,
-        duplicate: existingByHash
-          ? {
-              candidateId: existingByHash.candidateId,
-              name: existingByHash.name,
-              active: existingByHash.active,
-            }
-          : null,
+        duplicate,
+        duplicateMessage: duplicate ? formatDuplicateMessage(duplicate) : '',
       });
     } catch (err) {
       logger.warn({ err: err.message }, 'CV parse request failed');
@@ -419,12 +419,38 @@ export function createCandidatesRouter(config = {}) {
       return res.status(400).json({ error: 'cvPdfUrl must be a public https:// URL.' });
     }
 
+    const imageFile = req.files?.image?.[0] || null;
+    const cvFile = req.files?.cvPdf?.[0] || null;
+
+    // Validate CV magic bytes and check 2-layer duplicates BEFORE uploading anything to Cloudinary.
+    let detectedCv = null;
+    let computedCvHash = data.cvFileHash || null;
+    if (cvFile) {
+      detectedCv = detectCvFileType(cvFile.buffer, cvFile.originalname);
+      if (!detectedCv || detectedCv.kind === 'unsupported_doc') {
+        return res.status(400).json({ error: 'Uploaded CV file must be a valid PDF or DOCX.' });
+      }
+      computedCvHash = computeFileHash(cvFile.buffer);
+      data.cvFileHash = computedCvHash;
+    }
+
+    const duplicate = await findDuplicateCandidate({
+      cvFileHash: computedCvHash,
+      name: data.name,
+      platform: data.platform,
+      modules: data.modules,
+      experienceYearsMin: data.experienceYearsMin,
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        error: formatDuplicateMessage(duplicate),
+        duplicate,
+      });
+    }
+
     if (!data.candidateId || data.candidateId === 'AUTO') {
       data.candidateId = await allocateNextCandidateId();
     }
-
-    const imageFile = req.files?.image?.[0] || null;
-    const cvFile = req.files?.cvPdf?.[0] || null;
 
     let uploaded = null;
     if (imageFile) {
@@ -452,12 +478,7 @@ export function createCandidatesRouter(config = {}) {
     }
 
     let uploadedCv = null;
-    if (cvFile) {
-      const detectedCv = detectCvFileType(cvFile.buffer, cvFile.originalname);
-      if (!detectedCv || detectedCv.kind === 'unsupported_doc') {
-        if (uploaded?.publicId) await deleteImage(uploaded.publicId);
-        return res.status(400).json({ error: 'Uploaded CV file must be a valid PDF or DOCX.' });
-      }
+    if (cvFile && detectedCv) {
       if (!isCloudinaryConfigured()) {
         if (uploaded?.publicId) await deleteImage(uploaded.publicId);
         return res.status(503).json({ error: 'CLOUDINARY_URL is not configured on the server.' });
@@ -471,7 +492,7 @@ export function createCandidatesRouter(config = {}) {
         data.cvPdfPublicId = uploadedCv.publicId;
         data.cvPdfFilename = sanitizeCvFilename(cvFile.originalname, data.candidateId, detectedCv.kind);
         data.cvMimeType = detectedCv.mimeType;
-        data.cvFileHash = computeFileHash(cvFile.buffer);
+        data.cvFileHash = computedCvHash;
       } catch (err) {
         if (uploaded?.publicId) await deleteImage(uploaded.publicId);
         logger.error({ err: err.message }, 'Cloudinary CV upload failed');

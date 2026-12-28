@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   getContentType,
   jidNormalizedUser,
@@ -24,8 +25,20 @@ import { Spokesperson } from '../models/Spokesperson.js';
 import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
 import { renderCandidateListPng } from '../services/listImage.js';
 import { renderCandidateSnapshotPng } from '../services/snapshotImage.js';
+import { formatDuplicateMessage } from '../services/cvDedupe.js';
+import { MAX_CV_BYTES } from '../services/cvExtractor.js';
+import { ingestCvForNewCandidate } from '../services/cvIngest.js';
 import { sendCandidateProfileEmail } from '../services/mailer.js';
 import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from './flow.js';
+import {
+  INTAKE_STATES,
+  buildIntakeCreatedText,
+  buildIntakeLookupPromptText,
+  buildIntakeMenuText,
+  buildIntakeWrongFileText,
+  handleIntakeMessage,
+  isIntakeUploaderAllowed,
+} from './intakeFlow.js';
 import { useMongoAuthState } from './mongoAuthState.js';
 import {
   extractCandidateIds,
@@ -105,15 +118,67 @@ const EMPTY_REQUIREMENT = {
   role: '',
 };
 
-function unwrapMessageContent(message) {
+export function unwrapMessageContent(message) {
   if (!message || typeof message !== 'object') return null;
   const type = getContentType(message);
   if (!type) return null;
   const content = message[type];
-  if (type === 'ephemeralMessage' || type === 'viewOnceMessage' || type === 'viewOnceMessageV2') {
+  if (
+    type === 'ephemeralMessage' ||
+    type === 'viewOnceMessage' ||
+    type === 'viewOnceMessageV2' ||
+    type === 'documentWithCaptionMessage'
+  ) {
     return unwrapMessageContent(content?.message);
   }
   return { type, content };
+}
+
+function getMediaFileLength(raw) {
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'bigint') return Number(raw);
+  if (typeof raw === 'string') return Number(raw) || 0;
+  if (raw && typeof raw.toNumber === 'function') return raw.toNumber();
+  return 0;
+}
+
+export function extractAttachmentInfo(message) {
+  const unwrapped = unwrapMessageContent(message);
+  if (!unwrapped) return { kind: 'none' };
+  const { type, content } = unwrapped;
+  if (type === 'documentMessage') {
+    const fileName = String(content?.fileName || content?.title || '').trim();
+    const mimeType = String(content?.mimetype || '').toLowerCase();
+    const lowerName = fileName.toLowerCase();
+    const isPdfOrDocx =
+      mimeType === 'application/pdf' ||
+      mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      lowerName.endsWith('.pdf') ||
+      lowerName.endsWith('.docx');
+    if (!isPdfOrDocx) {
+      return {
+        kind: 'unsupported',
+        fileName,
+        mimeType,
+        fileLength: getMediaFileLength(content?.fileLength),
+      };
+    }
+    return {
+      kind: 'document',
+      fileName: fileName || (mimeType.includes('wordprocessingml') ? 'resume.docx' : 'resume.pdf'),
+      mimeType,
+      fileLength: getMediaFileLength(content?.fileLength),
+    };
+  }
+  if (
+    type === 'imageMessage' ||
+    type === 'videoMessage' ||
+    type === 'audioMessage' ||
+    type === 'stickerMessage'
+  ) {
+    return { kind: 'unsupported', fileName: '', mimeType: String(content?.mimetype || '') };
+  }
+  return { kind: 'none' };
 }
 
 function extractIncomingText(message) {
@@ -412,6 +477,7 @@ export class WhatsAppBotManager {
     this.delayAbortController = new AbortController();
     this.startPromise = null;
     this.seenMessageIds = new Map();
+    this.sentBotMessageIds = new Set();
     this.retriedWarningKeys = new Set();
     this.userQueues = new Map();
     this.sessionAbortControllers = new Map();
@@ -487,6 +553,70 @@ export class WhatsAppBotManager {
 
     this.groupCache = { fetchedAt: now, groups };
     return groups;
+  }
+
+  _trackSentMessage(sentMsg) {
+    const id = sentMsg?.key?.id;
+    if (!id) return;
+    if (this.sentBotMessageIds.size >= 500) {
+      const oldest = this.sentBotMessageIds.values().next().value;
+      if (oldest !== undefined) this.sentBotMessageIds.delete(oldest);
+    }
+    this.sentBotMessageIds.add(id);
+  }
+
+  async fetchGroupMembers(groupJid) {
+    if (this.status !== 'connected' || !this.sock) {
+      throw new Error('WhatsApp is not connected. Scan the QR code first.');
+    }
+    if (!isGroupJid(groupJid)) {
+      throw new Error('Invalid WhatsApp group JID.');
+    }
+
+    let participants = [];
+    try {
+      const meta = await this.sock.groupMetadata(groupJid);
+      participants = Array.isArray(meta?.participants) ? meta.participants : [];
+    } catch (err) {
+      logger.warn({ err: err.message, groupJid }, 'groupMetadata failed; trying participating map');
+      const map = await this.sock.groupFetchAllParticipating();
+      participants = Array.isArray(map?.[groupJid]?.participants) ? map[groupJid].participants : [];
+    }
+
+    const botBareIds = new Set(getBotBareIds(this.sock));
+    const botDigits = normalizePhoneDigits(this.connectedUser?.phone || '');
+    const seenDigits = new Set();
+    const members = [];
+
+    for (const p of participants) {
+      const rawId = normalizeBareId(p?.id || '');
+      const altPn = normalizeBareId(p?.phoneNumber || p?.jid || '');
+      const resolvedId = altPn.endsWith('@s.whatsapp.net')
+        ? altPn
+        : await resolveJidWithLidMap(rawId, this.sock);
+
+      if (botBareIds.has(rawId) || botBareIds.has(resolvedId)) {
+        continue;
+      }
+
+      const digitsSource = resolvedId.endsWith('@s.whatsapp.net') ? resolvedId : rawId;
+      const digits = digitsSource.split('@')[0].replace(/\D/g, '');
+      if (!digits) continue;
+      if (botDigits && (digits === botDigits || digits.endsWith(botDigits) || botDigits.endsWith(digits))) {
+        continue;
+      }
+      if (seenDigits.has(digits)) continue;
+      seenDigits.add(digits);
+
+      members.push({
+        id: resolvedId || rawId,
+        phoneDigits: digits,
+        phoneDisplay: resolvedId.endsWith('@s.whatsapp.net') ? formatPhoneDisplay(digits) : `+${digits} (LID)`,
+        isAdmin: p?.admin === 'admin' || p?.admin === 'superadmin',
+      });
+    }
+
+    return members.sort((a, b) => a.phoneDisplay.localeCompare(b.phoneDisplay));
   }
 
   async clearAuthDir() {
@@ -1053,15 +1183,17 @@ export class WhatsAppBotManager {
           try {
             const pngBuffer = renderCandidateListPng(subset, { heading: reply.heading });
             // Send the Bench Snapshot table PNG standalone (never as a quoted reply bubble).
-            await sock.sendMessage(
-              targetJid,
-              {
-                image: pngBuffer,
-                mimetype: 'image/png',
-                ...(reply.caption ? { caption: reply.caption } : {}),
-                ...(mentionList ? { mentions: mentionList } : {}),
-              },
-              undefined,
+            this._trackSentMessage(
+              await sock.sendMessage(
+                targetJid,
+                {
+                  image: pngBuffer,
+                  mimetype: 'image/png',
+                  ...(reply.caption ? { caption: reply.caption } : {}),
+                  ...(mentionList ? { mentions: mentionList } : {}),
+                },
+                undefined,
+              ),
             );
           } catch (err) {
             logger.error({ err: err.message }, 'Failed to render/send full list PNG');
@@ -1071,13 +1203,15 @@ export class WhatsAppBotManager {
                   `• *${c.candidateId}* — ${c.title || c.roleLabel || 'Specialist'} | ${(c.modules || []).join(', ')} | ${c.serviceNowExperience || `${c.experienceYearsMin}+ yrs`}`,
               )
               .join('\n');
-            await sock.sendMessage(
-              targetJid,
-              {
-                text: `${reply.heading || 'Available Professionals'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
-                ...(mentionList ? { mentions: mentionList } : {}),
-              },
-              baseOptions,
+            this._trackSentMessage(
+              await sock.sendMessage(
+                targetJid,
+                {
+                  text: `${reply.heading || 'Available Professionals'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
+                  ...(mentionList ? { mentions: mentionList } : {}),
+                },
+                baseOptions,
+              ),
             );
           }
         } else if (reply.type === 'generated_snapshot') {
@@ -1087,62 +1221,72 @@ export class WhatsAppBotManager {
           try {
             if (!candidate) throw new Error('Candidate not found in active pool');
             const pngBuffer = renderCandidateSnapshotPng(candidate);
-            await sock.sendMessage(
-              targetJid,
-              {
-                image: pngBuffer,
-                mimetype: 'image/png',
-                ...(mentionList ? { mentions: mentionList } : {}),
-              },
-              baseOptions,
+            this._trackSentMessage(
+              await sock.sendMessage(
+                targetJid,
+                {
+                  image: pngBuffer,
+                  mimetype: 'image/png',
+                  ...(mentionList ? { mentions: mentionList } : {}),
+                },
+                baseOptions,
+              ),
             );
           } catch (err) {
             logger.error(
               { err: err.message, candidateId: reply.candidateId },
               'Failed to generate/send Profile Snapshot PNG on WhatsApp',
             );
-            await sock.sendMessage(
-              targetJid,
-              {
-                text: `I couldn't generate the Profile Snapshot for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
-                ...(mentionList ? { mentions: mentionList } : {}),
-              },
-              baseOptions,
+            this._trackSentMessage(
+              await sock.sendMessage(
+                targetJid,
+                {
+                  text: `I couldn't generate the Profile Snapshot for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
+                  ...(mentionList ? { mentions: mentionList } : {}),
+                },
+                baseOptions,
+              ),
             );
           }
         } else if (reply.type === 'image') {
           try {
-            await sock.sendMessage(
-              targetJid,
-              {
-                image: { url: reply.url },
-                ...(reply.caption ? { caption: reply.caption } : {}),
-                ...(mentionList ? { mentions: mentionList } : {}),
-              },
-              baseOptions,
+            this._trackSentMessage(
+              await sock.sendMessage(
+                targetJid,
+                {
+                  image: { url: reply.url },
+                  ...(reply.caption ? { caption: reply.caption } : {}),
+                  ...(mentionList ? { mentions: mentionList } : {}),
+                },
+                baseOptions,
+              ),
             );
           } catch (err) {
             logger.error(
               { err: err.message, candidateId: reply.candidateId },
               'Failed to send candidate Profile Snapshot on WhatsApp',
             );
-            await sock.sendMessage(
-              targetJid,
-              {
-                text: `I couldn't load the Profile Snapshot for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
-                ...(mentionList ? { mentions: mentionList } : {}),
-              },
-              baseOptions,
+            this._trackSentMessage(
+              await sock.sendMessage(
+                targetJid,
+                {
+                  text: `I couldn't load the Profile Snapshot for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
+                  ...(mentionList ? { mentions: mentionList } : {}),
+                },
+                baseOptions,
+              ),
             );
           }
         } else if (reply.type === 'text' && reply.text) {
-          await sock.sendMessage(
-            targetJid,
-            {
-              text: reply.text,
-              ...(mentionList ? { mentions: mentionList } : {}),
-            },
-            baseOptions,
+          this._trackSentMessage(
+            await sock.sendMessage(
+              targetJid,
+              {
+                text: reply.text,
+                ...(mentionList ? { mentions: mentionList } : {}),
+              },
+              baseOptions,
+            ),
           );
         }
       } finally {
@@ -1155,9 +1299,200 @@ export class WhatsAppBotManager {
     }
   }
 
+  async _handleIntakeGroupMessage({
+    sock,
+    msg,
+    remoteJid,
+    rawParticipant,
+    senderJid,
+    phone,
+    fromMe,
+    text,
+    mentioned,
+    attachment,
+    groupConfig,
+  }) {
+    const sessionKey = `${remoteJid}::${senderJid}`;
+    const timeoutMs = (this.config.sessionTimeoutSeconds || 120) * 1000;
+    const cleanupMs = this.config.sessionTtlHours * 60 * 60 * 1000;
+    const senderPhoneDigits = normalizePhoneDigits(phone);
+    const canUpload = isIntakeUploaderAllowed({
+      groupConfig,
+      senderPhoneDigits,
+      fromMe,
+    });
+
+    const saveIntakeState = async (nextState) => {
+      const now = Date.now();
+      if (nextState === 'NEW') {
+        await Session.findOneAndUpdate(
+          { jid: sessionKey },
+          {
+            $set: {
+              state: 'NEW',
+              targetJid: '',
+              mentionJid: '',
+              sourceGroupJid: '',
+              replyMode: 'group',
+              warnedAt: null,
+              expiresAt: new Date(now),
+              cleanupAt: new Date(now + cleanupMs),
+            },
+          },
+        );
+        return;
+      }
+      await Session.findOneAndUpdate(
+        { jid: sessionKey },
+        {
+          $set: {
+            state: nextState,
+            targetJid: remoteJid,
+            mentionJid: fromMe ? '' : rawParticipant,
+            sourceGroupJid: remoteJid,
+            replyMode: 'group',
+            warnedAt: null,
+            expiresAt: new Date(now + timeoutMs),
+            cleanupAt: new Date(now + cleanupMs),
+          },
+        },
+        { upsert: true },
+      );
+    };
+
+    const sendIntakeText = async (bodyText) => {
+      if (this.stopping || this.sock !== sock) return;
+      const mentionList = !fromMe && rawParticipant ? [rawParticipant] : undefined;
+      const tagPrefix = !fromMe && rawParticipant ? `@${rawParticipant.split('@')[0].split(':')[0]} ` : '';
+      this._trackSentMessage(
+        await sock.sendMessage(
+          remoteJid,
+          {
+            text: `${tagPrefix}${bodyText}`,
+            ...(mentionList ? { mentions: mentionList } : {}),
+          },
+          { quoted: msg },
+        ),
+      );
+    };
+
+    // Serialize intake actions per group so rapid uploads cannot collide on dedupe or IDs.
+    await this.enqueueForJid(remoteJid, async () => {
+      if (this.stopping || this.sock !== sock) return;
+      const now = Date.now();
+      const existingSession = await Session.findOne({ jid: sessionKey }).lean();
+      const activeState =
+        existingSession &&
+        INTAKE_STATES.has(existingSession.state) &&
+        (!existingSession.expiresAt || existingSession.expiresAt.getTime() > now)
+          ? existingSession.state
+          : 'NEW';
+
+      const activeCandidates = await Candidate.find({ active: true }).sort({ candidateId: 1 }).lean();
+
+      const decision = handleIntakeMessage({
+        sessionState: activeState,
+        text,
+        groupTriggered: mentioned,
+        canUpload,
+        attachmentKind: attachment.kind,
+        candidates: activeCandidates,
+      });
+
+      if (decision.ignore) {
+        return;
+      }
+
+      if (decision.action === 'INGEST_DOCUMENT') {
+        if (attachment.fileLength && attachment.fileLength > MAX_CV_BYTES) {
+          await saveIntakeState('INTAKE_AWAITING_CV');
+          await sendIntakeText(
+            '⚠️ File exceeds the *10 MB* limit. Please send a smaller *PDF (.pdf)* or *Word (.docx)* file.',
+          );
+          return;
+        }
+
+        await sendIntakeText('⏳ Processing CV, please wait a moment…');
+
+        let buffer;
+        try {
+          buffer = await downloadMediaMessage(
+            msg,
+            'buffer',
+            {},
+            {
+              logger: waLogger,
+              reuploadRequest: sock.updateMediaMessage,
+            },
+          );
+        } catch (err) {
+          logger.error({ err: err.message, remoteJid }, 'Failed to download CV from WhatsApp intake group');
+          await saveIntakeState('INTAKE_AWAITING_CV');
+          await sendIntakeText('⚠️ Could not download the file from WhatsApp. Please try sending it again.');
+          return;
+        }
+
+        if (!Buffer.isBuffer(buffer) || buffer.length > MAX_CV_BYTES) {
+          await saveIntakeState('INTAKE_AWAITING_CV');
+          await sendIntakeText(
+            buffer?.length > MAX_CV_BYTES
+              ? '⚠️ File exceeds the *10 MB* limit. Please send a smaller PDF or Word (.docx) file.'
+              : buildIntakeWrongFileText(),
+          );
+          return;
+        }
+
+        const result = await ingestCvForNewCandidate({
+          buffer,
+          filename: attachment.fileName || 'resume.pdf',
+          geminiConfig: this.config.gemini || {},
+          active: true,
+        });
+
+        if (result.status === 'duplicate') {
+          await saveIntakeState('INTAKE_MENU');
+          await sendIntakeText(
+            `${formatDuplicateMessage(result.duplicate, { forWhatsApp: true })}\n\n${buildIntakeMenuText()}`,
+          );
+          return;
+        }
+
+        if (result.status === 'invalid' || result.status === 'error') {
+          await saveIntakeState('INTAKE_AWAITING_CV');
+          await sendIntakeText(`⚠️ ${result.error}`);
+          return;
+        }
+
+        await saveIntakeState('INTAKE_SNAPSHOT_LOOKUP');
+        await sendIntakeText(buildIntakeCreatedText(result.candidate));
+        return;
+      }
+
+      await saveIntakeState(decision.nextState);
+      if (Array.isArray(decision.replies) && decision.replies.length > 0) {
+        const replyController = this._createSessionAbortController(sessionKey);
+        try {
+          await this._sendReplies({
+            sock,
+            targetJid: remoteJid,
+            replies: decision.replies,
+            quotedMsg: msg,
+            mentionJid: fromMe ? null : rawParticipant,
+            candidates: activeCandidates,
+            sessionSignal: replyController.signal,
+          });
+        } finally {
+          if (this.sessionAbortControllers.get(sessionKey) === replyController) {
+            this.sessionAbortControllers.delete(sessionKey);
+          }
+        }
+      }
+    });
+  }
+
   async _handleIncomingMessage(sock, msg) {
     const remoteJid = msg?.key?.remoteJid;
-    if (!remoteJid || msg?.key?.fromMe) {
+    if (!remoteJid) {
       return;
     }
 
@@ -1167,15 +1502,20 @@ export class WhatsAppBotManager {
     }
 
     const msgId = msg?.key?.id;
+    const fromMe = Boolean(msg?.key?.fromMe);
+    if (fromMe && (!fromGroup || (msgId && this.sentBotMessageIds.has(msgId)))) {
+      return;
+    }
     if (this.markSeen(msgId)) {
       return;
     }
 
+    const attachment = fromGroup ? extractAttachmentInfo(msg.message) : { kind: 'none' };
     const rawText = extractIncomingText(msg.message).trim();
     const botBareIds = fromGroup ? getBotBareIds(sock) : [];
     const resolvedMentions = fromGroup ? await resolveMentionedJids(msg.message, sock) : [];
     const mentioned = fromGroup ? isBotInResolvedMentions(resolvedMentions, botBareIds) : false;
-    if (!rawText && !mentioned) {
+    if (!rawText && !mentioned && attachment.kind === 'none') {
       return;
     }
     const botMentionNumericIds = mentioned
@@ -1195,7 +1535,9 @@ export class WhatsAppBotManager {
     const pushName = String(msg?.pushName || '').trim().slice(0, 120);
 
     // Resolve sender identity cleanly (prefer @s.whatsapp.net alt JID when available).
-    const rawParticipant = fromGroup ? msg?.key?.participant : remoteJid;
+    const rawParticipant = fromGroup
+      ? msg?.key?.participant || (fromMe ? sock?.user?.id || '' : '')
+      : remoteJid;
     const altParticipant = fromGroup ? msg?.key?.participantAlt : msg?.key?.remoteJidAlt;
     if (!rawParticipant) {
       return;
@@ -1220,7 +1562,7 @@ export class WhatsAppBotManager {
 
     // In groups, ignore silently when DB is offline (never spam unconfigured groups).
     if (!getDbStatus().connected) {
-      if (!fromGroup && matchesWakeWord(text, this.config.wakeWords)) {
+      if (!fromMe && !fromGroup && matchesWakeWord(text, this.config.wakeWords)) {
         await sock.sendMessage(remoteJid, {
           text: 'Our service is temporarily unavailable. Please try again in a moment.',
         });
@@ -1243,6 +1585,29 @@ export class WhatsAppBotManager {
       }
       groupConfig = await GroupConfig.findOne({ ownerPhone, jid: remoteJid }).lean();
       if (!groupConfig || !groupConfig.enabled) {
+        return;
+      }
+
+      // Dedicated internal HR / CV Intake group (no spokesperson, no leads, no client flow).
+      if (groupConfig.mode === 'intake') {
+        await this._handleIntakeGroupMessage({
+          sock,
+          msg,
+          remoteJid,
+          rawParticipant,
+          senderJid,
+          phone,
+          fromMe,
+          text,
+          mentioned,
+          attachment,
+          groupConfig,
+        });
+        return;
+      }
+
+      // Client groups strictly ignore bot's own messages and captionless media.
+      if (fromMe || (!rawText && !mentioned)) {
         return;
       }
 

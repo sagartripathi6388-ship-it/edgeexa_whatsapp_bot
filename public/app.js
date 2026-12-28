@@ -459,14 +459,24 @@
         `Auto-filled via ${result.extractionMode === 'gemini' ? 'Gemini AI' : 'Offline Heuristic'}.`,
       ];
       if (result.duplicate) {
-        messages.push(`Duplicate CV detected — matches ${result.duplicate.candidateId} (${result.duplicate.name}).`);
+        messages.push(
+          result.duplicateMessage ||
+            `This is a duplicate record (${result.duplicate.candidateId} — ${result.duplicate.name}). Please add it or update it manually via the Admin Panel.`,
+        );
       }
       if (Array.isArray(result.warnings) && result.warnings.length > 0) {
         messages.push(...result.warnings);
       }
-      statusBox.className = result.duplicate || result.warnings?.length ? 'alert alert-warn' : 'alert';
+      statusBox.className = result.duplicate
+        ? 'alert alert-error'
+        : result.warnings?.length
+          ? 'alert alert-warn'
+          : 'alert';
       statusBox.textContent = messages.join(' • ');
-      showToast('CV parsed — review fields and save');
+      showToast(
+        result.duplicate ? `Duplicate detected: ${result.duplicate.candidateId}` : 'CV parsed — review fields and save',
+        Boolean(result.duplicate),
+      );
     } catch (err) {
       statusBox.className = 'alert alert-error';
       statusBox.textContent = err.message;
@@ -871,16 +881,66 @@
           };
 
           const batchDup = nextRow.cvFileHash ? seenBatchHashes.get(nextRow.cvFileHash) : null;
+          const normName = String(nextRow.data.name || '')
+            .toLowerCase()
+            .replace(/^(?:mr|mrs|ms|miss|dr|prof|er)\.?\s+/i, '')
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const normMods = new Set(
+            nextRow.data.modules
+              .split(',')
+              .map((m) => m.trim().toLowerCase())
+              .filter(Boolean),
+          );
+          const batchDataDup =
+            !result.duplicate && !batchDup && normName.length >= 2
+              ? state.bulkCv.rows.find((other) => {
+                  if (other.id === nextRow.id) return false;
+                  if (other.status !== 'ready' && other.status !== 'duplicate') return false;
+                  const oName = String(other.data?.name || '')
+                    .toLowerCase()
+                    .replace(/^(?:mr|mrs|ms|miss|dr|prof|er)\.?\s+/i, '')
+                    .replace(/[^a-z0-9\s]/g, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                  if (!oName || oName !== normName) return false;
+                  if ((other.data?.platform || 'ServiceNow').toLowerCase() !== (nextRow.data.platform || 'ServiceNow').toLowerCase()) {
+                    return false;
+                  }
+                  const oMods = new Set(
+                    String(other.data?.modules || '')
+                      .split(',')
+                      .map((m) => m.trim().toLowerCase())
+                      .filter(Boolean),
+                  );
+                  for (const m of normMods) {
+                    if (oMods.has(m)) return true;
+                  }
+                  const oExp = Number(other.data?.experienceYearsMin || 0);
+                  const nExp = Number(nextRow.data.experienceYearsMin || 0);
+                  return nExp > 0 && oExp > 0 && Math.abs(oExp - nExp) <= 1;
+                })
+              : null;
+
           if (result.duplicate) {
             nextRow.status = 'duplicate';
             nextRow.duplicateLabel = `${result.duplicate.candidateId}`;
             nextRow.checked = false;
-            nextRow.warnings.unshift(`Matches existing ${result.duplicate.candidateId} (${result.duplicate.name})`);
+            nextRow.warnings.unshift(
+              result.duplicateMessage ||
+                `This is a duplicate record (${result.duplicate.candidateId} — ${result.duplicate.name}). Please add it or update it manually via the Admin Panel.`,
+            );
           } else if (batchDup) {
             nextRow.status = 'duplicate';
             nextRow.duplicateLabel = 'batch dup';
             nextRow.checked = false;
-            nextRow.warnings.unshift(`Same file as ${batchDup}`);
+            nextRow.warnings.unshift(`Duplicate file in this batch (same as ${batchDup})`);
+          } else if (batchDataDup) {
+            nextRow.status = 'duplicate';
+            nextRow.duplicateLabel = 'batch dup';
+            nextRow.checked = false;
+            nextRow.warnings.unshift(`Duplicate employee details in this batch (same as ${batchDataDup.file.name})`);
           } else {
             nextRow.status = 'ready';
             nextRow.checked = Boolean(nextRow.data.name && nextRow.data.modules.trim());
@@ -1353,13 +1413,17 @@
     const empty = $('sp-groups-empty');
     picker.textContent = '';
 
-    if (!Array.isArray(state.groups) || state.groups.length === 0) {
+    // Never show the internal HR / CV Intake group in spokesperson attachments.
+    const clientGroups = (Array.isArray(state.groups) ? state.groups : []).filter(
+      (g) => g.mode !== 'intake',
+    );
+    if (clientGroups.length === 0) {
       empty.classList.remove('hidden');
       return;
     }
     empty.classList.add('hidden');
 
-    for (const g of state.groups) {
+    for (const g of clientGroups) {
       const label = el('label', 'checkbox-row');
       label.style.padding = '6px 10px';
       label.style.border = '1px solid #d0d7de';
@@ -1505,15 +1569,26 @@
 
     const groups = data.groups || [];
     state.groups = groups;
+    const intakeGroup = groups.find((g) => g.mode === 'intake') || null;
+    const clientGroups = groups.filter((g) => g.mode !== 'intake');
+
+    renderHrIntakePanel(intakeGroup);
+
     listEl.textContent = '';
-    if (groups.length === 0) {
+    if (clientGroups.length === 0) {
       listEl.appendChild(
-        el('p', 'muted', 'No WhatsApp groups found yet. Connect WhatsApp and click "Refresh Groups".'),
+        el(
+          'p',
+          'muted',
+          intakeGroup
+            ? 'No client-facing groups left. All other WhatsApp groups will appear here.'
+            : 'No WhatsApp groups found yet. Connect WhatsApp and click "Refresh Groups".',
+        ),
       );
       return;
     }
 
-    for (const g of groups) {
+    for (const g of clientGroups) {
       let selectedIds = [...new Set((g.assignedCandidateIds || []).map((id) => String(id).toUpperCase()))];
       const isExpanded = state.expandedGroups.has(g.jid);
 
@@ -1705,6 +1780,7 @@
 
           const nextPayload = {
             name: g.name || '',
+            mode: 'client',
             enabled: enabledCheckbox.checked,
             replyMode: replyModeSelect.value,
             showAllCandidates: scopeSelect.value === 'all',
@@ -1718,6 +1794,7 @@
             body: JSON.stringify(nextPayload),
           });
           // Sync in-memory group state so opening Edit on a spokesperson never shows stale checkboxes.
+          g.mode = 'client';
           g.enabled = nextPayload.enabled;
           g.replyMode = nextPayload.replyMode;
           g.showAllCandidates = nextPayload.showAllCandidates;
@@ -1735,13 +1812,247 @@
           saveBtn.disabled = false;
         }
       });
+
+      const makeIntakeBtn = el('button', 'btn btn-ghost btn-sm', 'Use as HR / CV Intake');
+      makeIntakeBtn.type = 'button';
+      makeIntakeBtn.addEventListener('click', async () => {
+        const msg = intakeGroup
+          ? `Switch HR / CV Intake from "${intakeGroup.name}" to "${g.name}"?\n\nOnly 1 HR / CV Intake group is allowed. "${intakeGroup.name}" will move back to Client Groups (disabled).`
+          : `Set "${g.name}" as the single HR / CV Intake group?\n\nIt will move into the dedicated HR panel above with no spokesperson and no leads.`;
+        if (!window.confirm(msg)) return;
+        makeIntakeBtn.disabled = true;
+        errBox.classList.add('hidden');
+        try {
+          await api(`/api/groups/${encodeURIComponent(g.jid)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: g.name || '',
+              mode: 'intake',
+              enabled: true,
+              replaceExistingIntake: true,
+              intakeAllowedPhones: g.intakeAllowedPhones || [],
+              intakeAllowFromMe: g.intakeAllowFromMe !== false,
+            }),
+          });
+          showToast(`"${g.name}" is now your HR / CV Intake group`);
+          await refreshGroups();
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
+        } finally {
+          makeIntakeBtn.disabled = false;
+        }
+      });
+
       actionsRow.appendChild(saveBtn);
+      actionsRow.appendChild(makeIntakeBtn);
       actionsRow.appendChild(unsavedBadge);
       body.appendChild(actionsRow);
 
       card.appendChild(body);
       listEl.appendChild(card);
     }
+  }
+
+  function renderHrIntakePanel(intakeGroup) {
+    const container = $('hr-intake-container');
+    if (!container) return;
+    container.textContent = '';
+
+    if (!intakeGroup) {
+      const p = el(
+        'p',
+        'muted',
+        'No HR / CV Intake group selected yet. Open any group under Client Groups below and click "Use as HR / CV Intake" (only 1 group allowed).',
+      );
+      p.style.margin = '0';
+      container.appendChild(p);
+      return;
+    }
+
+    const head = el('div', 'group-card-head');
+    const titleWrap = el('div', 'group-title-wrap');
+    titleWrap.appendChild(el('strong', '', intakeGroup.name || intakeGroup.jid));
+    titleWrap.appendChild(
+      el(
+        'span',
+        'muted',
+        `${intakeGroup.size || 0} total members • Command: @bot → 1) Upload CV (PDF/DOCX)  2) View Snapshot`,
+      ),
+    );
+    head.appendChild(titleWrap);
+
+    const headActions = el('div', 'actions-row');
+    headActions.appendChild(el('span', 'pill pill-ok', 'Active HR Group'));
+    const removeBtn = el('button', 'btn btn-danger btn-sm', 'Switch to Client Group');
+    removeBtn.type = 'button';
+    removeBtn.addEventListener('click', async () => {
+      if (
+        !window.confirm(
+          `Remove "${intakeGroup.name}" as HR / CV Intake group and move it back to Client Groups (disabled)?`,
+        )
+      ) {
+        return;
+      }
+      removeBtn.disabled = true;
+      try {
+        await api(`/api/groups/${encodeURIComponent(intakeGroup.jid)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: intakeGroup.name || '',
+            mode: 'client',
+            enabled: false,
+            intakeAllowedPhones: intakeGroup.intakeAllowedPhones || [],
+            intakeAllowFromMe: intakeGroup.intakeAllowFromMe !== false,
+          }),
+        });
+        showToast(`Moved "${intakeGroup.name}" back to Client Groups`);
+        await refreshGroups();
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        removeBtn.disabled = false;
+      }
+    });
+    headActions.appendChild(removeBtn);
+    head.appendChild(headActions);
+    container.appendChild(head);
+
+    // Toggle for the bot's own number
+    const allowMeRow = el('div', 'hr-member-row');
+    allowMeRow.style.marginTop = '12px';
+    const allowMeInfo = el('div', '');
+    allowMeInfo.appendChild(el('strong', '', 'Bot Number (You)'));
+    allowMeInfo.appendChild(
+      el('div', 'muted', 'Allow uploading CVs directly from this bot-linked WhatsApp account'),
+    );
+    const allowMeLabel = el('label', 'switch-label');
+    const allowMeCb = document.createElement('input');
+    allowMeCb.type = 'checkbox';
+    allowMeCb.checked = intakeGroup.intakeAllowFromMe !== false;
+    const allowMeTxt = el('span', '', allowMeCb.checked ? 'ON' : 'OFF');
+    allowMeCb.addEventListener('change', () => {
+      allowMeTxt.textContent = allowMeCb.checked ? 'ON' : 'OFF';
+    });
+    allowMeLabel.appendChild(allowMeCb);
+    allowMeLabel.appendChild(allowMeTxt);
+    allowMeRow.appendChild(allowMeInfo);
+    allowMeRow.appendChild(allowMeLabel);
+    container.appendChild(allowMeRow);
+
+    const membersHead = el('div', 'actions-row');
+    membersHead.style.justifyContent = 'space-between';
+    membersHead.style.marginTop = '14px';
+    membersHead.appendChild(
+      el('strong', '', 'Who Can Upload CVs (Other Group Members)'),
+    );
+    const refreshMembersBtn = el('button', 'btn btn-ghost btn-sm', 'Refresh Members');
+    refreshMembersBtn.type = 'button';
+    membersHead.appendChild(refreshMembersBtn);
+    container.appendChild(membersHead);
+
+    const membersWrap = el('div', 'hr-members-list');
+    membersWrap.appendChild(el('p', 'muted', 'Loading group members…'));
+    container.appendChild(membersWrap);
+
+    const errBox = el('div', 'alert alert-error hidden');
+    errBox.style.marginTop = '10px';
+    container.appendChild(errBox);
+
+    let allowedSet = new Set(
+      (intakeGroup.intakeAllowedPhones || [])
+        .map((p) => String(p).replace(/\D/g, ''))
+        .filter(Boolean),
+    );
+
+    const loadMembers = async () => {
+      errBox.classList.add('hidden');
+      refreshMembersBtn.disabled = true;
+      membersWrap.textContent = '';
+      membersWrap.appendChild(el('p', 'muted', 'Loading group members…'));
+      try {
+        const res = await api(`/api/groups/${encodeURIComponent(intakeGroup.jid)}/members`);
+        const members = res.members || [];
+        membersWrap.textContent = '';
+        if (members.length === 0) {
+          membersWrap.appendChild(
+            el(
+              'p',
+              'muted',
+              'No other members found in this group (only the bot number is currently present).',
+            ),
+          );
+          return;
+        }
+        for (const m of members) {
+          const row = el('div', 'hr-member-row');
+          const info = el('div', 'actions-row');
+          info.appendChild(el('strong', '', m.phoneDisplay || `+${m.phoneDigits}`));
+          if (m.isAdmin) {
+            info.appendChild(el('span', 'pill pill-muted', 'Group Admin'));
+          }
+          const lbl = el('label', 'switch-label');
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = allowedSet.has(m.phoneDigits);
+          const txt = el('span', '', cb.checked ? 'ON' : 'OFF');
+          cb.addEventListener('change', () => {
+            if (cb.checked) allowedSet.add(m.phoneDigits);
+            else allowedSet.delete(m.phoneDigits);
+            txt.textContent = cb.checked ? 'ON' : 'OFF';
+          });
+          lbl.appendChild(cb);
+          lbl.appendChild(txt);
+          row.appendChild(info);
+          row.appendChild(lbl);
+          membersWrap.appendChild(row);
+        }
+      } catch (err) {
+        membersWrap.textContent = '';
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        refreshMembersBtn.disabled = false;
+      }
+    };
+
+    refreshMembersBtn.addEventListener('click', loadMembers);
+
+    const actions = el('div', 'actions-row');
+    actions.style.marginTop = '12px';
+    const saveHrBtn = el('button', 'btn btn-primary btn-sm', 'Save HR Upload Permissions');
+    saveHrBtn.type = 'button';
+    saveHrBtn.addEventListener('click', async () => {
+      errBox.classList.add('hidden');
+      saveHrBtn.disabled = true;
+      try {
+        await api(`/api/groups/${encodeURIComponent(intakeGroup.jid)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: intakeGroup.name || '',
+            mode: 'intake',
+            enabled: true,
+            intakeAllowedPhones: [...allowedSet],
+            intakeAllowFromMe: allowMeCb.checked,
+          }),
+        });
+        intakeGroup.intakeAllowedPhones = [...allowedSet];
+        intakeGroup.intakeAllowFromMe = allowMeCb.checked;
+        showToast('HR / CV Intake upload permissions saved');
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        saveHrBtn.disabled = false;
+      }
+    });
+    actions.appendChild(saveHrBtn);
+    container.appendChild(actions);
+
+    loadMembers();
   }
 
   async function refreshClients() {

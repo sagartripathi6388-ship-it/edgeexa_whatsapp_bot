@@ -4,7 +4,7 @@ This file tracks features intentionally deferred so they can be picked up later 
 
 ## 1. WhatsApp Intake Group — Auto CV Upload
 
-- **Status:** Deferred (for now, auto-populate CV upload is built in the **Admin Panel** first; build shared services so this can plug in later with minimal rework).
+- **Status:** Implemented (dedicated single `HR / CV Intake` group per account, member upload ON/OFF toggles, `@bot` 2-option HR menu, PDF/DOCX validation, universal 2-layer duplicate blocking, post-upload snapshot lookup by Name/ID/`list`, zero spokesperson, zero leads).
 - **Agreed Behavior:**
   - Dedicated WhatsApp group (e.g., *Employee Details*) where dropping a CV (PDF or DOCX, with or without caption) automatically extracts candidate details and creates a new employee record.
   - **Snapshot rule (applies everywhere):** If a manual Profile Snapshot (`cvImageUrl`) is uploaded, send that uploaded image; otherwise auto-generate the EdgeExa-branded Profile Snapshot PNG in code (`@resvg/resvg-js`).

@@ -15,6 +15,9 @@ export const SESSION_STATES = [
   'AWAITING_EMAIL',
   'AWAITING_EXTRA_EMAILS',
   'AWAITING_SUPPORT_QUERY',
+  'INTAKE_MENU',
+  'INTAKE_AWAITING_CV',
+  'INTAKE_SNAPSHOT_LOOKUP',
 ];
 
 const sessionSchema = new mongoose.Schema(

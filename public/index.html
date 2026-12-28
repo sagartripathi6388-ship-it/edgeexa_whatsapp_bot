@@ -310,6 +310,21 @@
           </div>
           <div id="groups-status-note" class="alert hidden"></div>
 
+          <!-- Separate dedicated section for the single internal HR / CV Intake group -->
+          <div id="hr-intake-section" class="card hr-intake-card" style="margin-bottom: 18px">
+            <div class="card-header" style="margin-bottom: 8px">
+              <div>
+                <h3 style="margin: 0">HR / CV Intake Group <span class="pill pill-warn" style="margin-left: 8px">Internal Only • 1 Group Max</span></h3>
+                <p class="muted" style="margin: 4px 0 0">
+                  Dedicated group for HR to tag the bot (<code>@bot</code>) to upload PDF/Word CVs or search employee snapshots. <strong>No spokesperson, no CC emails, and no leads generated.</strong>
+                </p>
+              </div>
+            </div>
+            <div id="hr-intake-container">
+              <p class="muted" style="margin: 0">No HR / CV Intake group selected yet. Open any group under <strong>Client Groups</strong> below and click <strong>Use as HR / CV Intake</strong>.</p>
+            </div>
+          </div>
+
           <div class="card" style="margin-bottom: 16px">
             <div class="card-header">
               <div>
@@ -375,6 +390,12 @@
             </form>
           </details>
 
+          <div class="section-header" style="margin-bottom: 10px">
+            <div>
+              <h3 style="margin: 0">Client Groups (Spokesperson &amp; Lead Routing)</h3>
+              <p class="muted" style="margin: 4px 0 0">Only client-facing groups appear here. Moving a group to HR / CV Intake places it in the dedicated panel above.</p>
+            </div>
+          </div>
           <div id="groups-list" class="groups-stack"></div>
         </section>
 

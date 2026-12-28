@@ -55,16 +55,21 @@ async function syncSpokespersonGroups({ spokespersonId, validated, botManager })
     logger.debug({ err: err.message }, 'Could not read live group names during spokesperson sync');
   }
 
+  // Never attach a spokesperson to the internal HR / CV Intake group.
+  const intakeDocs = await GroupConfig.find({ ownerPhone, mode: 'intake' }).select('jid').lean();
+  const intakeJids = new Set(intakeDocs.map((d) => d.jid));
+  const safeJids = cleanJids.filter((jid) => !intakeJids.has(jid));
+
   await GroupConfig.updateMany(
     {
       ownerPhone,
       spokespersonId,
-      ...(cleanJids.length > 0 ? { jid: { $nin: cleanJids } } : {}),
+      ...(safeJids.length > 0 ? { jid: { $nin: safeJids } } : {}),
     },
     { $set: { spokespersonId: null } },
   );
 
-  for (const jid of cleanJids) {
+  for (const jid of safeJids) {
     const liveName = liveNameMap.get(jid);
     await GroupConfig.findOneAndUpdate(
       { ownerPhone, jid },

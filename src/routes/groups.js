@@ -14,12 +14,16 @@ import { isMailerConfigured, isValidEmail, sanitizeEmailList } from '../services
 
 const groupUpdateSchema = z.object({
   name: z.string().trim().max(200).optional(),
+  mode: z.enum(['client', 'intake']).default('client'),
   enabled: z.boolean().default(false),
   replyMode: z.enum(['dm', 'group']).default('dm'),
   showAllCandidates: z.boolean().default(true),
   assignedCandidateIds: z.array(z.string().trim().toUpperCase().max(30)).default([]),
   ccEmails: z.array(z.string().trim().max(160)).default([]),
   spokespersonId: z.string().trim().nullable().optional(),
+  intakeAllowedPhones: z.array(z.string().trim().max(30)).default([]),
+  intakeAllowFromMe: z.boolean().default(true),
+  replaceExistingIntake: z.boolean().optional(),
 });
 
 export function createGroupsRouter(botManager) {
@@ -71,6 +75,7 @@ export function createGroupsRouter(botManager) {
         name: lg.name,
         size: lg.size,
         online: true,
+        mode: saved?.mode === 'intake' ? 'intake' : 'client',
         enabled: Boolean(saved?.enabled),
         replyMode: saved?.replyMode || 'dm',
         showAllCandidates: saved?.showAllCandidates !== false,
@@ -79,6 +84,10 @@ export function createGroupsRouter(botManager) {
         spokespersonId: sp ? spId : '',
         spokespersonName: sp?.name || '',
         spokespersonEmail: sp?.email || '',
+        intakeAllowedPhones: Array.isArray(saved?.intakeAllowedPhones)
+          ? saved.intakeAllowedPhones
+          : [],
+        intakeAllowFromMe: saved?.intakeAllowFromMe !== false,
       });
     }
 
@@ -115,6 +124,40 @@ export function createGroupsRouter(botManager) {
     }
   });
 
+  router.get('/:jid/members', async (req, res) => {
+    const groupJid = decodeURIComponent(req.params.jid || '').trim();
+    if (!groupJid.endsWith('@g.us')) {
+      return res.status(400).json({ error: 'Invalid WhatsApp group JID.' });
+    }
+    const waStatus = botManager.getStatus();
+    const ownerPhone = waStatus.connectedUser?.phone || '';
+    if (waStatus.status !== 'connected' || !ownerPhone) {
+      return res.status(409).json({ error: 'WhatsApp must be connected to load group members.' });
+    }
+    try {
+      const members = await botManager.fetchGroupMembers(groupJid);
+      const saved = getDbStatus().connected
+        ? await GroupConfig.findOne({ ownerPhone, jid: groupJid })
+            .select('intakeAllowedPhones intakeAllowFromMe')
+            .lean()
+        : null;
+      const allowedSet = new Set(
+        (saved?.intakeAllowedPhones || []).map((p) => String(p).replace(/\D/g, '')).filter(Boolean),
+      );
+      return res.json({
+        members: members.map((m) => ({
+          ...m,
+          allowed: allowedSet.has(m.phoneDigits),
+        })),
+        intakeAllowFromMe: saved?.intakeAllowFromMe !== false,
+        botPhone: ownerPhone,
+      });
+    } catch (err) {
+      logger.warn({ err: err.message, groupJid }, 'Failed to fetch WhatsApp group members');
+      return res.status(502).json({ error: err.message || 'Failed to load group members.' });
+    }
+  });
+
   router.put('/:jid', async (req, res) => {
     if (!getDbStatus().connected) {
       return res.status(503).json({ error: 'MongoDB is not connected.' });
@@ -133,17 +176,29 @@ export function createGroupsRouter(botManager) {
       });
     }
 
-    const invalidCc = parsed.data.ccEmails.filter((e) => e && !isValidEmail(e));
-    if (invalidCc.length > 0) {
-      return res.status(400).json({
-        error: `Invalid CC email address(es): ${invalidCc.join(', ')}`,
-      });
+    const isIntake = parsed.data.mode === 'intake';
+    if (!isIntake) {
+      const invalidCc = parsed.data.ccEmails.filter((e) => e && !isValidEmail(e));
+      if (invalidCc.length > 0) {
+        return res.status(400).json({
+          error: `Invalid CC email address(es): ${invalidCc.join(', ')}`,
+        });
+      }
     }
 
-    const cleanAssigned = [
-      ...new Set(parsed.data.assignedCandidateIds.map((id) => id.trim().toUpperCase()).filter(Boolean)),
+    const cleanAssigned = isIntake
+      ? []
+      : [
+          ...new Set(
+            parsed.data.assignedCandidateIds.map((id) => id.trim().toUpperCase()).filter(Boolean),
+          ),
+        ];
+    const cleanCc = isIntake ? [] : sanitizeEmailList(parsed.data.ccEmails);
+    const cleanAllowedPhones = [
+      ...new Set(
+        parsed.data.intakeAllowedPhones.map((p) => String(p).replace(/\D/g, '')).filter(Boolean),
+      ),
     ];
-    const cleanCc = sanitizeEmailList(parsed.data.ccEmails);
 
     const waStatus = botManager.getStatus();
     const ownerPhone = waStatus.connectedUser?.phone || '';
@@ -154,7 +209,7 @@ export function createGroupsRouter(botManager) {
     }
 
     let resolvedSpokespersonId = null;
-    if (parsed.data.spokespersonId) {
+    if (!isIntake && parsed.data.spokespersonId) {
       if (!mongoose.isValidObjectId(parsed.data.spokespersonId)) {
         return res.status(400).json({ error: 'Invalid spokesperson selection.' });
       }
@@ -166,6 +221,29 @@ export function createGroupsRouter(botManager) {
     }
 
     try {
+      // Strictly enforce only one HR / CV Intake group per connected WhatsApp account.
+      if (isIntake) {
+        const existingIntake = await GroupConfig.findOne({
+          ownerPhone,
+          mode: 'intake',
+          jid: { $ne: groupJid },
+        })
+          .select('jid name')
+          .lean();
+        if (existingIntake) {
+          if (!parsed.data.replaceExistingIntake) {
+            return res.status(409).json({
+              error: `Only one HR / CV Intake group is allowed. "${existingIntake.name || existingIntake.jid}" is currently set as the HR / CV Intake group.`,
+              existingIntakeGroup: existingIntake,
+            });
+          }
+          await GroupConfig.updateOne(
+            { ownerPhone, jid: existingIntake.jid },
+            { $set: { mode: 'client', enabled: false } },
+          );
+        }
+      }
+
       const updated = await GroupConfig.findOneAndUpdate(
         { ownerPhone, jid: groupJid },
         {
@@ -173,12 +251,15 @@ export function createGroupsRouter(botManager) {
             ownerPhone,
             jid: groupJid,
             name: parsed.data.name || '',
-            enabled: parsed.data.enabled,
-            replyMode: parsed.data.replyMode,
-            showAllCandidates: parsed.data.showAllCandidates,
+            mode: parsed.data.mode,
+            enabled: isIntake ? true : parsed.data.enabled,
+            replyMode: isIntake ? 'group' : parsed.data.replyMode,
+            showAllCandidates: isIntake ? true : parsed.data.showAllCandidates,
             assignedCandidateIds: cleanAssigned,
             ccEmails: cleanCc,
-            spokespersonId: resolvedSpokespersonId,
+            spokespersonId: isIntake ? null : resolvedSpokespersonId,
+            intakeAllowedPhones: cleanAllowedPhones,
+            intakeAllowFromMe: parsed.data.intakeAllowFromMe,
           },
         },
         { upsert: true, returnDocument: 'after', runValidators: true },
@@ -186,6 +267,11 @@ export function createGroupsRouter(botManager) {
 
       return res.json({ group: updated });
     } catch (err) {
+      if (err?.code === 11000) {
+        return res.status(409).json({
+          error: 'Only one HR / CV Intake group is allowed. Disable the existing intake group first.',
+        });
+      }
       logger.error({ err: err.message, groupJid }, 'Failed to save group config');
       return res.status(500).json({ error: 'Failed to save group configuration.' });
     }
