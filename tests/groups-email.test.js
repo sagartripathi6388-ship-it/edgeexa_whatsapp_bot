@@ -204,7 +204,11 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.deepEqual(parseExtendCommand('11', { allowBareMinutes: true }), { action: 'extend', minutes: 11 });
     assert.deepEqual(parseExtendCommand('30', { allowBareMinutes: true }), { action: 'extend', minutes: 30 });
     assert.equal(parseExtendCommand('4', { allowBareMinutes: true }), null);
-    assert.equal(parseExtendCommand('31', { allowBareMinutes: true }), null);
+    assert.deepEqual(parseExtendCommand('31', { allowBareMinutes: true }), { action: 'invalid_extend', minutes: 31 });
+    assert.deepEqual(parseExtendCommand('extend 4'), { action: 'invalid_extend', minutes: 4 });
+    assert.deepEqual(parseExtendCommand('extend 31'), { action: 'invalid_extend', minutes: 31 });
+    assert.deepEqual(parseExtendCommand('2 min'), { action: 'invalid_extend', minutes: 2 });
+    assert.deepEqual(parseExtendCommand('100 min'), { action: 'invalid_extend', minutes: 100 });
     assert.equal(parseExtendCommand('1', { allowBareMinutes: true }), null);
     const outOfRangeWarn = handleBotMessage({
       session: { state: 'AWAITING_NEXT_ACTION', warnedAt: new Date(), matchedCandidateIds: ['EMP-101'], requirement: {} },
@@ -213,12 +217,24 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(outOfRangeWarn.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(outOfRangeWarn.preserveWarning, true);
+    assert.equal(outOfRangeWarn.extendSessionMinutes, undefined);
     assert.match(outOfRangeWarn.replies[0].text, /5.*30.*minutes/i);
+
+    const outOfRangeExplicit = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', warnedAt: null, matchedCandidateIds: ['EMP-101'], requirement: {} },
+      text: 'extend 31',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(outOfRangeExplicit.extendSessionMinutes, undefined);
+    assert.match(outOfRangeExplicit.replies[0].text, /5.*30.*minutes/i);
+
     assert.equal(isLikelyGroupChatter('11', 'AWAITING_NEXT_ACTION', { allowBareMinutes: true }), false);
     assert.equal(isLikelyGroupChatter('99', 'AWAITING_NEXT_ACTION', { allowBareMinutes: true }), false);
     assert.match(loadEnv({ NODE_ENV: 'development' }).groupSessionTimeoutMessage, /Tag me in this group/i);
     assert.equal(parseExtendCommand('5 years'), null);
-    assert.equal(parseExtendCommand('extend 99 min'), null);
+    assert.deepEqual(parseExtendCommand('extend 99 min'), { action: 'invalid_extend', minutes: 99 });
     assert.equal(parseExtendCommand('tomorrow 5pm'), null);
 
     const ext = handleBotMessage({

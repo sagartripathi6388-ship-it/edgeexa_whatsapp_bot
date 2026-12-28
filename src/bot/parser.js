@@ -98,27 +98,30 @@ export function parseExtendCommand(
     if (mins >= 5 && mins <= 30) {
       return { action: 'extend', minutes: mins };
     }
+    if (mins >= 31) {
+      return { action: 'invalid_extend', minutes: mins };
+    }
     return null;
   }
 
   const withKeyword = clean.match(
-    /^(?:extend|restore|keep|add|more)(?:\s+(?:this|the|it|my|session|open|for|by|to)){0,4}\s+(\d{1,2})\s*(?:min|mins|mint|mints|minute|minutes|m)?$/,
+    /^(?:extend|restore|keep|add|more)(?:\s+(?:this|the|it|my|session|open|for|by|to)){0,4}\s+(\d{1,4})\s*(?:min|mins|mint|mints|minute|minutes|m)?$/,
   );
   if (withKeyword) {
     const mins = Number(withKeyword[1]);
-    if (mins >= 1 && mins <= 30) {
+    if (mins >= 5 && mins <= 30) {
       return { action: 'extend', minutes: mins };
     }
-    return null;
+    return { action: 'invalid_extend', minutes: mins };
   }
 
-  const unitOnly = clean.match(/^(\d{1,2})\s*(?:min|mins|mint|mints|minute|minutes|m)$/);
+  const unitOnly = clean.match(/^(\d{1,4})\s*(?:min|mins|mint|mints|minute|minutes|m)$/);
   if (unitOnly) {
     const mins = Number(unitOnly[1]);
-    if (mins >= 1 && mins <= 30) {
+    if (mins >= 5 && mins <= 30) {
       return { action: 'extend', minutes: mins };
     }
-    return null;
+    return { action: 'invalid_extend', minutes: mins };
   }
 
   if (/^(?:extend|keep open|restore|restore session)$/.test(clean)) {

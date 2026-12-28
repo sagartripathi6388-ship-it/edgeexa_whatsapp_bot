@@ -971,9 +971,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
         lead: null,
       };
     }
-    if (allowBareMinutes && /^(?:3[1-9]|[4-9]\d)$/.test(clean)) {
+    if (extendCmd?.action === 'invalid_extend') {
       return {
         nextSession: current,
+        preserveWarning: Boolean(current.warnedAt),
         replies: [
           {
             type: 'text',

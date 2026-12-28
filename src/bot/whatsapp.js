@@ -1820,7 +1820,15 @@ export class WhatsAppBotManager {
           : Promise.resolve(null),
       ]);
 
-      const { ignore, nextSession, replies, lead, emailAction, extendSessionMinutes } = handleBotMessage({
+      const {
+        ignore,
+        nextSession,
+        replies,
+        lead,
+        emailAction,
+        extendSessionMinutes,
+        preserveWarning,
+      } = handleBotMessage({
         session: activeSession,
         text,
         candidates,
@@ -1923,7 +1931,7 @@ export class WhatsAppBotManager {
               extraEmails: Array.isArray(nextSession.extraEmails) ? nextSession.extraEmails : [],
               savedEmail: nextSession.savedEmail || '',
               navHistory: Array.isArray(nextSession.navHistory) ? nextSession.navHistory : [],
-              warnedAt: null,
+              warnedAt: preserveWarning ? activeSession?.warnedAt || null : null,
               expiresAt: computeSessionExpiresAt({
                 nowMs: now,
                 timeoutMs,
@@ -2146,7 +2154,7 @@ export class WhatsAppBotManager {
           { jid: sessionKey, state: nextSession.state },
           {
             $set: {
-              warnedAt: null,
+              warnedAt: preserveWarning ? activeSession?.warnedAt || null : null,
               expiresAt: finalExpiresAt,
               cleanupAt: new Date(sentAt + cleanupMs),
             },
