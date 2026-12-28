@@ -23,6 +23,7 @@
     spokespeople: [],
     currentRep: null,
     expandedGroups: new Set(),
+    hrIntakeExpanded: false,
     picker: {
       selected: new Set(),
       moduleFilter: 'ALL',
@@ -1857,8 +1858,24 @@
 
   function renderHrIntakePanel(intakeGroup) {
     const container = $('hr-intake-container');
+    const statusPill = $('hr-intake-status-pill');
+    const toggleBtn = $('btn-hr-intake-toggle');
     if (!container) return;
+    container._lazyLoadMembers = null;
     container.textContent = '';
+
+    if (statusPill) {
+      if (intakeGroup) {
+        setPill(statusPill, `Active: ${intakeGroup.name || 'HR Group'}`, 'pill-ok');
+      } else {
+        setPill(statusPill, 'Not Set', 'pill-muted');
+      }
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = state.hrIntakeExpanded ? 'Close ▴' : 'Open ▾';
+      toggleBtn.setAttribute('aria-expanded', String(state.hrIntakeExpanded));
+    }
+    container.classList.toggle('hidden', !state.hrIntakeExpanded);
 
     if (!intakeGroup) {
       const p = el(
@@ -1967,7 +1984,9 @@
         .filter(Boolean),
     );
 
+    let membersLoaded = false;
     const loadMembers = async () => {
+      membersLoaded = true;
       errBox.classList.add('hidden');
       refreshMembersBtn.disabled = true;
       membersWrap.textContent = '';
@@ -2052,7 +2071,13 @@
     actions.appendChild(saveHrBtn);
     container.appendChild(actions);
 
-    loadMembers();
+    if (state.hrIntakeExpanded) {
+      loadMembers();
+    } else {
+      container._lazyLoadMembers = () => {
+        if (!membersLoaded) loadMembers();
+      };
+    }
   }
 
   async function refreshClients() {
@@ -2523,6 +2548,17 @@
       }
     });
 
+    $('btn-hr-intake-toggle').addEventListener('click', () => {
+      const container = $('hr-intake-container');
+      const toggleBtn = $('btn-hr-intake-toggle');
+      state.hrIntakeExpanded = !state.hrIntakeExpanded;
+      container.classList.toggle('hidden', !state.hrIntakeExpanded);
+      toggleBtn.textContent = state.hrIntakeExpanded ? 'Close ▴' : 'Open ▾';
+      toggleBtn.setAttribute('aria-expanded', String(state.hrIntakeExpanded));
+      if (state.hrIntakeExpanded && typeof container._lazyLoadMembers === 'function') {
+        container._lazyLoadMembers();
+      }
+    });
     $('btn-refresh-groups').addEventListener('click', () => refreshGroups({ force: true }).catch(() => {}));
     $('common-group-menu-form').addEventListener('submit', async (e) => {
       e.preventDefault();

@@ -312,15 +312,19 @@
 
           <!-- Separate dedicated section for the single internal HR / CV Intake group -->
           <div id="hr-intake-section" class="card hr-intake-card" style="margin-bottom: 18px">
-            <div class="card-header" style="margin-bottom: 8px">
+            <div class="card-header" style="margin-bottom: 0; align-items: center">
               <div>
                 <h3 style="margin: 0">HR / CV Intake Group <span class="pill pill-warn" style="margin-left: 8px">Internal Only • 1 Group Max</span></h3>
-                <p class="muted" style="margin: 4px 0 0">
+                <p id="hr-intake-subtitle" class="muted" style="margin: 4px 0 0">
                   Dedicated group for HR to tag the bot (<code>@bot</code>) to upload PDF/Word CVs or search employee snapshots. <strong>No spokesperson, no CC emails, and no leads generated.</strong>
                 </p>
               </div>
+              <div class="actions-row">
+                <span id="hr-intake-status-pill" class="pill pill-muted">Not Set</span>
+                <button id="btn-hr-intake-toggle" class="btn btn-ghost btn-sm btn-toggle" type="button" aria-expanded="false">Open ▾</button>
+              </div>
             </div>
-            <div id="hr-intake-container">
+            <div id="hr-intake-container" class="group-card-body hidden">
               <p class="muted" style="margin: 0">No HR / CV Intake group selected yet. Open any group under <strong>Client Groups</strong> below and click <strong>Use as HR / CV Intake</strong>.</p>
             </div>
           </div>
