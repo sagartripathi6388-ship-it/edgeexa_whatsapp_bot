@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { isSafeHttpsUrl } from '../bot/flow.js';
 import { logger } from '../config/logger.js';
+import { DOCX_MIME_TYPE, PDF_MIME_TYPE, isDocxBuffer, isPdfBuffer } from './cvExtractor.js';
 
 const MAX_CV_FETCH_BYTES = 10 * 1024 * 1024;
 const MAX_FETCH_REDIRECTS = 3;
@@ -151,9 +152,16 @@ async function fetchUrlBuffer(url, maxBytes) {
   };
 }
 
+function isDocxCandidate(candidate) {
+  const name = String(candidate?.cvPdfFilename || '').toLowerCase();
+  const url = String(candidate?.cvPdfUrl || '').toLowerCase();
+  const mime = String(candidate?.cvMimeType || '').toLowerCase();
+  return name.endsWith('.docx') || url.endsWith('.docx') || mime === DOCX_MIME_TYPE;
+}
+
 /**
  * Fetches the email CV attachment following strict priority:
- * - If cvPdfUrl exists -> fetch PDF ONLY (never also attach image).
+ * - If cvPdfUrl exists -> fetch full CV (PDF or DOCX) ONLY (never also attach image).
  * - Fallback -> fetch cvImageUrl image.
  */
 async function fetchCvAttachment(candidate, cid) {
@@ -163,28 +171,30 @@ async function fetchCvAttachment(candidate, cid) {
     try {
       const fetched = await fetchUrlBuffer(candidate.cvPdfUrl.trim(), MAX_CV_FETCH_BYTES);
       if (fetched) {
-        const isPdf =
-          fetched.contentType.includes('pdf') ||
-          fetched.buffer.subarray(0, 5).toString('ascii') === '%PDF-';
-        if (isPdf) {
+        const looksPdf = fetched.contentType.includes('pdf') || isPdfBuffer(fetched.buffer);
+        const looksDocx =
+          fetched.contentType.includes('wordprocessingml') || isDocxBuffer(fetched.buffer);
+        if (looksPdf || looksDocx) {
+          const ext = looksDocx ? '.docx' : '.pdf';
+          const contentType = looksDocx ? DOCX_MIME_TYPE : PDF_MIME_TYPE;
           const rawName = String(candidate.cvPdfFilename || '').trim();
           const filename =
-            rawName && rawName.toLowerCase().endsWith('.pdf')
+            rawName && (rawName.toLowerCase().endsWith('.pdf') || rawName.toLowerCase().endsWith('.docx'))
               ? rawName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
-              : `${safeId}-CV.pdf`;
+              : `${safeId}-CV${ext}`;
           return {
-            kind: 'pdf',
+            kind: looksDocx ? 'docx' : 'pdf',
             filename,
             content: fetched.buffer,
-            contentType: 'application/pdf',
+            contentType,
           };
         }
       }
-      logger.warn({ candidateId: candidate.candidateId }, 'cvPdfUrl did not return a valid PDF; falling back to URL/image');
+      logger.warn({ candidateId: candidate.candidateId }, 'cvPdfUrl did not return a valid PDF/DOCX');
     } catch (err) {
-      logger.warn({ err: err.message, candidateId: candidate.candidateId }, 'Could not fetch PDF CV; falling back');
+      logger.warn({ err: err.message, candidateId: candidate.candidateId }, 'Could not fetch full CV');
     }
-    // Strict rule: when a PDF CV URL is configured, do not also attach the snapshot image.
+    // Strict rule: when a full CV URL is configured, do not also attach the snapshot image.
     return null;
   }
 
@@ -236,6 +246,7 @@ export function buildCandidateEmailContent({
 
   for (const c of list) {
     const hasPdf = isSafeHttpsUrl(c.cvPdfUrl);
+    const cvFormatLabel = isDocxCandidate(c) ? 'DOCX' : 'PDF';
     textParts.push(
       `--- ${c.candidateId} — ${c.name} ---`,
       `Specialty: ${c.title || c.roleLabel || 'ServiceNow Specialist'}`,
@@ -247,7 +258,7 @@ export function buildCandidateEmailContent({
       c.certifications?.length ? `Certifications: ${c.certifications.join(', ')}` : '',
       c.summary ? `Summary: ${c.summary}` : '',
       hasPdf
-        ? `Full CV (PDF): ${c.cvPdfUrl}`
+        ? `Full CV (${cvFormatLabel}): ${c.cvPdfUrl}`
         : c.cvImageUrl
           ? `CV Link: ${c.cvImageUrl}`
           : 'CV: Our representative will share the file shortly.',
@@ -272,10 +283,11 @@ export function buildCandidateEmailContent({
   const candidateHtmlBlocks = list
     .map((c) => {
       const hasPdf = isSafeHttpsUrl(c.cvPdfUrl);
+      const cvFormatLabel = isDocxCandidate(c) ? 'DOCX' : 'PDF';
       const cid = hasPdf ? null : attachmentCids.get(String(c.candidateId).toUpperCase());
       const expLabel = escapeHtml(c.serviceNowExperience || `${c.experienceYearsMin ?? 0}+ Years`);
       const cvBlock = hasPdf
-        ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvPdfUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">Download Full CV (PDF) &rarr;</a></div>`
+        ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvPdfUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">Download Full CV (${cvFormatLabel}) &rarr;</a></div>`
         : cid
           ? `<div style="margin-top:14px;"><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(c.candidateId)} CV" style="max-width:100%;height:auto;border:1px solid #e2e2dc;border-radius:8px;display:block;" /></div>`
           : isSafeHttpsUrl(c.cvImageUrl)

@@ -5,6 +5,19 @@
     authenticated: false,
     pollTimer: null,
     previewObjectUrl: null,
+    snapshotPreviewObjectUrl: null,
+    parsedSingleCvFile: null,
+    aiExtractionConfigured: false,
+    bulkCv: {
+      rows: [],
+      savedHistory: [],
+      showSaved: false,
+      saveProgress: { done: 0, total: 0 },
+      parsing: false,
+      saving: false,
+      nextLocalId: 1,
+    },
+    recentlyCreatedIds: new Set(),
     candidates: [],
     groups: [],
     spokespeople: [],
@@ -198,10 +211,119 @@
     }
   }
 
+  function revokeSnapshotPreviewUrl() {
+    if (state.snapshotPreviewObjectUrl) {
+      URL.revokeObjectURL(state.snapshotPreviewObjectUrl);
+      state.snapshotPreviewObjectUrl = null;
+    }
+  }
+
+  function updateAiModeBadge() {
+    const badge = $('ai-mode-badge');
+    if (!badge) return;
+    if (state.aiExtractionConfigured) {
+      setPill(badge, 'AI: Gemini Active', 'pill-ok');
+    } else {
+      setPill(badge, 'Offline Heuristic Mode', 'pill-warn');
+    }
+  }
+
+  function openSnapshotPreviewModal({ title, subtitle, imageUrl }) {
+    $('snapshot-preview-title').textContent = title || 'Profile Snapshot Preview';
+    $('snapshot-preview-subtitle').textContent =
+      subtitle || 'EdgeExa auto-generated fallback image (no salary shown).';
+    $('snapshot-preview-img').src = imageUrl;
+    $('snapshot-preview-modal').classList.remove('hidden');
+  }
+
+  function closeSnapshotPreviewModal() {
+    $('snapshot-preview-modal').classList.add('hidden');
+    $('snapshot-preview-img').removeAttribute('src');
+    revokeSnapshotPreviewUrl();
+  }
+
+  async function previewSnapshotFromPayload(payload, title) {
+    try {
+      const res = await fetch('/api/candidates/preview-snapshot', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        showLogin();
+        throw new Error('Session expired. Please sign in again.');
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Could not render snapshot preview.');
+      }
+      const blob = await res.blob();
+      revokeSnapshotPreviewUrl();
+      state.snapshotPreviewObjectUrl = URL.createObjectURL(blob);
+      openSnapshotPreviewModal({
+        title: title || 'Auto-Generated Snapshot Preview',
+        subtitle: 'Preview only — rendered directly from current fields (salary never shown).',
+        imageUrl: state.snapshotPreviewObjectUrl,
+      });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function readCandidateFormPayload() {
+    let keyProject;
+    let businessOutcomes;
+    try {
+      const kpRaw = $('cand-key-project').value;
+      if (kpRaw) keyProject = JSON.parse(kpRaw);
+    } catch {
+      keyProject = undefined;
+    }
+    try {
+      const boRaw = $('cand-business-outcomes').value;
+      if (boRaw) businessOutcomes = JSON.parse(boRaw);
+    } catch {
+      businessOutcomes = undefined;
+    }
+    return {
+      candidateId: $('cand-id').value.trim() || 'PREVIEW',
+      name: $('cand-name').value.trim() || 'Candidate Profile',
+      platform: $('cand-platform').value.trim() || 'ServiceNow',
+      title: $('cand-title').value.trim(),
+      roleLabel: $('cand-role-label').value.trim(),
+      modules: $('cand-modules').value.trim(),
+      experienceYearsMin: Number($('cand-exp-min').value || 0),
+      serviceNowExperience: $('cand-exp-label').value.trim(),
+      itExperience: $('cand-exp-label').value.trim(),
+      availability: $('cand-availability').value.trim(),
+      location: $('cand-location').value.trim(),
+      workShift: $('cand-shift').value.trim(),
+      certifications: $('cand-certs').value.trim(),
+      summary: $('cand-summary').value.trim(),
+      keyProject,
+      businessOutcomes,
+    };
+  }
+
+  function isDocxCandidate(c) {
+    const name = String(c?.cvPdfFilename || '').toLowerCase();
+    const url = String(c?.cvPdfUrl || '').toLowerCase();
+    return name.endsWith('.docx') || url.endsWith('.docx') || c?.cvMimeType?.includes('wordprocessingml');
+  }
+
   function openCandidateForm(candidate = null) {
     revokePreviewUrl();
+    state.parsedSingleCvFile = null;
     $('cand-form-error').classList.add('hidden');
+    $('single-cv-status').classList.add('hidden');
+    $('single-cv-file').value = '';
+    $('cand-cv-hash').value = '';
+    $('cand-key-project').value = '';
+    $('cand-business-outcomes').value = '';
+    $('cand-review-status').value = '';
     $('candidate-form').reset();
+    updateAiModeBadge();
 
     if (candidate) {
       $('candidate-form-title').textContent = `Edit ${candidate.candidateId}`;
@@ -224,9 +346,18 @@
       $('cand-image-url').value = candidate.cvImageUrl || '';
       $('cand-pdf-url').value = candidate.cvPdfUrl || '';
       $('cand-active').checked = candidate.active !== false;
+      $('cand-cv-hash').value = candidate.cvFileHash || '';
+      $('cand-review-status').value = candidate.reviewStatus || 'APPROVED';
+      if (candidate.keyProject) {
+        $('cand-key-project').value = JSON.stringify(candidate.keyProject);
+      }
+      if (Array.isArray(candidate.businessOutcomes) && candidate.businessOutcomes.length > 0) {
+        $('cand-business-outcomes').value = JSON.stringify(candidate.businessOutcomes);
+      }
 
       if (candidate.cvPdfUrl) {
-        $('cand-pdf-note').textContent = `Current PDF CV: ${candidate.cvPdfFilename || candidate.cvPdfUrl}`;
+        const fmt = isDocxCandidate(candidate) ? 'DOCX' : 'PDF';
+        $('cand-pdf-note').textContent = `Current ${fmt} CV: ${candidate.cvPdfFilename || candidate.cvPdfUrl}`;
         $('cand-pdf-note').classList.remove('hidden');
       } else {
         $('cand-pdf-note').classList.add('hidden');
@@ -234,10 +365,12 @@
 
       if (candidate.cvImageUrl) {
         $('cand-preview-img').src = candidate.cvImageUrl;
-        $('cand-preview-note').textContent = 'Current uploaded CV image';
+        $('cand-preview-note').textContent = 'Current uploaded snapshot image (used on WhatsApp)';
         $('cand-preview-wrap').classList.remove('hidden');
       } else {
-        $('cand-preview-wrap').classList.add('hidden');
+        $('cand-preview-img').src = `/api/candidates/${encodeURIComponent(candidate._id)}/snapshot.png?t=${Date.now()}`;
+        $('cand-preview-note').textContent = 'No manual image uploaded — bot sends this auto-generated snapshot.';
+        $('cand-preview-wrap').classList.remove('hidden');
       }
     } else {
       $('candidate-form-title').textContent = 'Add Employee';
@@ -246,6 +379,13 @@
       $('cand-active').checked = true;
       $('cand-preview-wrap').classList.add('hidden');
       $('cand-pdf-note').classList.add('hidden');
+      api('/api/candidates/next-id')
+        .then((d) => {
+          if (!$('cand-db-id').value && !$('cand-id').value && d.nextCandidateId) {
+            $('cand-id').value = d.nextCandidateId;
+          }
+        })
+        .catch(() => {});
     }
 
     $('candidate-form-card').classList.remove('hidden');
@@ -254,8 +394,634 @@
 
   function closeCandidateForm() {
     revokePreviewUrl();
+    state.parsedSingleCvFile = null;
+    $('single-cv-status').classList.add('hidden');
+    $('single-cv-file').value = '';
     $('candidate-form-card').classList.add('hidden');
     $('candidate-form').reset();
+  }
+
+  async function parseSingleCvFile() {
+    const file = $('single-cv-file').files?.[0];
+    const statusBox = $('single-cv-status');
+    if (!file) {
+      showToast('Select a PDF or DOCX CV file first.', true);
+      return;
+    }
+
+    const btn = $('btn-parse-single-cv');
+    btn.disabled = true;
+    statusBox.className = 'alert';
+    statusBox.textContent = `Parsing ${file.name}…`;
+    statusBox.classList.remove('hidden');
+
+    try {
+      const fd = new FormData();
+      fd.append('cv', file);
+      const result = await api('/api/candidates/parse-cv', { method: 'POST', body: fd });
+      const ext = result.extracted || {};
+
+      if (!$('cand-db-id').value && !$('cand-id').value && result.suggestedCandidateId) {
+        $('cand-id').value = result.suggestedCandidateId;
+      }
+      if (ext.name) $('cand-name').value = ext.name;
+      if (ext.platform) $('cand-platform').value = ext.platform;
+      if (ext.title) $('cand-title').value = ext.title;
+      if (ext.roleLabel) $('cand-role-label').value = ext.roleLabel;
+      if (Array.isArray(ext.modules) && ext.modules.length > 0) {
+        $('cand-modules').value = ext.modules.join(', ');
+      }
+      if (ext.experienceYearsMin !== undefined && ext.experienceYearsMin !== null) {
+        $('cand-exp-min').value = String(ext.experienceYearsMin);
+      }
+      if (ext.serviceNowExperience) $('cand-exp-label').value = ext.serviceNowExperience;
+      if (ext.availability) $('cand-availability').value = ext.availability;
+      if (ext.location) $('cand-location').value = ext.location;
+      if (ext.workShift) $('cand-shift').value = ext.workShift;
+      if (ext.salaryRange) $('cand-salary-range').value = ext.salaryRange;
+      if (Array.isArray(ext.certifications)) $('cand-certs').value = ext.certifications.join(', ');
+      if (Array.isArray(ext.roleTags)) $('cand-role-tags').value = ext.roleTags.join(', ');
+      if (ext.summary) $('cand-summary').value = ext.summary;
+      if (ext.keyProject && Object.keys(ext.keyProject).length > 0) {
+        $('cand-key-project').value = JSON.stringify(ext.keyProject);
+      }
+      if (Array.isArray(ext.businessOutcomes) && ext.businessOutcomes.length > 0) {
+        $('cand-business-outcomes').value = JSON.stringify(ext.businessOutcomes);
+      }
+      if (result.cvFileHash) $('cand-cv-hash').value = result.cvFileHash;
+
+      state.parsedSingleCvFile = file;
+      const fmt = result.kind === 'docx' ? 'DOCX' : 'PDF';
+      $('cand-pdf-note').textContent = `Ready to attach ${fmt} CV on save: ${result.filename}`;
+      $('cand-pdf-note').classList.remove('hidden');
+
+      const messages = [
+        `Auto-filled via ${result.extractionMode === 'gemini' ? 'Gemini AI' : 'Offline Heuristic'}.`,
+      ];
+      if (result.duplicate) {
+        messages.push(`Duplicate CV detected — matches ${result.duplicate.candidateId} (${result.duplicate.name}).`);
+      }
+      if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+        messages.push(...result.warnings);
+      }
+      statusBox.className = result.duplicate || result.warnings?.length ? 'alert alert-warn' : 'alert';
+      statusBox.textContent = messages.join(' • ');
+      showToast('CV parsed — review fields and save');
+    } catch (err) {
+      statusBox.className = 'alert alert-error';
+      statusBox.textContent = err.message;
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  const MAX_BULK_FILES = 25;
+  const BULK_CONCURRENCY = 2;
+
+  function showCandidatesImportBanner(savedIds, asDraft = false) {
+    const banner = $('candidates-import-banner');
+    const textEl = $('candidates-import-banner-text');
+    if (!banner || !textEl || savedIds.length === 0) return;
+    const statusLabel = asDraft ? 'saved as Draft' : 'created and active';
+    const previewList = savedIds.slice(0, 12).join(', ');
+    const more = savedIds.length > 12 ? ` (+${savedIds.length - 12} more)` : '';
+    textEl.textContent = `✅ ${savedIds.length} employee${savedIds.length === 1 ? '' : 's'} ${statusLabel}: ${previewList}${more}`;
+    banner.classList.remove('hidden');
+  }
+
+  function highlightCreatedCandidates(savedIds) {
+    state.recentlyCreatedIds = new Set(savedIds.map((id) => String(id).toUpperCase()));
+    window.clearTimeout(highlightCreatedCandidates._timer);
+    highlightCreatedCandidates._timer = window.setTimeout(() => {
+      state.recentlyCreatedIds.clear();
+      document.querySelectorAll('.cand-card-new').forEach((node) => node.classList.remove('cand-card-new'));
+    }, 4500);
+  }
+
+  function openBulkCvModal() {
+    updateAiModeBadge();
+    renderBulkCvTable();
+    $('bulk-cv-modal').classList.remove('hidden');
+  }
+
+  function closeBulkCvModal({ force = false } = {}) {
+    if (!force && (state.bulkCv.parsing || state.bulkCv.saving)) {
+      if (!window.confirm('Processing is still running. Close the modal anyway?')) return;
+    }
+    if (!state.bulkCv.parsing && !state.bulkCv.saving && state.bulkCv.rows.length === 0) {
+      state.bulkCv.savedHistory = [];
+      state.bulkCv.showSaved = false;
+    }
+    $('bulk-cv-modal').classList.add('hidden');
+  }
+
+  function getReadySelectedBulkRows() {
+    return state.bulkCv.rows.filter((r) => r.checked && (r.status === 'ready' || r.status === 'duplicate'));
+  }
+
+  function renderBulkCvTable() {
+    const tbody = $('bulk-cv-tbody');
+    const emptyMsg = $('bulk-cv-empty');
+    const summaryEl = $('bulk-cv-summary');
+    const bannerEl = $('bulk-cv-banner');
+    const savedBannerEl = $('bulk-cv-saved-banner');
+    const savedBannerTextEl = $('bulk-cv-saved-banner-text');
+    const savedListEl = $('bulk-cv-saved-list');
+    const toggleSavedBtn = $('btn-bulk-toggle-saved');
+    const createBtn = $('btn-bulk-create');
+    const cancelBtn = $('btn-bulk-cancel');
+    const footerNote = $('bulk-footer-note');
+
+    const rows = state.bulkCv.rows;
+    const savedHistory = state.bulkCv.savedHistory;
+    tbody.textContent = '';
+
+    // Show persistent summary inside modal whenever some rows saved while others remain.
+    if (savedHistory.length > 0) {
+      const savedIds = savedHistory.map((item) => item.candidateId).filter(Boolean);
+      const previewIds = savedIds.slice(0, 8).join(', ');
+      const extra = savedIds.length > 8 ? ` (+${savedIds.length - 8} more)` : '';
+      savedBannerTextEl.textContent =
+        rows.length > 0
+          ? `✅ ${savedHistory.length} saved (${previewIds}${extra}). Review or retry remaining row(s) below.`
+          : `✅ ${savedHistory.length} saved (${previewIds}${extra}).`;
+      savedBannerEl.classList.remove('hidden');
+      toggleSavedBtn.textContent = state.bulkCv.showSaved
+        ? 'Hide Saved'
+        : `Show Saved (${savedHistory.length})`;
+      savedListEl.textContent = '';
+      if (state.bulkCv.showSaved) {
+        for (const item of savedHistory) {
+          savedListEl.appendChild(
+            el('span', 'id-chip', `${item.candidateId} — ${item.name || item.filename}`),
+          );
+        }
+        savedListEl.classList.remove('hidden');
+      } else {
+        savedListEl.classList.add('hidden');
+      }
+      cancelBtn.textContent = 'Close';
+    } else {
+      savedBannerEl.classList.add('hidden');
+      savedListEl.classList.add('hidden');
+      cancelBtn.textContent = 'Cancel';
+    }
+
+    if (rows.length === 0) {
+      emptyMsg.textContent =
+        savedHistory.length > 0
+          ? 'All selected CVs have been processed. Click Close or add more files.'
+          : 'Add PDF or DOCX CVs to begin automatic extraction.';
+      emptyMsg.classList.remove('hidden');
+      summaryEl.textContent =
+        savedHistory.length > 0
+          ? `Pending: 0 • Saved in this session: ${savedHistory.length}`
+          : 'No files selected yet.';
+      bannerEl.classList.add('hidden');
+      createBtn.textContent = 'Create Selected (0)';
+      createBtn.disabled = true;
+      footerNote.textContent = 'IDs (EMP-XXX) are assigned atomically on save.';
+      $('bulk-select-all').checked = false;
+      return;
+    }
+
+    emptyMsg.classList.add('hidden');
+    const counts = { queued: 0, parsing: 0, ready: 0, duplicate: 0, failed: 0 };
+    let usedHeuristic = false;
+    for (const r of rows) {
+      counts[r.status] = (counts[r.status] || 0) + 1;
+      if (r.extractionMode === 'heuristic') usedHeuristic = true;
+    }
+    const savedPart = savedHistory.length > 0 ? ` • Saved: ${savedHistory.length}` : '';
+    summaryEl.textContent = `Pending: ${rows.length} • Parsing/Queued: ${counts.parsing + counts.queued} • Ready: ${counts.ready} • Duplicates: ${counts.duplicate} • Failed: ${counts.failed}${savedPart}`;
+
+    if (usedHeuristic && !state.aiExtractionConfigured) {
+      bannerEl.textContent =
+        'Using offline heuristic parser (GEMINI_API_KEY not set). Please double-check extracted Name, Modules, Experience, and Availability before creating.';
+      bannerEl.classList.remove('hidden');
+    } else {
+      bannerEl.classList.add('hidden');
+    }
+
+    const selectable = rows.filter((r) => r.status === 'ready' || r.status === 'duplicate');
+    const selected = getReadySelectedBulkRows();
+    $('bulk-select-all').checked = selectable.length > 0 && selected.length === selectable.length;
+    if (state.bulkCv.saving) {
+      const { done, total } = state.bulkCv.saveProgress;
+      createBtn.textContent = `Saving ${done} / ${total}…`;
+      footerNote.textContent = `Saving ${done} of ${total} employee(s)…`;
+    } else {
+      createBtn.textContent = `Create Selected (${selected.length})`;
+      footerNote.textContent = 'IDs (EMP-XXX) are assigned atomically on save.';
+    }
+    createBtn.disabled = state.bulkCv.saving || state.bulkCv.parsing || selected.length === 0;
+
+    for (const row of rows) {
+      const tr = document.createElement('tr');
+      const canEdit = row.status === 'ready' || row.status === 'duplicate';
+
+      // Checkbox
+      const tdCheck = document.createElement('td');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(row.checked);
+      cb.disabled = !canEdit || state.bulkCv.saving;
+      cb.addEventListener('change', () => {
+        row.checked = cb.checked;
+        const selCount = getReadySelectedBulkRows().length;
+        createBtn.textContent = `Create Selected (${selCount})`;
+        createBtn.disabled = state.bulkCv.saving || state.bulkCv.parsing || selCount === 0;
+      });
+      tdCheck.appendChild(cb);
+      tr.appendChild(tdCheck);
+
+      // File & Status
+      const tdFile = document.createElement('td');
+      const fileCell = el('div', 'bulk-file-cell');
+      fileCell.appendChild(el('strong', '', row.file.name));
+      const pillVariant =
+        row.status === 'ready' || row.status === 'saved'
+          ? 'pill-ok'
+          : row.status === 'duplicate' || row.status === 'parsing'
+            ? 'pill-warn'
+            : row.status === 'failed'
+              ? 'pill-err'
+              : 'pill-muted';
+      const label =
+        row.status === 'saved' && row.savedCandidateId
+          ? `Saved (${row.savedCandidateId})`
+          : row.status === 'duplicate' && row.duplicateLabel
+            ? `Duplicate (${row.duplicateLabel})`
+            : row.status.toUpperCase();
+      fileCell.appendChild(el('span', `pill ${pillVariant}`, label));
+      if (row.error) {
+        fileCell.appendChild(el('div', 'bulk-err-text', row.error));
+      } else if (row.warnings?.length) {
+        fileCell.appendChild(el('div', 'bulk-warn-text', row.warnings.slice(0, 2).join(' • ')));
+      }
+      tdFile.appendChild(fileCell);
+      tr.appendChild(tdFile);
+
+      const makeInput = (field, type = 'text', placeholder = '') => {
+        const td = document.createElement('td');
+        const input = document.createElement('input');
+        input.type = type;
+        if (type === 'number') {
+          input.min = '0';
+          input.max = '60';
+          input.step = '1';
+        }
+        input.value = row.data[field] ?? '';
+        input.placeholder = placeholder;
+        input.disabled = !canEdit || state.bulkCv.saving;
+        input.addEventListener('input', () => {
+          row.data[field] = type === 'number' ? Number(input.value || 0) : input.value;
+        });
+        td.appendChild(input);
+        return td;
+      };
+
+      tr.appendChild(makeInput('name', 'text', 'Full Name'));
+
+      const tdPlat = document.createElement('td');
+      const platSel = document.createElement('select');
+      for (const optVal of ['ServiceNow', 'Ivanti']) {
+        const opt = el('option', '', optVal);
+        opt.value = optVal;
+        platSel.appendChild(opt);
+      }
+      platSel.value = row.data.platform === 'Ivanti' ? 'Ivanti' : 'ServiceNow';
+      platSel.disabled = !canEdit || state.bulkCv.saving;
+      platSel.addEventListener('change', () => {
+        row.data.platform = platSel.value;
+      });
+      tdPlat.appendChild(platSel);
+      tr.appendChild(tdPlat);
+
+      tr.appendChild(makeInput('modules', 'text', 'ITSM, IRM'));
+      tr.appendChild(makeInput('experienceYearsMin', 'number', '5'));
+      tr.appendChild(makeInput('title', 'text', 'Specialty'));
+      tr.appendChild(makeInput('certifications', 'text', 'CSA, CAD'));
+      tr.appendChild(makeInput('availability', 'text', 'Immediate'));
+      tr.appendChild(makeInput('location', 'text', 'Remote'));
+
+      // Actions
+      const tdAct = document.createElement('td');
+      const actWrap = el('div', 'actions-row');
+      actWrap.style.gap = '4px';
+      if (canEdit) {
+        const prevBtn = el('button', 'btn btn-ghost btn-sm', 'Preview');
+        prevBtn.type = 'button';
+        prevBtn.addEventListener('click', () => {
+          previewSnapshotFromPayload(
+            {
+              candidateId: 'AUTO',
+              name: row.data.name || 'Candidate',
+              platform: row.data.platform || 'ServiceNow',
+              title: row.data.title || '',
+              roleLabel: row.data.roleLabel || '',
+              modules: row.data.modules || '',
+              experienceYearsMin: Number(row.data.experienceYearsMin || 0),
+              serviceNowExperience: row.data.serviceNowExperience || `${Number(row.data.experienceYearsMin || 0)}+ Years`,
+              itExperience: row.data.itExperience || `${Number(row.data.experienceYearsMin || 0)}+ Years`,
+              availability: row.data.availability || '',
+              location: row.data.location || '',
+              workShift: row.data.workShift || '',
+              certifications: row.data.certifications || '',
+              summary: row.data.summary || '',
+              keyProject: row.data.keyProject,
+              businessOutcomes: row.data.businessOutcomes,
+            },
+            `Snapshot Preview — ${row.data.name || row.file.name}`,
+          );
+        });
+        actWrap.appendChild(prevBtn);
+      }
+      if (row.status === 'failed') {
+        const retryBtn = el('button', 'btn btn-ghost btn-sm', 'Retry');
+        retryBtn.type = 'button';
+        retryBtn.addEventListener('click', () => {
+          row.status = 'queued';
+          row.error = '';
+          renderBulkCvTable();
+          runBulkParseQueue();
+        });
+        actWrap.appendChild(retryBtn);
+      }
+      if (row.status !== 'parsing' && row.status !== 'saved' && !state.bulkCv.saving) {
+        const rmBtn = el('button', 'btn btn-danger btn-sm', '✕');
+        rmBtn.type = 'button';
+        rmBtn.title = 'Remove';
+        rmBtn.addEventListener('click', () => {
+          state.bulkCv.rows = state.bulkCv.rows.filter((r) => r.id !== row.id);
+          renderBulkCvTable();
+        });
+        actWrap.appendChild(rmBtn);
+      }
+      tdAct.appendChild(actWrap);
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  function addFilesToBulkQueue(fileList) {
+    const incoming = Array.from(fileList || []).filter((f) => {
+      const lower = String(f.name || '').toLowerCase();
+      return lower.endsWith('.pdf') || lower.endsWith('.docx');
+    });
+    if (incoming.length === 0) {
+      showToast('Please select PDF or DOCX files only.', true);
+      return;
+    }
+    const available = Math.max(0, MAX_BULK_FILES - state.bulkCv.rows.length);
+    if (available === 0) {
+      showToast(`Maximum ${MAX_BULK_FILES} files per batch.`, true);
+      return;
+    }
+    const toAdd = incoming.slice(0, available);
+    if (incoming.length > available) {
+      showToast(`Added first ${available} file(s); batch limit is ${MAX_BULK_FILES}.`, true);
+    }
+    for (const file of toAdd) {
+      state.bulkCv.rows.push({
+        id: state.bulkCv.nextLocalId++,
+        file,
+        status: 'queued',
+        checked: false,
+        error: '',
+        warnings: [],
+        extractionMode: '',
+        cvFileHash: '',
+        duplicateLabel: '',
+        savedCandidateId: '',
+        data: {
+          name: '',
+          platform: 'ServiceNow',
+          title: '',
+          roleLabel: '',
+          roleTags: '',
+          modules: '',
+          experienceYearsMin: 0,
+          serviceNowExperience: '',
+          itExperience: '',
+          availability: '',
+          location: '',
+          workShift: '',
+          salaryRange: '',
+          certifications: '',
+          summary: '',
+          keyProject: undefined,
+          businessOutcomes: undefined,
+        },
+      });
+    }
+    renderBulkCvTable();
+    runBulkParseQueue();
+  }
+
+  async function runBulkParseQueue() {
+    if (state.bulkCv.parsing) return;
+    state.bulkCv.parsing = true;
+    renderBulkCvTable();
+
+    const seenBatchHashes = new Map();
+    for (const r of state.bulkCv.rows) {
+      if (r.cvFileHash && (r.status === 'ready' || r.status === 'duplicate' || r.status === 'saved')) {
+        seenBatchHashes.set(r.cvFileHash, r.file.name);
+      }
+    }
+
+    const worker = async () => {
+      while (true) {
+        const nextRow = state.bulkCv.rows.find((r) => r.status === 'queued');
+        if (!nextRow) break;
+        nextRow.status = 'parsing';
+        nextRow.error = '';
+        renderBulkCvTable();
+
+        try {
+          const fd = new FormData();
+          fd.append('cv', nextRow.file);
+          const result = await api('/api/candidates/parse-cv', { method: 'POST', body: fd });
+          const ext = result.extracted || {};
+          nextRow.extractionMode = result.extractionMode || '';
+          nextRow.cvFileHash = result.cvFileHash || '';
+          nextRow.warnings = Array.isArray(result.warnings)
+            ? result.warnings.filter((w) => !w.startsWith('Parsed with offline heuristic'))
+            : [];
+          nextRow.data = {
+            name: ext.name || '',
+            platform: ext.platform === 'Ivanti' ? 'Ivanti' : 'ServiceNow',
+            title: ext.title || '',
+            roleLabel: ext.roleLabel || '',
+            roleTags: Array.isArray(ext.roleTags) ? ext.roleTags.join(', ') : '',
+            modules: Array.isArray(ext.modules) ? ext.modules.join(', ') : '',
+            experienceYearsMin: Number(ext.experienceYearsMin || 0),
+            serviceNowExperience: ext.serviceNowExperience || '',
+            itExperience: ext.itExperience || '',
+            availability: ext.availability || '',
+            location: ext.location || '',
+            workShift: ext.workShift || '',
+            salaryRange: ext.salaryRange || '',
+            certifications: Array.isArray(ext.certifications) ? ext.certifications.join(', ') : '',
+            summary: ext.summary || '',
+            keyProject: ext.keyProject,
+            businessOutcomes: ext.businessOutcomes,
+          };
+
+          const batchDup = nextRow.cvFileHash ? seenBatchHashes.get(nextRow.cvFileHash) : null;
+          if (result.duplicate) {
+            nextRow.status = 'duplicate';
+            nextRow.duplicateLabel = `${result.duplicate.candidateId}`;
+            nextRow.checked = false;
+            nextRow.warnings.unshift(`Matches existing ${result.duplicate.candidateId} (${result.duplicate.name})`);
+          } else if (batchDup) {
+            nextRow.status = 'duplicate';
+            nextRow.duplicateLabel = 'batch dup';
+            nextRow.checked = false;
+            nextRow.warnings.unshift(`Same file as ${batchDup}`);
+          } else {
+            nextRow.status = 'ready';
+            nextRow.checked = Boolean(nextRow.data.name && nextRow.data.modules.trim());
+            if (nextRow.cvFileHash) seenBatchHashes.set(nextRow.cvFileHash, nextRow.file.name);
+          }
+        } catch (err) {
+          nextRow.status = 'failed';
+          nextRow.checked = false;
+          nextRow.error = err.message || 'Parse failed';
+        }
+        renderBulkCvTable();
+      }
+    };
+
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(BULK_CONCURRENCY, Math.max(1, state.bulkCv.rows.length)) }, () =>
+          worker(),
+        ),
+      );
+    } finally {
+      state.bulkCv.parsing = false;
+      renderBulkCvTable();
+    }
+  }
+
+  async function saveSelectedBulkRows() {
+    const targets = getReadySelectedBulkRows();
+    if (targets.length === 0) return;
+
+    const asDraft = $('bulk-save-draft').checked;
+    state.bulkCv.saving = true;
+    state.bulkCv.saveProgress = { done: 0, total: targets.length };
+    renderBulkCvTable();
+
+    const newlySavedIds = [];
+    let failedCount = 0;
+    const pending = [...targets];
+
+    const worker = async () => {
+      while (pending.length > 0) {
+        const row = pending.shift();
+        if (!row) break;
+
+        if (!row.data.name.trim() || !row.data.modules.trim()) {
+          row.status = 'failed';
+          row.checked = false;
+          row.error = 'Name and at least 1 Module are required.';
+          failedCount += 1;
+          state.bulkCv.saveProgress.done += 1;
+          renderBulkCvTable();
+          continue;
+        }
+
+        try {
+          const fd = new FormData();
+          fd.append('candidateId', 'AUTO');
+          fd.append('name', row.data.name.trim());
+          fd.append('platform', row.data.platform || 'ServiceNow');
+          fd.append('title', row.data.title.trim());
+          fd.append('roleLabel', row.data.roleLabel.trim());
+          fd.append('roleTags', row.data.roleTags.trim());
+          fd.append('modules', row.data.modules.trim());
+          fd.append('experienceYearsMin', String(Number(row.data.experienceYearsMin || 0)));
+          fd.append(
+            'serviceNowExperience',
+            row.data.serviceNowExperience.trim() || `${Number(row.data.experienceYearsMin || 0)}+ Years`,
+          );
+          fd.append('itExperience', row.data.itExperience.trim());
+          fd.append('availability', row.data.availability.trim());
+          fd.append('location', row.data.location.trim());
+          fd.append('workShift', row.data.workShift.trim());
+          fd.append('salaryRange', row.data.salaryRange.trim());
+          fd.append('certifications', row.data.certifications.trim());
+          fd.append('summary', row.data.summary.trim());
+          fd.append('active', String(!asDraft));
+          fd.append('reviewStatus', asDraft ? 'PENDING_REVIEW' : 'APPROVED');
+          if (row.cvFileHash) fd.append('cvFileHash', row.cvFileHash);
+          if (row.data.keyProject) fd.append('keyProject', JSON.stringify(row.data.keyProject));
+          if (Array.isArray(row.data.businessOutcomes) && row.data.businessOutcomes.length > 0) {
+            fd.append('businessOutcomes', JSON.stringify(row.data.businessOutcomes));
+          }
+          fd.append('cvPdf', row.file);
+
+          const res = await api('/api/candidates', { method: 'POST', body: fd });
+          const createdId = res.candidate?.candidateId || 'Created';
+          newlySavedIds.push(createdId);
+          state.bulkCv.savedHistory.push({
+            candidateId: createdId,
+            name: row.data.name.trim(),
+            filename: row.file.name,
+          });
+          // Remove saved row from editable staging table so only remaining/failed rows stay visible.
+          state.bulkCv.rows = state.bulkCv.rows.filter((r) => r.id !== row.id);
+        } catch (err) {
+          row.status = 'failed';
+          row.checked = false;
+          row.error = err.message || 'Save failed';
+          failedCount += 1;
+        }
+        state.bulkCv.saveProgress.done += 1;
+        renderBulkCvTable();
+      }
+    };
+
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(BULK_CONCURRENCY, pending.length) }, () => worker()),
+      );
+
+      if (newlySavedIds.length > 0) {
+        highlightCreatedCandidates(newlySavedIds);
+      }
+      await refreshCandidates();
+
+      const allComplete = state.bulkCv.rows.length === 0 && failedCount === 0 && newlySavedIds.length > 0;
+      if (allComplete) {
+        state.bulkCv.savedHistory = [];
+        state.bulkCv.showSaved = false;
+        showCandidatesImportBanner(newlySavedIds, asDraft);
+        showToast(`${newlySavedIds.length} employee${newlySavedIds.length === 1 ? '' : 's'} created successfully!`);
+        state.bulkCv.saving = false;
+        closeBulkCvModal({ force: true });
+        const firstNewCard = document.querySelector('.cand-card-new');
+        if (firstNewCard) {
+          firstNewCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+      }
+
+      if (newlySavedIds.length > 0) {
+        showCandidatesImportBanner(newlySavedIds, asDraft);
+      }
+      showToast(
+        `Bulk import finished: ${newlySavedIds.length} created${failedCount ? `, ${failedCount} failed` : ''}.`,
+        failedCount > 0 && newlySavedIds.length === 0,
+      );
+    } finally {
+      state.bulkCv.saving = false;
+      renderBulkCvTable();
+    }
   }
 
   async function refreshCandidates() {
@@ -270,32 +1036,61 @@
     }
 
     state.candidates = data.candidates || [];
+    state.aiExtractionConfigured = Boolean(data.aiExtractionConfigured);
+    updateAiModeBadge();
     container.textContent = '';
 
     if (state.candidates.length === 0) {
       container.appendChild(
-        el('p', 'muted', 'No employee profiles yet. Click "+ Add Employee" or run `npm run seed`.'),
+        el('p', 'muted', 'No employee profiles yet. Click "+ Add Employee", "Bulk Upload CVs", or run `npm run seed`.'),
       );
       return;
     }
 
     for (const c of state.candidates) {
-      const card = el('article', 'cand-card');
+      const card = el(
+        'article',
+        state.recentlyCreatedIds.has(String(c.candidateId || '').toUpperCase())
+          ? 'cand-card cand-card-new'
+          : 'cand-card',
+      );
+      const thumbWrap = el('div', 'cand-thumb-wrap');
+      const img = el('img', 'cand-thumb');
       if (c.cvImageUrl) {
-        const img = el('img', 'cand-thumb');
         img.src = c.cvImageUrl;
-        img.alt = `${c.candidateId} CV`;
-        card.appendChild(img);
+        img.alt = `${c.candidateId} uploaded snapshot`;
+        thumbWrap.appendChild(img);
+        thumbWrap.appendChild(el('span', 'cand-snap-badge', 'Uploaded Snapshot'));
       } else {
-        card.appendChild(el('div', 'cand-thumb-empty', 'No CV image uploaded yet'));
+        img.src = `/api/candidates/${encodeURIComponent(c._id)}/snapshot.png`;
+        img.alt = `${c.candidateId} auto-generated snapshot`;
+        thumbWrap.appendChild(img);
+        thumbWrap.appendChild(el('span', 'cand-snap-badge auto', 'Auto Snapshot'));
       }
+      thumbWrap.style.cursor = 'pointer';
+      thumbWrap.addEventListener('click', () => {
+        openSnapshotPreviewModal({
+          title: `${c.candidateId} — ${c.name}`,
+          subtitle: c.cvImageUrl
+            ? 'Uploaded snapshot image (sent on WhatsApp).'
+            : 'Auto-generated fallback snapshot PNG (sent on WhatsApp when no image is uploaded).',
+          imageUrl: img.src,
+        });
+      });
+      card.appendChild(thumbWrap);
 
       const body = el('div', 'cand-body');
       const top = el('div', 'cand-top');
       top.appendChild(el('strong', '', `${c.candidateId} — ${c.name}`));
-      top.appendChild(
+      const pillGroup = el('div', 'actions-row');
+      pillGroup.style.gap = '4px';
+      if (c.reviewStatus === 'PENDING_REVIEW') {
+        pillGroup.appendChild(el('span', 'pill pill-warn', 'Draft'));
+      }
+      pillGroup.appendChild(
         el('span', `pill ${c.active !== false ? 'pill-ok' : 'pill-muted'}`, c.active !== false ? 'Active' : 'Hidden'),
       );
+      top.appendChild(pillGroup);
       body.appendChild(top);
       body.appendChild(
         el(
@@ -313,11 +1108,28 @@
         body.appendChild(el('div', 'muted', `Salary (Email only): ${c.salaryRange}`));
       }
       if (c.cvPdfUrl) {
-        body.appendChild(el('div', '', `Email CV PDF: ${c.cvPdfFilename || 'Attached PDF'}`));
+        const fmt = isDocxCandidate(c) ? 'DOCX' : 'PDF';
+        body.appendChild(el('div', '', `Email CV ${fmt}: ${c.cvPdfFilename || `Attached ${fmt}`}`));
       }
       card.appendChild(body);
 
       const actions = el('div', 'cand-actions');
+      actions.style.flexWrap = 'wrap';
+      if (c.reviewStatus === 'PENDING_REVIEW' || c.active === false) {
+        const approveBtn = el('button', 'btn btn-primary btn-sm', 'Approve');
+        approveBtn.type = 'button';
+        approveBtn.addEventListener('click', async () => {
+          try {
+            await api(`/api/candidates/${encodeURIComponent(c._id)}/approve`, { method: 'POST' });
+            showToast(`Approved ${c.candidateId} — now Active`);
+            await refreshCandidates();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        actions.appendChild(approveBtn);
+      }
+
       const editBtn = el('button', 'btn btn-ghost btn-sm', 'Edit');
       editBtn.type = 'button';
       editBtn.addEventListener('click', () => openCandidateForm(c));
@@ -346,7 +1158,8 @@
         actions.appendChild(viewLink);
       }
       if (c.cvPdfUrl) {
-        const pdfLink = el('a', 'btn btn-ghost btn-sm', 'Open PDF CV');
+        const fmt = isDocxCandidate(c) ? 'DOCX' : 'PDF';
+        const pdfLink = el('a', 'btn btn-ghost btn-sm', `Open ${fmt} CV`);
         pdfLink.href = c.cvPdfUrl;
         pdfLink.target = '_blank';
         pdfLink.rel = 'noopener noreferrer';
@@ -1220,6 +2033,69 @@
       }
     });
 
+    $('btn-dismiss-import-banner').addEventListener('click', () => {
+      $('candidates-import-banner').classList.add('hidden');
+    });
+    $('btn-bulk-toggle-saved').addEventListener('click', () => {
+      state.bulkCv.showSaved = !state.bulkCv.showSaved;
+      renderBulkCvTable();
+    });
+    $('btn-bulk-cv').addEventListener('click', openBulkCvModal);
+    $('btn-bulk-close').addEventListener('click', () => closeBulkCvModal());
+    $('btn-bulk-cancel').addEventListener('click', () => closeBulkCvModal());
+    $('bulk-cv-modal').addEventListener('click', (e) => {
+      if (e.target === $('bulk-cv-modal')) closeBulkCvModal();
+    });
+    $('bulk-cv-input').addEventListener('change', (e) => {
+      addFilesToBulkQueue(e.target.files);
+      e.target.value = '';
+    });
+    $('btn-bulk-clear').addEventListener('click', () => {
+      if (state.bulkCv.parsing || state.bulkCv.saving) return;
+      state.bulkCv.rows = [];
+      state.bulkCv.savedHistory = [];
+      state.bulkCv.showSaved = false;
+      renderBulkCvTable();
+    });
+    $('bulk-select-all').addEventListener('change', (e) => {
+      const checked = e.target.checked;
+      for (const r of state.bulkCv.rows) {
+        if (r.status === 'ready' || r.status === 'duplicate') {
+          r.checked = checked;
+        }
+      }
+      renderBulkCvTable();
+    });
+    $('btn-bulk-create').addEventListener('click', saveSelectedBulkRows);
+
+    const dropZone = $('bulk-drop-zone');
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('drag-over');
+    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+      addFilesToBulkQueue(e.dataTransfer?.files);
+    });
+
+    $('btn-parse-single-cv').addEventListener('click', parseSingleCvFile);
+    $('single-cv-file').addEventListener('change', () => {
+      if ($('single-cv-file').files?.[0]) {
+        parseSingleCvFile();
+      }
+    });
+    $('btn-preview-form-snapshot').addEventListener('click', () => {
+      previewSnapshotFromPayload(readCandidateFormPayload(), 'Auto-Generated Snapshot Preview');
+    });
+
+    $('btn-snap-close').addEventListener('click', closeSnapshotPreviewModal);
+    $('btn-snap-ok').addEventListener('click', closeSnapshotPreviewModal);
+    $('snapshot-preview-modal').addEventListener('click', (e) => {
+      if (e.target === $('snapshot-preview-modal')) closeSnapshotPreviewModal();
+    });
+
     $('cand-image').addEventListener('change', (e) => {
       revokePreviewUrl();
       const file = e.target.files?.[0];
@@ -1239,7 +2115,7 @@
       try {
         const dbId = $('cand-db-id').value.trim();
         const formData = new FormData();
-        formData.append('candidateId', $('cand-id').value.trim());
+        formData.append('candidateId', $('cand-id').value.trim() || 'AUTO');
         formData.append('name', $('cand-name').value.trim());
         formData.append('platform', $('cand-platform').value.trim() || 'ServiceNow');
         formData.append('title', $('cand-title').value.trim());
@@ -1247,6 +2123,7 @@
         formData.append('modules', $('cand-modules').value.trim());
         formData.append('experienceYearsMin', $('cand-exp-min').value.trim());
         formData.append('serviceNowExperience', $('cand-exp-label').value.trim());
+        formData.append('itExperience', $('cand-exp-label').value.trim());
         formData.append('availability', $('cand-availability').value.trim());
         formData.append('location', $('cand-location').value.trim());
         formData.append('workShift', $('cand-shift').value.trim());
@@ -1255,6 +2132,18 @@
         formData.append('roleTags', $('cand-role-tags').value.trim());
         formData.append('summary', $('cand-summary').value.trim());
         formData.append('active', String($('cand-active').checked));
+        if ($('cand-cv-hash').value.trim()) {
+          formData.append('cvFileHash', $('cand-cv-hash').value.trim());
+        }
+        if ($('cand-key-project').value.trim()) {
+          formData.append('keyProject', $('cand-key-project').value.trim());
+        }
+        if ($('cand-business-outcomes').value.trim()) {
+          formData.append('businessOutcomes', $('cand-business-outcomes').value.trim());
+        }
+        if ($('cand-review-status').value.trim() || $('cand-active').checked) {
+          formData.append('reviewStatus', $('cand-active').checked ? 'APPROVED' : 'PENDING_REVIEW');
+        }
 
         const imageFile = $('cand-image').files?.[0];
         if (imageFile) {
@@ -1263,7 +2152,7 @@
           formData.append('cvImageUrl', $('cand-image-url').value.trim());
         }
 
-        const pdfFile = $('cand-pdf').files?.[0];
+        const pdfFile = $('cand-pdf').files?.[0] || state.parsedSingleCvFile;
         if (pdfFile) {
           formData.append('cvPdf', pdfFile);
         } else {
@@ -1351,7 +2240,12 @@
       if (e.target === $('emp-picker-modal')) closeEmployeePicker();
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !$('emp-picker-modal').classList.contains('hidden')) {
+      if (e.key !== 'Escape') return;
+      if (!$('snapshot-preview-modal').classList.contains('hidden')) {
+        closeSnapshotPreviewModal();
+      } else if (!$('bulk-cv-modal').classList.contains('hidden')) {
+        closeBulkCvModal();
+      } else if (!$('emp-picker-modal').classList.contains('hidden')) {
         closeEmployeePicker();
       }
     });

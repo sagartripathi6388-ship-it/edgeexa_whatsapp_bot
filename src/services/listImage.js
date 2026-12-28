@@ -19,7 +19,7 @@ const BRAND = {
 };
 
 let cachedLogoDataUri = null;
-function getLogoDataUri() {
+export function getLogoDataUri() {
   if (cachedLogoDataUri !== null) return cachedLogoDataUri;
   try {
     const buf = fs.readFileSync(LOGO_PATH);
@@ -30,7 +30,7 @@ function getLogoDataUri() {
   return cachedLogoDataUri;
 }
 
-function escapeXml(value) {
+export function escapeXml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -39,13 +39,13 @@ function escapeXml(value) {
     .replace(/'/g, '&apos;');
 }
 
-function truncateText(value, maxLen) {
+export function truncateText(value, maxLen) {
   const clean = String(value ?? '').trim().replace(/\s+/g, ' ');
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen - 1)}…`;
 }
 
-function wrapTextLines(value, maxChars, maxLines = 2) {
+export function wrapTextLines(value, maxChars, maxLines = 2) {
   const clean = String(value ?? '').trim().replace(/\s+/g, ' ');
   if (!clean) return ['—'];
   const words = clean.split(' ');

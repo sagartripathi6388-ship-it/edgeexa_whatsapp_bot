@@ -303,7 +303,7 @@ describe('flowchart state machine', () => {
     assert.match(res.lead.queryText, /EMP-103/);
   });
 
-  it('falls back cleanly when cvImageUrl is missing', () => {
+  it('falls back to auto-generated snapshot PNG when cvImageUrl is missing', () => {
     const withoutUrls = sampleCandidates.map((c) => ({ ...c, cvImageUrl: null }));
     const res = handleBotMessage({
       session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
@@ -312,8 +312,11 @@ describe('flowchart state machine', () => {
       config: botConfig,
     });
     assert.equal(res.replies.some((r) => r.type === 'image'), false);
-    assert.match(res.replies[0].text, /EMP-101/);
-    assert.match(res.replies[res.replies.length - 1].text, /representative will share the Profile Snapshot/i);
+    assert.equal(res.replies[0].type, 'generated_snapshot');
+    assert.equal(res.replies[0].candidateId, 'EMP-101');
+    assert.equal(computeReplyDelayMs(res.replies[0]), 8000);
+    assert.match(res.replies[1].text, /EMP-101/);
+    assert.match(res.replies[res.replies.length - 1].text, /Profile Snapshot.*shared for \*EMP-101\*/i);
     assert.equal(res.lead.type, 'CV_REQUEST');
   });
 

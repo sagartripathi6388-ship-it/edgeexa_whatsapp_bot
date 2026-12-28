@@ -51,10 +51,17 @@ const candidateSchema = new mongoose.Schema(
     cvImageUrl: { type: String, default: null, trim: true },
     cvImagePublicId: { type: String, default: null, trim: true },
     cvMediaType: { type: String, default: 'image/jpeg', trim: true },
-    // Optional PDF CV used EXCLUSIVELY in outbound emails (falls back to cvImageUrl when absent).
+    // Optional full CV file (PDF or DOCX) used EXCLUSIVELY in outbound emails (falls back to cvImageUrl when absent).
     cvPdfUrl: { type: String, default: null, trim: true },
     cvPdfPublicId: { type: String, default: null, trim: true },
     cvPdfFilename: { type: String, default: null, trim: true, maxlength: 160 },
+    cvMimeType: { type: String, default: null, trim: true },
+    cvFileHash: { type: String, default: null, trim: true, index: true },
+    reviewStatus: {
+      type: String,
+      enum: ['APPROVED', 'PENDING_REVIEW'],
+      default: 'APPROVED',
+    },
     localSourceFile: { type: String, default: null, trim: true },
     active: { type: Boolean, default: true },
   },

@@ -90,7 +90,7 @@ async function bootstrap() {
 
   const authGate = requireAuth(config);
   app.use('/api/whatsapp', authGate, createWhatsAppRouter(botManager, config));
-  app.use('/api/candidates', authGate, createCandidatesRouter());
+  app.use('/api/candidates', authGate, createCandidatesRouter(config));
   app.use('/api/clients', authGate, createClientsRouter());
   app.use('/api/groups', authGate, createGroupsRouter(botManager));
   app.use('/api/spokespeople', authGate, createSpokespeopleRouter(botManager));

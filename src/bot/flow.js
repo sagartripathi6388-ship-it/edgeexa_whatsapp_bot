@@ -62,7 +62,13 @@ export function computeReplyDelayMs(
   } = {},
 ) {
   if (!reply) return shortMs;
-  if (reply.type === 'image' || reply.type === 'full_list_image') return longMs;
+  if (
+    reply.type === 'image' ||
+    reply.type === 'full_list_image' ||
+    reply.type === 'generated_snapshot'
+  ) {
+    return longMs;
+  }
   const textLen = typeof reply.text === 'string' ? reply.text.trim().length : 0;
   return textLen >= threshold ? longMs : shortMs;
 }
@@ -239,31 +245,6 @@ function formatRequirementSummary(req) {
   }
   if (req?.role) parts.push(`Role: ${req.role}`);
   return parts.join(' | ') || req?.raw || 'N/A';
-}
-
-function formatCandidateCard(result, { showName = false } = {}) {
-  const { candidate, matchType, matchedCertTerms } = result;
-  const headerName = showName ? ` — ${candidate.name}` : '';
-  const lines = [
-    `👤 *${candidate.candidateId}${headerName}*`,
-    `• Platform: ${candidate.platform || 'ServiceNow'} | Specialty: ${candidate.title || candidate.roleLabel || 'Specialist'}`,
-    `• Modules: ${(candidate.modules || []).join(', ') || 'N/A'}`,
-    `• Experience: ${candidate.serviceNowExperience || `${candidate.experienceYearsMin}+ Years`} | Availability: ${candidate.availability || 'On request'}`,
-    `• Location: ${candidate.location || 'Remote'} | Shift: ${candidate.workShift || 'Flexible'}`,
-  ];
-
-  if (candidate.certifications?.length) {
-    lines.push(`• Certifications: ${candidate.certifications.join(', ')}`);
-  }
-  if (matchType === 'RELATED_CERT' && matchedCertTerms?.length) {
-    lines.push(`• Note: _Matched via related certification (${matchedCertTerms.join(', ').toUpperCase()})_`);
-  } else if (matchType === 'PARTIAL') {
-    lines.push('• Note: _Partial module match_');
-  }
-  if (candidate.summary) {
-    lines.push(`• Summary: ${candidate.summary}`);
-  }
-  return lines.join('\n');
 }
 
 function emptyRequirement() {
@@ -632,7 +613,6 @@ function buildCvDeliveryResult({
   );
 
   const replies = [];
-  const missingImageIds = [];
   const sentImageIds = [];
   const notFoundIds = [];
 
@@ -657,15 +637,22 @@ function buildCvDeliveryResult({
         },
       );
     } else {
-      missingImageIds.push(id);
-      replies.push({
-        type: 'text',
-        text: formatCandidateCard({ candidate, matchType: 'EXACT', matchedCertTerms: [] }, { showName: true }),
-      });
+      // Auto-generated Profile Snapshot fallback when no manual snapshot image is uploaded.
+      sentImageIds.push(id);
+      replies.push(
+        {
+          type: 'generated_snapshot',
+          candidateId: id,
+        },
+        {
+          type: 'text',
+          text: buildCandidateImageCaption(candidate),
+        },
+      );
     }
   }
 
-  const deliveredIds = [...sentImageIds, ...missingImageIds];
+  const deliveredIds = [...sentImageIds];
   if (deliveredIds.length === 0) {
     if (inActiveSession) {
       const poolIds = (Array.isArray(existingMatchedIds) && existingMatchedIds.length > 0
@@ -720,11 +707,6 @@ function buildCvDeliveryResult({
   if (sentImageIds.length > 0) {
     closingParts.push(
       `✅ Profile Snapshot${sentImageIds.length > 1 ? 's' : ''} shared for *${sentImageIds.join(', ')}*.`,
-    );
-  }
-  if (missingImageIds.length > 0) {
-    closingParts.push(
-      `ℹ️ Our representative will share the Profile Snapshot for *${missingImageIds.join(', ')}* shortly.`,
     );
   }
   if (notFoundIds.length > 0) {

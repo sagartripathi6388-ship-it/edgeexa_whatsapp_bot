@@ -23,6 +23,7 @@ import { Settings } from '../models/Settings.js';
 import { Spokesperson } from '../models/Spokesperson.js';
 import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
 import { renderCandidateListPng } from '../services/listImage.js';
+import { renderCandidateSnapshotPng } from '../services/snapshotImage.js';
 import { sendCandidateProfileEmail } from '../services/mailer.js';
 import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from './flow.js';
 import { useMongoAuthState } from './mongoAuthState.js';
@@ -1012,7 +1013,9 @@ export class WhatsAppBotManager {
 
       const isFollowUpText =
         reply.type === 'text' &&
-        (prevReplyType === 'image' || prevReplyType === 'full_list_image');
+        (prevReplyType === 'image' ||
+          prevReplyType === 'full_list_image' ||
+          prevReplyType === 'generated_snapshot');
       const waitMs = isFollowUpText ? 1500 : computeReplyDelayMs(reply);
       prevReplyType = reply.type;
       logger.debug(
@@ -1072,6 +1075,36 @@ export class WhatsAppBotManager {
               targetJid,
               {
                 text: `${reply.heading || 'Available Professionals'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
+                ...(mentionList ? { mentions: mentionList } : {}),
+              },
+              baseOptions,
+            );
+          }
+        } else if (reply.type === 'generated_snapshot') {
+          const candidate = candidates.find(
+            (c) => String(c.candidateId).toUpperCase() === String(reply.candidateId).toUpperCase(),
+          );
+          try {
+            if (!candidate) throw new Error('Candidate not found in active pool');
+            const pngBuffer = renderCandidateSnapshotPng(candidate);
+            await sock.sendMessage(
+              targetJid,
+              {
+                image: pngBuffer,
+                mimetype: 'image/png',
+                ...(mentionList ? { mentions: mentionList } : {}),
+              },
+              baseOptions,
+            );
+          } catch (err) {
+            logger.error(
+              { err: err.message, candidateId: reply.candidateId },
+              'Failed to generate/send Profile Snapshot PNG on WhatsApp',
+            );
+            await sock.sendMessage(
+              targetJid,
+              {
+                text: `I couldn't generate the Profile Snapshot for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
                 ...(mentionList ? { mentions: mentionList } : {}),
               },
               baseOptions,

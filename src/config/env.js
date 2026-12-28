@@ -40,6 +40,8 @@ const envSchema = z.object({
   SMTP_PASS: z.string().default(''),
   GMAIL_BRIDGE_URL: z.string().trim().default(''),
   GMAIL_BRIDGE_SECRET: z.string().default(''),
+  GEMINI_API_KEY: z.string().trim().default(''),
+  GEMINI_MODEL: z.string().trim().default('gemini-3.5-flash-lite'),
 });
 
 export function loadEnv(source = process.env) {
@@ -121,6 +123,10 @@ export function loadEnv(source = process.env) {
     gmailBridge: {
       url: data.GMAIL_BRIDGE_URL,
       secret: data.GMAIL_BRIDGE_SECRET,
+    },
+    gemini: {
+      apiKey: data.GEMINI_API_KEY,
+      model: data.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     },
   };
 }

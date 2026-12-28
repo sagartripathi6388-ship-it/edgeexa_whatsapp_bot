@@ -139,9 +139,17 @@
           <div class="section-header">
             <div>
               <h2>Employee / Candidate Profiles</h2>
-              <p class="muted">Upload the employee CV image (JPEG, PNG, or WebP, max 5 MB) — stored on Cloudinary and sent automatically when a WhatsApp user taps Request CV.</p>
+              <p class="muted">Upload CVs (PDF/DOCX) singly or in bulk to auto-populate fields. If no manual snapshot image is uploaded, the bot auto-generates an EdgeExa Profile Snapshot PNG automatically.</p>
             </div>
-            <button id="btn-new-candidate" class="btn btn-primary" type="button">+ Add Employee</button>
+            <div class="actions-row">
+              <button id="btn-bulk-cv" class="btn btn-ghost" type="button">Bulk Upload CVs</button>
+              <button id="btn-new-candidate" class="btn btn-primary" type="button">+ Add Employee</button>
+            </div>
+          </div>
+
+          <div id="candidates-import-banner" class="alert alert-ok banner-row hidden" role="status">
+            <span id="candidates-import-banner-text"></span>
+            <button id="btn-dismiss-import-banner" class="btn btn-ghost btn-sm" type="button" aria-label="Dismiss">✕</button>
           </div>
 
           <div id="candidate-form-card" class="card hidden">
@@ -149,8 +157,32 @@
               <h3 id="candidate-form-title">Add Employee</h3>
               <button id="btn-close-form" class="btn btn-ghost btn-sm" type="button">Cancel</button>
             </div>
+            <div id="single-cv-autofill" class="autofill-box">
+              <div class="autofill-head">
+                <div>
+                  <strong>Auto-Fill from CV (Optional)</strong>
+                  <span class="muted"> — Upload a PDF or DOCX resume to populate fields automatically.</span>
+                </div>
+                <span id="ai-mode-badge" class="pill pill-muted">Checking mode…</span>
+              </div>
+              <div class="actions-row" style="margin-top: 8px">
+                <input
+                  type="file"
+                  id="single-cv-file"
+                  accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  style="max-width: 360px"
+                />
+                <button id="btn-parse-single-cv" class="btn btn-ghost btn-sm" type="button">Auto-Fill Form</button>
+                <button id="btn-preview-form-snapshot" class="btn btn-ghost btn-sm" type="button">Preview Auto Snapshot</button>
+              </div>
+              <div id="single-cv-status" class="alert hidden" style="margin-top: 8px; margin-bottom: 0"></div>
+            </div>
             <form id="candidate-form" novalidate>
               <input type="hidden" id="cand-db-id" />
+              <input type="hidden" id="cand-cv-hash" />
+              <input type="hidden" id="cand-key-project" />
+              <input type="hidden" id="cand-business-outcomes" />
+              <input type="hidden" id="cand-review-status" />
               <div class="form-grid">
                 <label>
                   Employee ID *
@@ -229,11 +261,15 @@
                   <input type="url" id="cand-image-url" placeholder="https://res.cloudinary.com/..." />
                 </label>
                 <label>
-                  Upload Full CV PDF (Email Only, max 10 MB)
-                  <input type="file" id="cand-pdf" accept="application/pdf,.pdf" />
+                  Upload Full CV PDF or DOCX (Email Only, max 10 MB)
+                  <input
+                    type="file"
+                    id="cand-pdf"
+                    accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  />
                 </label>
                 <label>
-                  Or Direct HTTPS PDF CV URL (fallback to image if blank)
+                  Or Direct HTTPS Full CV URL (fallback to image if blank)
                   <input type="url" id="cand-pdf-url" placeholder="https://res.cloudinary.com/.../cv.pdf" />
                 </label>
               </div>
@@ -524,6 +560,97 @@
         <div class="modal-footer">
           <button id="btn-picker-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
           <button id="btn-picker-apply" class="btn btn-primary btn-sm" type="button">Apply Selection</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bulk CV Upload & Review Modal -->
+    <div id="bulk-cv-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bulk-cv-title">
+      <div class="modal-card modal-wide">
+        <div class="modal-header">
+          <div>
+            <h3 id="bulk-cv-title">Bulk Upload CVs (PDF / DOCX)</h3>
+            <span class="muted">Select up to 25 CVs (10 MB each). Files are parsed safely in small batches so you can review, edit, and skip duplicates before creating employees.</span>
+          </div>
+          <button id="btn-bulk-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close">✕</button>
+        </div>
+
+        <div class="picker-toolbar">
+          <div class="actions-row" style="justify-content: space-between; width: 100%">
+            <div class="actions-row">
+              <input
+                type="file"
+                id="bulk-cv-input"
+                multiple
+                accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                style="max-width: 340px"
+              />
+              <button id="btn-bulk-clear" class="btn btn-ghost btn-sm" type="button">Clear List</button>
+            </div>
+            <label class="checkbox-row" style="margin: 0">
+              <input type="checkbox" id="bulk-save-draft" />
+              Save as Draft (hidden until approved)
+            </label>
+          </div>
+          <div id="bulk-drop-zone" class="drop-zone">
+            Drop PDF or DOCX resumes here, or use the file picker above (concurrency: 2 files at a time)
+          </div>
+          <div id="bulk-cv-summary" class="bulk-summary muted">No files selected yet.</div>
+          <div id="bulk-cv-saved-banner" class="alert alert-ok banner-row hidden" role="status">
+            <span id="bulk-cv-saved-banner-text"></span>
+            <button id="btn-bulk-toggle-saved" class="btn btn-ghost btn-sm" type="button">Show Saved</button>
+          </div>
+          <div id="bulk-cv-saved-list" class="chip-row hidden"></div>
+          <div id="bulk-cv-banner" class="alert alert-warn hidden" style="margin-bottom: 0"></div>
+        </div>
+
+        <div class="bulk-table-wrap">
+          <table class="data-table bulk-table">
+            <thead>
+              <tr>
+                <th style="width: 34px"><input type="checkbox" id="bulk-select-all" aria-label="Select all ready rows" /></th>
+                <th>File &amp; Status</th>
+                <th>Name *</th>
+                <th>Platform</th>
+                <th>Modules *</th>
+                <th style="width: 74px">Exp</th>
+                <th>Title</th>
+                <th>Certs</th>
+                <th>Availability</th>
+                <th>Location</th>
+                <th style="width: 110px">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="bulk-cv-tbody"></tbody>
+          </table>
+          <p id="bulk-cv-empty" class="muted center-pad">Add PDF or DOCX CVs to begin automatic extraction.</p>
+        </div>
+
+        <div class="modal-footer" style="justify-content: space-between">
+          <span id="bulk-footer-note" class="muted">IDs (EMP-XXX) are assigned atomically on save.</span>
+          <div class="actions-row">
+            <button id="btn-bulk-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+            <button id="btn-bulk-create" class="btn btn-primary btn-sm" type="button" disabled>Create Selected (0)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Auto-Generated Snapshot Preview Modal -->
+    <div id="snapshot-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="snapshot-preview-title">
+      <div class="modal-card modal-snapshot">
+        <div class="modal-header">
+          <div>
+            <h3 id="snapshot-preview-title">Profile Snapshot Preview</h3>
+            <span id="snapshot-preview-subtitle" class="muted">EdgeExa auto-generated fallback image (no salary shown).</span>
+          </div>
+          <button id="btn-snap-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close">✕</button>
+        </div>
+        <div class="snapshot-preview-body">
+          <img id="snapshot-preview-img" alt="Auto-generated profile snapshot" />
+        </div>
+        <div class="modal-footer">
+          <button id="btn-snap-ok" class="btn btn-primary btn-sm" type="button">Close</button>
         </div>
       </div>
     </div>
