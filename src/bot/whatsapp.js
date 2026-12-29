@@ -230,7 +230,26 @@ export function extractQuotedParticipant(message) {
   return typeof participant === 'string' ? participant.trim() : '';
 }
 
-export function isCrossReplyToOtherMember({ quotedParticipant, senderJid, botBareIds = [] }) {
+export function extractQuotedStanzaId(message) {
+  const unwrapped = unwrapMessageContent(message);
+  if (!unwrapped || !unwrapped.content || typeof unwrapped.content !== 'object') {
+    return '';
+  }
+  const stanzaId = unwrapped.content?.contextInfo?.stanzaId;
+  return typeof stanzaId === 'string' ? stanzaId.trim() : '';
+}
+
+export function isCrossReplyToOtherMember({
+  quotedParticipant,
+  quotedStanzaId = '',
+  sentBotMessageIds = null,
+  senderJid,
+  botBareIds = [],
+  botPhoneDigits = '',
+}) {
+  if (quotedStanzaId && sentBotMessageIds && typeof sentBotMessageIds.has === 'function') {
+    if (sentBotMessageIds.has(quotedStanzaId)) return false;
+  }
   if (!quotedParticipant) return false;
   const quotedBare = normalizeBareId(quotedParticipant);
   if (!quotedBare) return false;
@@ -238,6 +257,17 @@ export function isCrossReplyToOtherMember({ quotedParticipant, senderJid, botBar
   if (senderBare && quotedBare === senderBare) return false;
   const botSet = new Set(botBareIds.map((id) => normalizeBareId(id)).filter(Boolean));
   if (botSet.has(quotedBare)) return false;
+  const cleanBotDigits = normalizePhoneDigits(botPhoneDigits);
+  const quotedDigits = normalizePhoneDigits(quotedBare.split('@')[0]);
+  if (cleanBotDigits && quotedDigits && quotedBare.endsWith('@s.whatsapp.net')) {
+    if (
+      quotedDigits === cleanBotDigits ||
+      quotedDigits.endsWith(cleanBotDigits) ||
+      cleanBotDigits.endsWith(quotedDigits)
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -332,7 +362,7 @@ export function isLikelyGroupChatter(
 
     case 'AWAITING_NO_MATCH_ACTION':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|share(?:\s+query)?|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
+      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|specific(?:\s+need)?|need|share(?:\s+query)?|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
         stripped,
       );
 
@@ -753,12 +783,11 @@ export class WhatsAppBotManager {
           const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
           try {
             if (inGroup) {
-              const warningBody = `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?\n_(Tap a button below or type any number from *5* to *30* minutes.)_`;
               try {
                 this._trackSentMessage(
                   await sock.sendMessage(notifyJid, {
                     replyButtons: {
-                      body: warningBody,
+                      body: warningText,
                       buttons: [
                         { id: '5', text: '⏱️ +5 min' },
                         { id: '10', text: '⏱️ +10 min' },
@@ -1814,7 +1843,14 @@ export class WhatsAppBotManager {
 
       // Group chatter / cross-reply / other-member @tag guard:
       // protect active group sessions from unrelated team messages without advancing state.
-      if (fromGroup && replyMode === 'group' && activeSession && !explicitlyTriggeredInGroup) {
+      const isInteractiveReply = Boolean(getInteractiveResponse(msg.message));
+      if (
+        fromGroup &&
+        replyMode === 'group' &&
+        activeSession &&
+        !explicitlyTriggeredInGroup &&
+        !isInteractiveReply
+      ) {
         const allowBareZeroClose =
           activeSession.state !== 'MAIN_MENU' && activeSession.state !== 'GROUP_MENU';
         const isExplicitAbort =
@@ -1829,8 +1865,11 @@ export class WhatsAppBotManager {
           let quotedOtherMember = false;
 
           if (!taggedOtherMember) {
+            const quotedStanzaId = extractQuotedStanzaId(msg.message);
             const quotedRaw = extractQuotedParticipant(msg.message);
-            if (quotedRaw) {
+            if (quotedStanzaId && this.sentBotMessageIds.has(quotedStanzaId)) {
+              quotedOtherMember = false;
+            } else if (quotedRaw) {
               const quotedResolved = await resolveJidWithLidMap(quotedRaw, sock);
               const senderIdsToCheck =
                 quotedRaw.endsWith('@lid') && rawParticipant.endsWith('@lid')
@@ -1841,12 +1880,18 @@ export class WhatsAppBotManager {
                   normalizeBareId(id) === normalizeBareId(quotedResolved) ||
                   normalizeBareId(id) === normalizeBareId(quotedRaw),
               );
+              const isRawBotQuote =
+                !botBareIds.includes(normalizeBareId(quotedRaw)) ? false : true;
               quotedOtherMember =
                 !isSelfQuote &&
+                !isRawBotQuote &&
                 isCrossReplyToOtherMember({
                   quotedParticipant: quotedResolved,
+                  quotedStanzaId,
+                  sentBotMessageIds: this.sentBotMessageIds,
                   senderJid,
                   botBareIds,
+                  botPhoneDigits: ownerPhone,
                 });
             }
           }
@@ -1888,12 +1933,7 @@ export class WhatsAppBotManager {
             const warningText = [
               leadLine,
               '• If yes — please reply *end* to end this session.',
-              '• Otherwise — reply with your option below:',
-              `_${stepHint}_`,
-            ].join('\n');
-            const warningBody = [
-              leadLine,
-              '_(If you are busy, tap End Session. To continue, tap Resume Step or reply below.)_',
+              '• Otherwise — reply *resume* (or answer the step below):',
               `_${stepHint}_`,
             ].join('\n');
             try {
@@ -1903,7 +1943,7 @@ export class WhatsAppBotManager {
                     remoteJid,
                     {
                       replyButtons: {
-                        body: warningBody,
+                        body: warningText,
                         buttons: [
                           { id: 'end', text: '❌ End Session' },
                           { id: 'resume', text: '↩️ Resume Step' },

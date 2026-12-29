@@ -37,7 +37,7 @@ const GROUP_MENU_BUTTONS = [
 ];
 
 const NO_MATCH_BUTTONS = [
-  { id: '1', text: '🔎 Refine Search' },
+  { id: '1', text: '🎯 Specific Need' },
   { id: '2', text: '✉️ Share Query' },
   ...NAV_BUTTONS,
 ];
@@ -84,6 +84,7 @@ function getSnapshotPageInfo(totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZE
   const startIdx = safePage * safePageSize;
   const endIdx = Math.min(safeTotal, startIdx + safePageSize);
   return {
+    totalCount: safeTotal,
     page: safePage,
     pageSize: safePageSize,
     totalPages,
@@ -103,11 +104,10 @@ function getSnapshotButtons({ totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZ
   if (info.page + 1 < info.totalPages) {
     buttons.push({ id: 'page_next', text: '➡️ Next 6' });
   }
-  buttons.push(
-    { id: 'all', text: '📦 Send All' },
-    { id: '2', text: '🎯 Refine Search' },
-    ...NAV_BUTTONS,
-  );
+  if (info.totalCount > 1) {
+    buttons.push({ id: 'all', text: '📦 Send All' });
+  }
+  buttons.push({ id: '2', text: '🎯 Specific Need' }, ...NAV_BUTTONS);
   return buttons;
 }
 
@@ -117,13 +117,13 @@ function withNav(text) {
 }
 
 function makePromptReply({ body, text, buttons, config }) {
-  const fallbackText = String(text ?? '').trim();
-  const cleanBody = String(body ?? fallbackText).trim();
+  const fallbackText = String(text ?? body ?? '').trim();
   if (config?.isGroupSession && Array.isArray(buttons) && buttons.length > 0) {
     return {
       type: 'reply_buttons',
       text: fallbackText,
-      body: cleanBody,
+      // Keep full readable options in body so clients that hide nativeFlow buttons never strand users.
+      body: fallbackText,
       buttons,
     };
   }
@@ -303,12 +303,12 @@ export function buildGroupMenuText(customText = '', candidates = []) {
     ? `Available ${platformLabel} Professionals`
     : 'Available Professionals';
   return [
-    '👋 Welcome to *EdgeExa*. How may I assist you today?',
+    "👋 Welcome to *EdgeExa*! I'm your *virtual assistant*. How may I assist you today?",
     '',
     `1. 📋 *${optionOneLabel}* _(bench snapshot)_`,
     '2. 🎯 *Specific Requirement* _(filter by modules, experience, or role)_',
     '',
-    '_Please reply with *1* or *2*._',
+    '_Please reply with *1* or *2* (or *end* to exit)._',
   ].join('\n');
 }
 
@@ -316,7 +316,7 @@ function buildGroupMenuButtonBody(customText = '', candidates = []) {
   const clean = typeof customText === 'string' ? customText.trim() : '';
   if (clean) return clean;
   const platformLabel = formatPlatformLabel(candidates);
-  const lines = ['👋 Welcome to *EdgeExa*. How may I assist you today?'];
+  const lines = ["👋 Welcome to *EdgeExa*! I'm your *virtual assistant*. How may I assist you today?"];
   if (platformLabel) {
     lines.push(`_Available: ${platformLabel} Professionals_`);
   }
@@ -520,7 +520,7 @@ function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
     lines.push(
       '',
       '*Next steps:*',
-      '1. 🔎 *Refine your search criteria*',
+      '1. 🎯 *Specific Need*',
       '2. ✉️ *Share query with spokesperson* _(you will be added in CC • revert within *2 hours*)_',
     );
   }
@@ -702,8 +702,10 @@ function buildSnapshotBody(
     `Reply with the Profile ID(s) (${exampleHint}) to receive detailed *Profile Snapshots*.`,
   ];
   if (includeTextOptions) {
-    lines.push('• Reply *all*');
-    lines.push('• Reply *2* to refine with Specific Requirement');
+    if (count > 1) {
+      lines.push('• Reply *all*');
+    }
+    lines.push('• Reply *2* for Specific Need');
     if (pageInfo.totalPages > 1) {
       const navHints = [];
       if (pageInfo.page + 1 < pageInfo.totalPages) navHints.push('*next*');
@@ -1731,7 +1733,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // No-match menu
   if (current.state === 'AWAITING_NO_MATCH_ACTION') {
-    if (menuChoice === '1' || matchesPositiveKeyword(lower, 'search|try|refine')) {
+    if (menuChoice === '1' || matchesPositiveKeyword(lower, 'search|try|refine|specific|need')) {
       return {
         nextSession: {
           ...emptySession(),
@@ -1920,24 +1922,23 @@ export function handleBotMessage({ session, text, candidates, config }) {
     const visibleSlice = matchedList.slice(currentPageInfo.startIdx, currentPageInfo.endIdx);
     const firstId = shortCandidateId(visibleSlice[0]?.candidateId || matchedIds[0] || 'EMP-101');
     const retryBody = `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s), or use the options below.`;
-    return {
-      nextSession: current,
-      replies: [
-        makePromptReply({
-          body: retryBody,
-          text: withNav(
-            [
-              `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s).`,
-              '• *1* or *all* — receive every Profile Snapshot shown',
-              '• *2* — refine with Specific Requirement',
-            ].join('\n'),
-          ),
-          buttons: getSnapshotButtons({ totalCount: matchedList.length, page: currentPageInfo.page }),
-          config,
-        }),
-      ],
-      lead: null,
-    };
+      const retryLines = [
+        `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s).`,
+        ...(matchedList.length > 1 ? ['• *1* or *all* — receive every Profile Snapshot shown'] : []),
+        '• *2* — Specific Need',
+      ];
+      return {
+        nextSession: current,
+        replies: [
+          makePromptReply({
+            body: retryBody,
+            text: withNav(retryLines.join('\n')),
+            buttons: getSnapshotButtons({ totalCount: matchedList.length, page: currentPageInfo.page }),
+            config,
+          }),
+        ],
+        lead: null,
+      };
   }
 
   // Post-snapshot follow-up
@@ -2029,11 +2030,17 @@ export function handleBotMessage({ session, text, candidates, config }) {
         pageInfo.totalPages > 1
           ? `📄 Showing *${pageInfo.rangeStart}–${pageInfo.rangeEnd}* of *${listToShow.length}* _(Page ${pageInfo.page + 1}/${pageInfo.totalPages})_\n`
           : '';
-      const backBody = `${pageLine}🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_\nReply with another Profile ID _(e.g. *102*)_ to review, or tap *Send All*.`;
+      const backBody = `${pageLine}🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_\n${
+        listToShow.length > 1
+          ? 'Reply with another Profile ID _(e.g. *102*)_ to review, or tap *Send All*.'
+          : 'Reply with the Profile ID to review.'
+      }`;
       const backText = withNav(
         [
           `${pageLine}🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_`,
-          'Reply with another Profile ID _(e.g. *102*)_ to review, or *all*.',
+          listToShow.length > 1
+            ? 'Reply with another Profile ID _(e.g. *102*)_ to review, or *all*.'
+            : 'Reply with the Profile ID to review.',
         ].join('\n'),
       );
       return {

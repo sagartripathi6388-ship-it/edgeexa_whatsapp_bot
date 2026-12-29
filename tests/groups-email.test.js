@@ -1044,6 +1044,51 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.equal(isLikelyGroupChatter('page_prev', 'AWAITING_NEXT_ACTION'), false);
     assert.equal(isLikelyGroupChatter('resume', 'AWAITING_NEXT_ACTION'), false);
     assert.equal(isLikelyGroupChatter('share query', 'AWAITING_NO_MATCH_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('specific need', 'AWAITING_NO_MATCH_ACTION'), false);
+
+    // Verify false-positive cross-reply fix: sentBotMessageIds & bot phone digits never flag bot replies.
+    assert.equal(
+      isCrossReplyToOtherMember({
+        quotedParticipant: '999888777@lid',
+        quotedStanzaId: 'BOT_MSG_123',
+        sentBotMessageIds: new Set(['BOT_MSG_123']),
+        senderJid: '918299630937@s.whatsapp.net',
+        botBareIds: ['918384868688@s.whatsapp.net'],
+      }),
+      false,
+    );
+    assert.equal(
+      isCrossReplyToOtherMember({
+        quotedParticipant: '918384868688@s.whatsapp.net',
+        quotedStanzaId: 'UNKNOWN_ID',
+        sentBotMessageIds: new Set(),
+        senderJid: '918299630937@s.whatsapp.net',
+        botBareIds: [],
+        botPhoneDigits: '+918384868688',
+      }),
+      false,
+    );
+
+    // Single-employee snapshot hides Send All button and "Reply *all*" text; welcome mentions virtual assistant.
+    const welcomeCheck = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
+    assert.match(welcomeCheck.replies[0].body, /virtual assistant/i);
+    assert.match(welcomeCheck.replies[0].body, /1\. .*Available/);
+    const noMatchCheck = handleBotMessage({
+      session: { state: 'AWAITING_REQUIREMENT', requirement: {}, matchedCandidateIds: [] },
+      text: 'SAP HANA 12+ yrs',
+      candidates,
+      config: groupConfig,
+    });
+    assert.match(noMatchCheck.replies[0].buttons[0].text, /Specific Need/);
+    const singleSnap = handleBotMessage({
+      session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: '1',
+      candidates: [candidates[0]],
+      config: groupConfig,
+    });
+    assert.equal(singleSnap.replies[1].buttons.some((b) => b.id === 'all'), false);
+    assert.ok(singleSnap.replies[1].buttons.some((b) => b.text.includes('Specific Need')));
+    assert.doesNotMatch(singleSnap.replies[1].body, /Reply \*all\*/i);
   });
 });
 

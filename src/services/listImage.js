@@ -219,10 +219,13 @@ export function renderCandidateListPng(
        <text x="${padX + 115}" y="${topStripeH + 150}" text-anchor="middle" fill="${BRAND.textBlack}" font-size="40" font-weight="700" font-family="${font}">EX</text>`;
 
   const safeHeading = escapeXml(truncateText(heading, 46));
+  const singleId = String(shown[0]?.candidateId || 'EMP-101').replace(/^EMP-/i, '');
+  const idExample =
+    list.length === 1 ? `Reply ${singleId}` : 'Reply 101 or 101, 102';
   const subtitle = escapeXml(
     totalPages > 1
       ? `Showing ${rangeStart}–${rangeEnd} of ${list.length} active professionals (Page ${safePage + 1}/${totalPages})  •  Reply 101 or 101, 102`
-      : `${list.length} active professional${list.length === 1 ? '' : 's'}  •  Reply 101 or 101, 102 for Profile Snapshot`,
+      : `${list.length} active professional${list.length === 1 ? '' : 's'}  •  ${idExample} for Profile Snapshot`,
   );
   const footerTop = rowsTop + rowsAreaHeight;
   const footerText =
