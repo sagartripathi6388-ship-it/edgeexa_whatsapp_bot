@@ -27,6 +27,7 @@ import { isPdfBuffer } from '../src/routes/candidates.js';
 import { renderCandidateListPng } from '../src/services/listImage.js';
 import {
   buildCandidateEmailContent,
+  buildRequirementEmailContent,
   isValidEmail,
   resolveEmailRecipients,
   sanitizeEmailList,
@@ -119,7 +120,9 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       candidates,
       config: groupConfig,
     });
-    assert.deepEqual(wakeShort.nextSession.selectedCandidateIds, ['EMP-103']);
+    assert.equal(wakeShort.nextSession.state, 'GROUP_MENU');
+    assert.equal(wakeShort.lead, null);
+    assert.deepEqual(wakeShort.nextSession.selectedCandidateIds, []);
   });
 
   it('supports backtracking from EMP-103 to EMP-102 and scheduling for all or specific', () => {
@@ -368,10 +371,20 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.deepEqual([...res.nextSession.matchedCandidateIds].sort(), ['EMP-101', 'EMP-102', 'EMP-103']);
   });
 
-  it('does not leak unassigned candidates when group pool is empty or scoped', () => {
+  it('does not leak candidates in GROUP_MENU or when group pool is empty or scoped', () => {
     const scopedCandidates = candidates.filter((c) => c.candidateId === 'EMP-101');
-    const res = handleBotMessage({
+    const menuBare = handleBotMessage({
       session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: '103',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(menuBare.nextSession.state, 'GROUP_MENU');
+    assert.equal(menuBare.lead, null);
+    assert.match(menuBare.replies[0].text, /choose option \*1\* or \*2\* first/i);
+
+    const res = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
       text: 'EMP-103',
       candidates: scopedCandidates,
       config: groupConfig,
@@ -471,6 +484,8 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     });
     assert.equal(goodEmail.nextSession.state, 'AWAITING_EXTRA_EMAILS');
     assert.equal(goodEmail.nextSession.savedEmail, 'hiring.lead@acme.com');
+    assert.match(goodEmail.replies[0].text, /Or reply \*no\*/);
+    assert.doesNotMatch(goodEmail.replies[0].text, /skip/i);
 
     const finalStep = handleBotMessage({
       session: goodEmail.nextSession,
@@ -508,12 +523,27 @@ describe('group 2-option flow & post-CV interview email flow', () => {
         matchedCandidateIds: ['EMP-101'],
         selectedCandidateIds: ['EMP-101'],
       },
-      text: '4',
+      text: 'end',
       candidates,
       config: groupConfig,
     });
     assert.equal(declined.nextSession.state, 'NEW');
     assert.match(declined.replies[0].text, /Thank you for connecting with \*?EdgeExa\*?/i);
+
+    const oldOptionFour = handleBotMessage({
+      session: {
+        state: 'AWAITING_INTERVIEW_PROMPT',
+        requirement: {},
+        matchedCandidateIds: ['EMP-101'],
+        selectedCandidateIds: ['EMP-101'],
+      },
+      text: '4',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(oldOptionFour.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
+    assert.doesNotMatch(oldOptionFour.replies[0].text, /Conclude Session/i);
+    assert.match(oldOptionFour.replies[0].text, /\*end\* — End Session/);
   });
 });
 
@@ -532,6 +562,33 @@ describe('email parser & mailer helpers', () => {
       sanitizeEmailList([' A@B.com ', 'a@b.com', 'invalid', 'c@d.co']),
       ['a@b.com', 'c@d.co'],
     );
+  });
+
+  it('builds escaped requirement email content with 2-hour revert time and sanitized subject', () => {
+    const reqEmail = buildRequirementEmailContent({
+      requirement: {
+        raw: 'SAP HANA <script>alert(1)</script>\r\nInjected: yes',
+        platform: 'SAP',
+        modules: ['HANA'],
+        experienceMin: 10,
+        experienceMax: 12,
+        role: 'Architect',
+      },
+      requesterPhone: '+919999999999',
+      requesterName: 'Nishant <Team>',
+      groupName: 'Client A',
+    });
+    assert.doesNotMatch(reqEmail.subject, /[\r\n]/);
+    assert.doesNotMatch(reqEmail.html, /<script>/);
+    assert.match(reqEmail.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(reqEmail.html, /unable to find a matching profile in our current database/i);
+    assert.match(reqEmail.html, /Within 2 hours/i);
+    assert.match(reqEmail.text, /Expected Revert Time: Within 2 hours/i);
+    assert.match(reqEmail.text, /Modules: HANA/);
+    assert.match(reqEmail.text, /Experience: 10–12 years/);
+    assert.match(reqEmail.text, /Role: Architect/);
+    assert.equal(isLikelyGroupChatter('send over email', 'AWAITING_NO_MATCH_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('email requirement', 'AWAITING_NO_MATCH_ACTION'), false);
   });
 
   it('escapes HTML and includes interview slots only when requested', () => {
@@ -579,7 +636,8 @@ describe('email parser & mailer helpers', () => {
     assert.equal(snap.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.match(snap.replies[1].text, /\*back\* — Previous Menu/);
     assert.match(snap.replies[1].text, /\*menu\* — Main Menu/);
-    assert.match(snap.replies[1].text, /\*0\* \/ \*abort\* — Abort Session/);
+    assert.match(snap.replies[1].text, /\*end\* — End Session/);
+    assert.doesNotMatch(snap.replies[1].text, /abort/i);
 
     const emp = handleBotMessage({ session: snap.nextSession, text: '101', candidates, config: groupConfig });
     assert.equal(emp.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
@@ -898,17 +956,30 @@ describe('P0/P1/P2 audit regression tests', () => {
     assert.deepEqual(parseExtendCommand('0', { allowBareZeroClose: true }), { action: 'close' });
   });
 
-  it('handles contextual IDs, year exclusion, AWAITING_REQUIREMENT active IDs, extra-email errors, and slots', () => {
+  it('handles contextual IDs, year exclusion, AWAITING_REQUIREMENT ID guard, extra-email errors, and slots', () => {
     assert.deepEqual(extractCandidateIds('Tell me more about employee 101', { allowBareNumbers: true }), ['EMP-101']);
     assert.deepEqual(extractCandidateIds('2026', { allowBareNumbers: true }), []);
 
-    const bareActiveInReq = handleBotMessage({
+    const bareInReq = handleBotMessage({
       session: { state: 'AWAITING_REQUIREMENT', requirement: {}, matchedCandidateIds: [] },
       text: '101',
       candidates,
       config: groupConfig,
     });
-    assert.deepEqual(bareActiveInReq.nextSession.selectedCandidateIds, ['EMP-101']);
+    assert.equal(bareInReq.nextSession.state, 'AWAITING_REQUIREMENT');
+    assert.equal(bareInReq.lead, null);
+    assert.deepEqual(bareInReq.nextSession.selectedCandidateIds || [], []);
+    assert.match(bareInReq.replies[0].text, /Profile IDs can only be selected after viewing/i);
+
+    const explicitInReq = handleBotMessage({
+      session: { state: 'AWAITING_REQUIREMENT', requirement: {}, matchedCandidateIds: [] },
+      text: 'EMP-103',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(explicitInReq.nextSession.state, 'AWAITING_REQUIREMENT');
+    assert.equal(explicitInReq.lead, null);
+    assert.match(explicitInReq.replies[0].text, /Profile IDs can only be selected after viewing/i);
 
     const badExtra = handleBotMessage({
       session: {
@@ -943,6 +1014,70 @@ describe('P0/P1/P2 audit regression tests', () => {
     assert.equal(parseInterviewSlots('24 Dec, 11 AM - 1 PM').length, 1);
     assert.equal(parseInterviewSlots('Tomorrow morning, Day after tomorrow evening').length, 2);
     assert.equal(parseInterviewSlots('25 Dec, 10 AM, 26 Dec, 2 PM').length, 2);
+    assert.deepEqual(
+      parseInterviewSlots('Today EST 8 AM or 10 AM'),
+      ['Today EST 8 AM', '10 AM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Today EST 8AM or 9AM'),
+      ['Today EST 8AM', '9AM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Today EST 8 AM .. 9AM'),
+      ['Today EST 8 AM', '9AM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Today EST 8 AM/10 AM'),
+      ['Today EST 8 AM', '10 AM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Today EST 8 AM / 9AM'),
+      ['Today EST 8 AM', '9AM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Today EST 8 AM .. tomorrow IST 10 AM'),
+      ['Today EST 8 AM', 'tomorrow IST 10 AM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Today 8 AM... Tomorrow 10 AM… Fri 2 PM'),
+      ['Today 8 AM', 'Tomorrow 10 AM', 'Fri 2 PM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Today 8 AM / 29/12/2026 10 AM'),
+      ['Today 8 AM', '29/12/2026 10 AM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Today EST 8 AM. Tomorrow IST 10 AM'),
+      ['Today EST 8 AM', 'Tomorrow IST 10 AM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Mon 10 AM, Tue 2 PM and Wed 4 PM'),
+      ['Mon 10 AM', 'Tue 2 PM', 'Wed 4 PM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('1. Today 8 AM .. 2. Tomorrow 10 AM'),
+      ['Today 8 AM', 'Tomorrow 10 AM'],
+    );
+    assert.equal(parseInterviewSlots('Today 8 AM ..').length, 1);
+    assert.equal(parseInterviewSlots('29/12/2026 3 PM').length, 1);
+    assert.equal(parseInterviewSlots('Tomorrow AM/PM').length, 1);
+    assert.equal(parseInterviewSlots('Tomorrow 3 PM. Please confirm.').length, 1);
+
+    const slotStep = handleBotMessage({
+      session: {
+        state: 'AWAITING_INTERVIEW_SLOT',
+        matchedCandidateIds: ['EMP-101'],
+        selectedCandidateIds: ['EMP-101'],
+        emailTargetIds: ['EMP-101'],
+        includeInterviewSlots: true,
+        requirement: {},
+      },
+      text: 'Today EST 8 AM .. tomorrow IST 10 AM',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(slotStep.nextSession.state, 'AWAITING_CALENDAR_INVITE');
+    assert.equal(slotStep.nextSession.preferredInterviewSlot, 'Today EST 8 AM\ntomorrow IST 10 AM');
   });
 
   it('hardens SSRF URL checks, Lead.requirement.platform schema, and bridge env validation', () => {

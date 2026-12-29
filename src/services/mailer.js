@@ -370,6 +370,265 @@ export function buildCandidateEmailContent({
   };
 }
 
+function sanitizeHeaderValue(value, maxLen = 180) {
+  return String(value ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function formatRequirementLines(requirement) {
+  const rows = [];
+  if (requirement?.platform) rows.push(['Platform', String(requirement.platform).trim()]);
+  if (Array.isArray(requirement?.modules) && requirement.modules.length > 0) {
+    rows.push(['Modules', requirement.modules.join(', ')]);
+  }
+  if (requirement?.experienceMin !== null && requirement?.experienceMin !== undefined) {
+    const exp =
+      requirement.experienceMax !== null && requirement.experienceMax !== undefined
+        ? `${requirement.experienceMin}–${requirement.experienceMax} years`
+        : `${requirement.experienceMin}+ years`;
+    rows.push(['Experience', exp]);
+  }
+  if (requirement?.role) rows.push(['Role', String(requirement.role).trim()]);
+  if (requirement?.raw) rows.push(['Original Request', String(requirement.raw).trim()]);
+  return rows;
+}
+
+export function buildRequirementEmailContent({
+  requirement = {},
+  requesterPhone = '',
+  requesterName = '',
+  groupName = '',
+  logoUrl = EDGEEXA_LOGO_URL,
+}) {
+  const rows = formatRequirementLines(requirement);
+  const summaryParts = rows
+    .filter(([label]) => label !== 'Original Request')
+    .map(([, val]) => val);
+  const subjectSuffix = sanitizeHeaderValue(
+    summaryParts.join(' | ') || requirement?.raw || 'Custom Requirement',
+    100,
+  );
+  const subject = `EdgeExa Sourcing Requirement: ${subjectSuffix}`;
+
+  const requesterRows = [];
+  if (requesterName) requesterRows.push(['Requester', String(requesterName).trim()]);
+  if (requesterPhone) requesterRows.push(['WhatsApp', String(requesterPhone).trim()]);
+  if (groupName) requesterRows.push(['Group', String(groupName).trim()]);
+
+  const textParts = [
+    'EdgeExa — Swiftly. Rightly.',
+    '',
+    'Hello,',
+    '',
+    'I was unable to find a matching profile in our current database for the requirement below.',
+    'This requirement has been forwarded to the EdgeExa team, and we will revert within 2 hours.',
+    '',
+    '--- Requirement Details ---',
+    ...(rows.length > 0
+      ? rows.map(([label, val]) => `${label}: ${val}`)
+      : ['Details: N/A']),
+    '',
+  ];
+  if (requesterRows.length > 0) {
+    textParts.push(
+      '--- Requester Details ---',
+      ...requesterRows.map(([label, val]) => `${label}: ${val}`),
+      '',
+    );
+  }
+  textParts.push('Expected Revert Time: Within 2 hours', '', 'Best regards,', 'EdgeExa Team', 'Swiftly. Rightly.');
+
+  const safeLogoUrl = isSafeHttpsUrl(logoUrl) ? logoUrl : '';
+  const headerLogoCell = safeLogoUrl
+    ? `<td width="82" valign="middle" style="padding-right:14px;"><img src="${escapeHtml(safeLogoUrl)}" alt="EdgeExa" width="70" height="67" style="display:block;border:0;outline:none;text-decoration:none;" /></td>`
+    : '';
+
+  const reqRowsHtml = (rows.length > 0 ? rows : [['Details', 'N/A']])
+    .map(
+      ([label, val]) =>
+        `<p style="margin:6px 0;font-size:14px;color:#333333;"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(val)}</p>`,
+    )
+    .join('\n');
+
+  const requesterHtml =
+    requesterRows.length > 0
+      ? `
+        <div style="border:1px solid #e2e2dc;border-radius:10px;padding:14px 18px;margin:14px 0;background:#fafaf8;">
+          <h3 style="margin:0 0 8px;color:#212121;font-size:14px;">Requester Details</h3>
+          ${requesterRows
+            .map(
+              ([label, val]) =>
+                `<p style="margin:4px 0;font-size:13px;color:#333333;"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(val)}</p>`,
+            )
+            .join('\n')}
+        </div>`
+      : '';
+
+  const html = `
+    <div style="background:#f7f7f5;padding:20px 12px;font-family:Arial,Helvetica,sans-serif;color:#212121;">
+      <div style="max-width:660px;margin:0 auto;background:#ffffff;border:1px solid #e2e2dc;border-radius:12px;overflow:hidden;">
+        <div style="height:6px;background:#212121;"></div>
+        <div style="height:4px;background:#ffe320;"></div>
+        <div style="padding:20px 24px 16px;border-bottom:1px solid #e2e2dc;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+            <tr>
+              ${headerLogoCell}
+              <td valign="middle" style="border-left:4px solid #ffe320;padding-left:14px;">
+                <h2 style="margin:0;font-size:22px;color:#212121;line-height:1.25;">New Sourcing Requirement</h2>
+                <p style="margin:4px 0 0;font-size:13px;color:#616161;">EdgeExa &bull; Swiftly. Rightly.</p>
+              </td>
+            </tr>
+          </table>
+        </div>
+        <div style="padding:18px 24px 8px;">
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Hello,</p>
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">I am unable to find a matching profile in our current database for the requirement below.</p>
+          <div style="border:1px solid #e2e2dc;border-radius:10px;padding:16px 18px;margin:14px 0;background:#ffffff;">
+            <h3 style="margin:0 0 10px;color:#212121;font-size:15px;">Requirement Details</h3>
+            ${reqRowsHtml}
+          </div>
+          ${requesterHtml}
+          <div style="border-left:4px solid #ffe320;background:#fff8cc;padding:12px 16px;border-radius:6px;margin:16px 0;">
+            <p style="margin:0;color:#212121;font-size:14px;font-weight:600;">Expected Revert Time: Within 2 hours</p>
+            <p style="margin:4px 0 0;color:#4a4a4a;font-size:13px;">Our team will review this requirement and revert with matching profiles or an update on this thread.</p>
+          </div>
+          <p style="margin:20px 0 16px;font-size:14px;color:#333333;line-height:1.5;">Best regards,<br/><strong>EdgeExa Team</strong></p>
+        </div>
+        <div style="background:#212121;padding:12px 24px;text-align:center;">
+          <span style="color:#ffe320;font-weight:700;font-size:13px;">EdgeExa</span>
+          <span style="color:#d4d4ce;font-size:12px;"> &nbsp;&bull;&nbsp; Swiftly. Rightly.</span>
+        </div>
+      </div>
+    </div>`;
+
+  return {
+    subject,
+    text: textParts.join('\n'),
+    html,
+  };
+}
+
+async function sendPreparedEmail({
+  routed,
+  subject,
+  text,
+  html,
+  attachments = [],
+  failedPdfIds = [],
+  logLabel = 'Sent email',
+}) {
+  if (bridgeConfig) {
+    try {
+      const res = await fetch(bridgeConfig.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
+        body: JSON.stringify({
+          secret: bridgeConfig.secret,
+          to: routed.to,
+          cc: routed.cc,
+          subject,
+          text,
+          html,
+          attachments: attachments.map((a) => ({
+            filename: a.filename,
+            contentType: a.contentType,
+            contentBase64: a.content.toString('base64'),
+          })),
+        }),
+      });
+      const rawBody = await res.text();
+      let payload = {};
+      try {
+        payload = JSON.parse(rawBody);
+      } catch {
+        throw new Error(`Unexpected response from email bridge (HTTP ${res.status})`);
+      }
+      if (!res.ok || payload?.ok !== true) {
+        throw new Error(payload?.error || `Email bridge failed (HTTP ${res.status})`);
+      }
+      logger.info(
+        { to: routed.to, ccCount: routed.cc.length, attachmentCount: attachments.length, via: 'apps-script' },
+        logLabel,
+      );
+      return { status: 'SENT', toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
+    } catch (err) {
+      logger.error({ err: err.message, to: routed.to, via: 'apps-script' }, `Failed: ${logLabel}`);
+      return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
+    }
+  }
+
+  try {
+    const info = await transporter.sendMail({
+      from: smtpUser,
+      to: routed.to,
+      cc: routed.cc.length > 0 ? routed.cc : undefined,
+      subject,
+      text,
+      html,
+      attachments,
+    });
+    logger.info(
+      { to: routed.to, ccCount: routed.cc.length, messageId: info.messageId, via: 'smtp' },
+      logLabel,
+    );
+    return { status: 'SENT', messageId: info.messageId, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
+  } catch (err) {
+    logger.error({ err: err.message, to: routed.to, via: 'smtp' }, `Failed: ${logLabel}`);
+    return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
+  }
+}
+
+/**
+ * Sends a no-match sourcing requirement over email using Spokesperson TO / Client CC routing.
+ */
+export async function sendRequirementEmail({
+  to,
+  spokespersonEmail = '',
+  extraEmails = [],
+  ccEmails = [],
+  requirement = {},
+  requesterPhone = '',
+  requesterName = '',
+  groupName = '',
+}) {
+  if (!isMailerConfigured()) {
+    return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
+  }
+
+  const routed = resolveEmailRecipients({
+    clientEmail: to,
+    spokespersonEmail,
+    extraEmails,
+    groupCcEmails: ccEmails,
+  });
+
+  if (!isValidEmail(routed.to)) {
+    return { status: 'FAILED', error: 'Invalid recipient email address', toEmails: [], ccEmails: routed.cc };
+  }
+  if (routed.usedFallback && !spokespersonEmail) {
+    logger.warn({ to: routed.to }, 'No active spokesperson assigned; falling back to clientEmail in TO');
+  }
+
+  const { subject, text, html } = buildRequirementEmailContent({
+    requirement,
+    requesterPhone,
+    requesterName,
+    groupName,
+  });
+
+  return sendPreparedEmail({
+    routed,
+    subject,
+    text,
+    html,
+    logLabel: 'Sent requirement email',
+  });
+}
+
 /**
  * Sends candidate details, PDF CV (or image fallback), preferred interview slots,
  * and calendar invite preference using Spokesperson TO / Client CC routing.
@@ -426,64 +685,13 @@ export async function sendCandidateProfileEmail({
     attachmentCids,
   });
 
-  if (bridgeConfig) {
-    try {
-      const res = await fetch(bridgeConfig.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
-        body: JSON.stringify({
-          secret: bridgeConfig.secret,
-          to: routed.to,
-          cc: routed.cc,
-          subject,
-          text,
-          html,
-          attachments: attachments.map((a) => ({
-            filename: a.filename,
-            contentType: a.contentType,
-            contentBase64: a.content.toString('base64'),
-          })),
-        }),
-      });
-      const rawBody = await res.text();
-      let payload = {};
-      try {
-        payload = JSON.parse(rawBody);
-      } catch {
-        throw new Error(`Unexpected response from email bridge (HTTP ${res.status})`);
-      }
-      if (!res.ok || payload?.ok !== true) {
-        throw new Error(payload?.error || `Email bridge failed (HTTP ${res.status})`);
-      }
-      logger.info(
-        { to: routed.to, ccCount: routed.cc.length, attachmentCount: attachments.length, via: 'apps-script' },
-        'Sent candidate email',
-      );
-      return { status: 'SENT', toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
-    } catch (err) {
-      logger.error({ err: err.message, to: routed.to, via: 'apps-script' }, 'Failed to send candidate email');
-      return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
-    }
-  }
-
-  try {
-    const info = await transporter.sendMail({
-      from: smtpUser,
-      to: routed.to,
-      cc: routed.cc.length > 0 ? routed.cc : undefined,
-      subject,
-      text,
-      html,
-      attachments,
-    });
-    logger.info(
-      { to: routed.to, ccCount: routed.cc.length, messageId: info.messageId, via: 'smtp' },
-      'Sent candidate email',
-    );
-    return { status: 'SENT', messageId: info.messageId, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
-  } catch (err) {
-    logger.error({ err: err.message, to: routed.to, via: 'smtp' }, 'Failed to send candidate email');
-    return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
-  }
+  return sendPreparedEmail({
+    routed,
+    subject,
+    text,
+    html,
+    attachments,
+    failedPdfIds,
+    logLabel: 'Sent candidate email',
+  });
 }

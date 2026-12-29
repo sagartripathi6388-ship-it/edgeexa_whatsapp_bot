@@ -28,7 +28,7 @@ import { renderCandidateSnapshotPng } from '../services/snapshotImage.js';
 import { formatDuplicateMessage } from '../services/cvDedupe.js';
 import { MAX_CV_BYTES } from '../services/cvExtractor.js';
 import { ingestCvForNewCandidate } from '../services/cvIngest.js';
-import { sendCandidateProfileEmail } from '../services/mailer.js';
+import { sendCandidateProfileEmail, sendRequirementEmail } from '../services/mailer.js';
 import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from './flow.js';
 import {
   INTAKE_STATES,
@@ -85,9 +85,9 @@ function getStepHintForChatter(state) {
     case 'GROUP_MENU':
       return 'Reply 1 for Available Professionals or 2 for Specific Requirement.';
     case 'AWAITING_REQUIREMENT':
-      return 'Share platform/module/experience (e.g. ServiceNow ITSM 5+ yrs), or 0/abort.';
+      return 'Share platform/module/experience (e.g. ServiceNow ITSM 5+ yrs), or end.';
     case 'AWAITING_NO_MATCH_ACTION':
-      return 'Reply 1 to refine your search or 2 for representative assistance.';
+      return 'Reply 1 to refine your search or 2 to send this requirement over email.';
     case 'AWAITING_NEXT_ACTION':
       return 'Reply with Profile ID(s) (e.g. 101), all, 2 to refine, back, or menu.';
     case 'AWAITING_INTERVIEW_PROMPT':
@@ -103,7 +103,7 @@ function getStepHintForChatter(state) {
     case 'AWAITING_EMAIL':
       return 'Enter your business email address (e.g. name@company.com).';
     case 'AWAITING_EXTRA_EMAILS':
-      return 'Enter extra CC email(s) separated by commas, or reply skip / no.';
+      return 'Enter extra CC email(s) separated by commas, or reply no.';
     default:
       return 'Reply with the requested option to continue.';
   }
@@ -248,9 +248,9 @@ export function isLikelyGroupChatter(
   const lower = clean.toLowerCase();
   const stripped = lower.replace(/[.)]+$/, '').trim();
 
-  // Global navigation, abort, extend, and greeting commands are always valid.
+  // Global navigation, end, extend, and greeting commands are always valid.
   if (
-    ['0', 'abort', 'abort session', 'back', 'prev', 'previous', 'previous menu', 'go back', 'menu', 'main menu', 'home', 'start over'].includes(
+    ['0', 'end', 'end session', 'abort', 'abort session', 'back', 'prev', 'previous', 'previous menu', 'go back', 'menu', 'main menu', 'home', 'start over'].includes(
       stripped,
     )
   ) {
@@ -304,7 +304,7 @@ export function isLikelyGroupChatter(
 
     case 'AWAITING_NO_MATCH_ACTION':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
+      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
         stripped,
       );
 
@@ -316,7 +316,7 @@ export function isLikelyGroupChatter(
 
     case 'AWAITING_INTERVIEW_PROMPT':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|3|4|yes|y|no|nope|nah|done|cancel|thanks|thank\s+you|not\s+now|not\s+interested|skip|conclude|schedule(?:\s+(?:an\s+)?interview)?|interview|book(?:\s+(?:an\s+)?interview)?|email(?:\s+(?:only|cv|details|full\s+cv))?|cv\s+only|details\s+only|send\s+(?:email|cv)|email\s+me|another|explore(?:\s+more)?|list|snapshot|back\s+to\s+snapshot|show\s+list)$/i.test(
+      return !/^(?:1|2|3|yes|y|no|nope|nah|done|cancel|end(?:\s+session)?|thanks|thank\s+you|not\s+now|not\s+interested|skip|schedule(?:\s+(?:an\s+)?interview)?|interview|book(?:\s+(?:an\s+)?interview)?|email(?:\s+(?:only|cv|details|full\s+cv))?|cv\s+only|details\s+only|send\s+(?:email|cv)|email\s+me|another|explore(?:\s+more)?|list|snapshot|back\s+to\s+snapshot|show\s+list)$/i.test(
         stripped,
       );
 
@@ -718,7 +718,7 @@ export class WhatsAppBotManager {
           const warningText = [
             `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?`,
             '• Reply any number from *5* to *30* _(minutes)_ to extend _(e.g. *5*, *10*, *15*)_',
-            '• Or reply *close* / *abort* to end session now',
+            '• Or reply *end* to end session now',
             '_(Or simply reply to the previous step.)_',
           ].join('\n');
 
@@ -1779,7 +1779,7 @@ export class WhatsAppBotManager {
                 : `@${senderTag} It looks like this message isn't for the current step — are you chatting with someone else in the group?`;
             const warningText = [
               leadLine,
-              '• If yes — please reply *0* or *abort* to end this session.',
+              '• If yes — please reply *end* to end this session.',
               '• Otherwise — reply with your option below:',
               `_${stepHint}_`,
             ].join('\n');
@@ -2015,7 +2015,79 @@ export class WhatsAppBotManager {
           ? '🙏 _Thank you for connecting with *EdgeExa*. Tag me in this group anytime to reconnect._'
           : `🙏 _Thank you for connecting with *EdgeExa*. Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to reconnect._`;
 
-        if (selectedCandidates.length === 0) {
+        const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
+          ? effectiveGroupConfig.ccEmails
+          : [];
+        const spokesperson = effectiveGroupConfig?.spokespersonId
+          ? await Spokesperson.findOne({
+              _id: effectiveGroupConfig.spokespersonId,
+              active: true,
+            }).lean()
+          : null;
+        const extraEmails = Array.isArray(emailAction.extraEmails) ? emailAction.extraEmails : [];
+
+        if (emailAction.kind === 'requirement') {
+          const emailResult = await sendRequirementEmail({
+            to: emailAction.to,
+            spokespersonEmail: spokesperson?.email || '',
+            extraEmails,
+            ccEmails,
+            requirement: emailAction.requirement || EMPTY_REQUIREMENT,
+            requesterPhone: phone,
+            requesterName: pushName,
+            groupName,
+          });
+
+          const displayTo = emailResult.toEmails?.[0] || spokesperson?.email || emailAction.to;
+          const displayCc = (emailResult.ccEmails || []).filter(
+            (e) => String(e).toLowerCase() !== String(displayTo).toLowerCase(),
+          );
+
+          await Lead.create({
+            type: 'NEED_ASSISTANCE',
+            phone,
+            jid: senderJid,
+            pushName,
+            groupJid: sourceGroupJid,
+            groupName,
+            email: emailAction.to,
+            toEmails: emailResult.toEmails || [displayTo],
+            extraEmails,
+            ccEmails: emailResult.ccEmails || ccEmails,
+            spokespersonId: spokesperson?._id || null,
+            spokespersonEmail: spokesperson?.email || '',
+            emailStatus: emailResult.status,
+            requirement: emailAction.requirement || EMPTY_REQUIREMENT,
+            candidateIds: [],
+            queryText: '',
+            status: 'NEW',
+          });
+
+          const recipientNote =
+            displayCc.length > 0
+              ? `to *${displayTo}* (with *${displayCc.join(', ')}* in CC)`
+              : `to *${displayTo}*`;
+
+          if (emailResult.status === 'SENT') {
+            outgoingReplies.push({
+              type: 'text',
+              text: [
+                `✅ Sent successfully. I've emailed your requirement ${recipientNote}. Since I am unable to find a match in my current database, our team will revert within *2 hours*.`,
+                '',
+                footer,
+              ].join('\n'),
+            });
+          } else {
+            outgoingReplies.push({
+              type: 'text',
+              text: [
+                `ℹ️ Thank you — I've recorded your requirement and *${emailAction.to}*. Since I am unable to find a match in my current database, our team will review and revert within *2 hours*.`,
+                '',
+                footer,
+              ].join('\n'),
+            });
+          }
+        } else if (selectedCandidates.length === 0) {
           logger.warn(
             { candidateIds: emailAction.candidateIds, to: emailAction.to },
             'Skipped outbound email because selected candidates are no longer active',
@@ -2029,17 +2101,6 @@ export class WhatsAppBotManager {
             ].join('\n'),
           });
         } else {
-          const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
-            ? effectiveGroupConfig.ccEmails
-            : [];
-          const spokesperson = effectiveGroupConfig?.spokespersonId
-            ? await Spokesperson.findOne({
-                _id: effectiveGroupConfig.spokespersonId,
-                active: true,
-              }).lean()
-            : null;
-          const extraEmails = Array.isArray(emailAction.extraEmails) ? emailAction.extraEmails : [];
-
           const emailResult = await sendCandidateProfileEmail({
             to: emailAction.to,
             spokespersonEmail: spokesperson?.email || '',

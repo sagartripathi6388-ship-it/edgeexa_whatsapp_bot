@@ -20,7 +20,7 @@ const MAX_NAV_HISTORY = 6;
 const NAV_FOOTER = [
   '• *back* — Previous Menu',
   '• *menu* — Main Menu',
-  '• *0* / *abort* — Abort Session',
+  '• *end* — End Session',
 ].join('\n');
 
 function withNav(text) {
@@ -354,22 +354,30 @@ function buildPostCvOptionsText(selectedIds, matchedIds) {
   ];
   if (matchedIds.length > 0) {
     lines.push('3. 🔁 *Explore More / Back to Snapshot*');
-    lines.push('4. ✅ *Conclude Session*');
-  } else {
-    lines.push('3. ✅ *Conclude Session*');
   }
   lines.push('', '_Tip: Reply directly with another Profile ID (e.g. *102*) to add it to your shortlist._');
   return withNav(lines.join('\n'));
 }
 
+function hasRequirementData(req) {
+  return Boolean(
+    req &&
+      (req.raw ||
+        req.platform ||
+        (Array.isArray(req.modules) && req.modules.length > 0) ||
+        (req.experienceMin !== null && req.experienceMin !== undefined) ||
+        req.role),
+  );
+}
+
 function buildNoMatchText(requirement) {
   return withNav(
     [
-      `⚠️ I couldn't find an exact match for *${formatRequirementSummary(requirement)}* on the active bench at the moment.`,
+      `⚠️ I am unable to find a match for *${formatRequirementSummary(requirement)}* in my current database.`,
       '',
       '*Next steps:*',
-      '1. 🔎 Refine your search criteria',
-      '2. 📞 Request representative assistance _(tailored sourcing)_',
+      '1. 🔎 *Refine your search criteria*',
+      '2. ✉️ *Send requirement over email* _(revert within *2 hours*)_',
     ].join('\n'),
   );
 }
@@ -410,7 +418,16 @@ function buildCalendarInvitePromptText() {
   );
 }
 
-function buildEmailConfirmText(targetIds, cleanSaved) {
+function buildEmailConfirmText(targetIds, cleanSaved, requirement = null) {
+  if (targetIds.length === 0) {
+    return withNav(
+      [
+        `✉️ Shall I send your requirement (*${formatRequirementSummary(requirement)}*) over email to your registered address *${cleanSaved}*? _(Our team will revert within *2 hours*.)_`,
+        `1. ✅ Yes, send to *${cleanSaved}*`,
+        '2. ✏️ Use a different email address',
+      ].join('\n'),
+    );
+  }
   return withNav(
     [
       `✉️ Shall I send the *full CV${targetIds.length > 1 ? 's' : ''} and profile details* for *${targetIds.join(', ')}* to your registered email *${cleanSaved}*?`,
@@ -420,7 +437,17 @@ function buildEmailConfirmText(targetIds, cleanSaved) {
   );
 }
 
-function buildEmailPromptText(targetIds, includeInterviewSlots, preferredInterviewSlot) {
+function buildEmailPromptText(
+  targetIds,
+  includeInterviewSlots,
+  preferredInterviewSlot,
+  requirement = null,
+) {
+  if (targetIds.length === 0) {
+    return withNav(
+      `✉️ Please share your *business email address* so I can send your requirement (*${formatRequirementSummary(requirement)}*) over email. Our team will revert within *2 hours*.`,
+    );
+  }
   if (includeInterviewSlots) {
     const slotPreview = String(preferredInterviewSlot || '').replace(/\n+/g, ' | ');
     return withNav(
@@ -437,7 +464,7 @@ function buildExtraEmailsPromptText(clientEmail) {
     [
       `➕ Apart from your email (*${clientEmail}*), would you like to add any other email address(es) in CC?`,
       '• Type email(s) separated by commas',
-      '• Or reply *skip* / *no*',
+      '• Or reply *no*',
     ].join('\n'),
   );
 }
@@ -563,7 +590,12 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
   }
   if (state === 'AWAITING_EMAIL_CONFIRM') {
     const saved = String(session.savedEmail || config?.savedClientEmail || '').trim().toLowerCase();
-    return [{ type: 'text', text: buildEmailConfirmText(getEffectiveTargetIds(session), saved) }];
+    return [
+      {
+        type: 'text',
+        text: buildEmailConfirmText(getEffectiveTargetIds(session), saved, session.requirement),
+      },
+    ];
   }
   if (state === 'AWAITING_EMAIL') {
     return [
@@ -573,6 +605,7 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
           getEffectiveTargetIds(session),
           Boolean(session.includeInterviewSlots),
           session.preferredInterviewSlot,
+          session.requirement,
         ),
       },
     ];
@@ -599,6 +632,7 @@ function buildCvDeliveryResult({
   requirement,
   existingMatchedIds = [],
   existingSelectedIds = [],
+  allowedCandidateIds = null,
   navHistory = [],
   maxProfiles = 10,
   primaryWakeWord = 'edgeexa',
@@ -611,6 +645,9 @@ function buildCvDeliveryResult({
       c,
     ]),
   );
+  const allowedIdSet = Array.isArray(allowedCandidateIds)
+    ? new Set(allowedCandidateIds.map((id) => String(id).toUpperCase()))
+    : null;
 
   const replies = [];
   const sentImageIds = [];
@@ -618,7 +655,7 @@ function buildCvDeliveryResult({
 
   for (const id of selectedIds.slice(0, maxProfiles)) {
     const candidate = candidateMap.get(id);
-    if (!candidate || candidate.active === false) {
+    if (!candidate || candidate.active === false || (allowedIdSet && !allowedIdSet.has(id))) {
       notFoundIds.push(id);
       continue;
     }
@@ -655,10 +692,14 @@ function buildCvDeliveryResult({
   const deliveredIds = [...sentImageIds];
   if (deliveredIds.length === 0) {
     if (inActiveSession) {
-      const poolIds = (Array.isArray(existingMatchedIds) && existingMatchedIds.length > 0
-        ? existingMatchedIds
-        : candidates.filter((c) => c && c.active !== false).map((c) => c.candidateId)
-      )
+      const sourcePoolIds = allowedIdSet
+        ? Array.isArray(existingMatchedIds)
+          ? existingMatchedIds
+          : []
+        : Array.isArray(existingMatchedIds) && existingMatchedIds.length > 0
+          ? existingMatchedIds
+          : candidates.filter((c) => c && c.active !== false).map((c) => c.candidateId);
+      const poolIds = sourcePoolIds
         .filter((id) => {
           const cand = candidateMap.get(String(id).toUpperCase());
           return cand && cand.active !== false;
@@ -829,7 +870,7 @@ function buildEmailStep({
         savedEmail: cleanSaved,
         navHistory: pushHistory(current, 'AWAITING_EMAIL_CONFIRM'),
       },
-      replies: [{ type: 'text', text: buildEmailConfirmText(targetIds, cleanSaved) }],
+      replies: [{ type: 'text', text: buildEmailConfirmText(targetIds, cleanSaved, current.requirement) }],
       lead: null,
     };
   }
@@ -847,7 +888,12 @@ function buildEmailStep({
     replies: [
       {
         type: 'text',
-        text: buildEmailPromptText(targetIds, includeInterviewSlots, preferredInterviewSlot),
+        text: buildEmailPromptText(
+          targetIds,
+          includeInterviewSlots,
+          preferredInterviewSlot,
+          current.requirement,
+        ),
       },
     ],
     lead: null,
@@ -978,7 +1024,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         replies: [
           {
             type: 'text',
-            text: '⚠️ Please reply with a number between *5* and *30* minutes to extend your session _(e.g. *10* or *15*)_, or reply *close* to end it.',
+            text: '⚠️ Please reply with a number between *5* and *30* minutes to extend your session _(e.g. *10* or *15*)_, or reply *end* to end it.',
           },
         ],
         lead: null,
@@ -986,9 +1032,15 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
   }
 
-  // Global navigation controls on every non-welcome state: back | menu | 0/abort
+  // Global navigation controls on every non-welcome state: back | menu | end
   if (current.state !== 'NEW' && current.state !== 'MAIN_MENU' && current.state !== 'GROUP_MENU') {
-    if (lower === '0' || lower === 'abort' || lower === 'abort session') {
+    if (
+      lower === '0' ||
+      lower === 'end' ||
+      lower === 'end session' ||
+      lower === 'abort' ||
+      lower === 'abort session'
+    ) {
       return {
         nextSession: emptySession(),
         replies: [{ type: 'text', text: buildClosingFooter(primaryWakeWord, config) }],
@@ -1054,28 +1106,6 @@ export function handleBotMessage({ session, text, candidates, config }) {
   ) {
     const afterWake = hasWakeWord ? stripWakePhrase(clean, wakeWords) : clean;
 
-    const oneShotIds = extractCandidateIds(afterWake, { allowBareNumbers: true });
-    if (oneShotIds.length > 0) {
-      const result = buildCvDeliveryResult({
-        selectedIds: oneShotIds,
-        candidates: activeCandidates,
-        requirement: emptyRequirement(),
-        existingMatchedIds: activeCandidates.map((c) => c.candidateId),
-        existingSelectedIds: [],
-        navHistory: [],
-        maxProfiles: config.maxProfilesPerSearch || 10,
-        primaryWakeWord,
-        config,
-      });
-      return {
-        nextSession: result.found
-          ? result.nextSession
-          : buildMenuEntry(config, activeCandidates).nextSession,
-        replies: result.replies,
-        lead: result.lead,
-      };
-    }
-
     const oneShotReq = parseRequirementInput(afterWake, { knownModules, knownOnly: true });
     if (oneShotReq) {
       return runRequirementSearch({
@@ -1089,30 +1119,25 @@ export function handleBotMessage({ session, text, candidates, config }) {
     return buildMenuEntry(config, activeCandidates);
   }
 
-  // Direct employee ID lookup across active states (except slot/calendar/email/target/support).
-  // In AWAITING_REQUIREMENT, allow bare numeric IDs only when they match an active candidate ID.
-  const activeIdSet = new Set(activeCandidates.map((c) => String(c.candidateId).toUpperCase()));
-  const rawDirectIds = extractCandidateIds(clean, { allowBareNumbers: true });
-  const directRequestedIds =
-    current.state === 'AWAITING_REQUIREMENT'
-      ? rawDirectIds.filter((id) => activeIdSet.has(id) || /\bEMP/i.test(clean) || /\b(?:employee|profile|candidate)\b/i.test(clean))
-      : rawDirectIds;
-  if (
-    current.state !== 'AWAITING_SUPPORT_QUERY' &&
-    current.state !== 'AWAITING_INTERVIEW_TARGET' &&
-    current.state !== 'AWAITING_INTERVIEW_SLOT' &&
-    current.state !== 'AWAITING_CALENDAR_INVITE' &&
-    current.state !== 'AWAITING_EMAIL_CONFIRM' &&
-    current.state !== 'AWAITING_EMAIL' &&
-    current.state !== 'AWAITING_EXTRA_EMAILS' &&
-    directRequestedIds.length > 0
-  ) {
+  // Only allow employee ID lookup after a bench snapshot or search result is displayed,
+  // strictly scoped to the profiles shown in matchedCandidateIds.
+  const canLookupCandidateId =
+    current.state === 'AWAITING_NEXT_ACTION' ||
+    current.state === 'AWAITING_INTERVIEW_PROMPT';
+  const directRequestedIds = canLookupCandidateId
+    ? extractCandidateIds(clean, { allowBareNumbers: true })
+    : [];
+  if (directRequestedIds.length > 0) {
+    const matchedIds = Array.isArray(current.matchedCandidateIds)
+      ? current.matchedCandidateIds
+      : [];
     const result = buildCvDeliveryResult({
       selectedIds: directRequestedIds,
       candidates: activeCandidates,
       requirement: current.requirement,
-      existingMatchedIds: current.matchedCandidateIds,
+      existingMatchedIds: matchedIds,
       existingSelectedIds: current.selectedCandidateIds,
+      allowedCandidateIds: matchedIds,
       navHistory: pushHistory(current, 'AWAITING_INTERVIEW_PROMPT'),
       maxProfiles: config.maxProfilesPerSearch || 10,
       primaryWakeWord,
@@ -1126,23 +1151,17 @@ export function handleBotMessage({ session, text, candidates, config }) {
         lead: result.lead,
       };
     }
-    const isNonMenuActive =
-      current.state !== 'NEW' &&
-      current.state !== 'MAIN_MENU' &&
-      current.state !== 'GROUP_MENU';
     return {
-      nextSession: isNonMenuActive
-        ? {
-            ...current,
-            navHistory: pushHistory(current, current.state, { allowSameState: true }),
-          }
-        : current,
+      nextSession: {
+        ...current,
+        navHistory: pushHistory(current, current.state, { allowSameState: true }),
+      },
       replies: result.replies,
       lead: null,
     };
   }
 
-  // Greeting / menu reset (note: "0" is handled as abort on non-welcome states above).
+  // Greeting / menu reset (note: "0" / "end" is handled as end session on non-welcome states above).
   if (isGreetingOrReset(clean)) {
     return buildMenuEntry(config, activeCandidates);
   }
@@ -1187,6 +1206,23 @@ export function handleBotMessage({ session, text, candidates, config }) {
           navHistory: pushHistory(current, 'AWAITING_REQUIREMENT'),
         },
         replies: [{ type: 'text', text: buildRequirementPromptText() }],
+        lead: null,
+      };
+    }
+
+    if (extractCandidateIds(clean, { allowBareNumbers: true }).length > 0) {
+      return {
+        nextSession: current,
+        replies: [
+          {
+            type: 'text',
+            text: [
+              '⚠️ Please choose option *1* or *2* first before entering a Profile ID.',
+              '',
+              buildGroupMenuText(config.groupMenuMessage, activeCandidates),
+            ].join('\n'),
+          },
+        ],
         lead: null,
       };
     }
@@ -1242,13 +1278,16 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
     }
 
+    const isIdOnlyAttempt = extractCandidateIds(clean, { allowBareNumbers: true }).length > 0;
     return {
       nextSession: current,
       replies: [
         {
           type: 'text',
           text: [
-            '⚠️ I didn\'t catch that option. Please reply with:',
+            isIdOnlyAttempt
+              ? '⚠️ Profile IDs can only be requested after viewing matching profiles. Please choose an option below:'
+              : '⚠️ I didn\'t catch that option. Please reply with:',
             '1. 🔍 *Explore Bench Profiles*',
             '2. 📞 *Speak with a Representative*',
             '3. 🆘 *Help & Support*',
@@ -1261,7 +1300,26 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // Specific Requirement input -> Snapshot PNG
   if (current.state === 'AWAITING_REQUIREMENT') {
-    const parsedReq = parseRequirementInput(clean, { knownModules });
+    if (
+      extractCandidateIds(clean, { allowBareNumbers: true }).length > 0 &&
+      !parseRequirementInput(text, { knownModules, knownOnly: true })
+    ) {
+      const idHint = config?.isGroupSession
+        ? '⚠️ Profile IDs can only be selected after viewing the bench snapshot or search results. Please share your requirement below, or reply *menu* and choose *1* for Available Professionals.'
+        : '⚠️ Profile IDs can only be selected after viewing matching profiles. Please share your requirement below first.';
+      return {
+        nextSession: current,
+        replies: [
+          {
+            type: 'text',
+            text: [idHint, '', buildRequirementPromptText()].join('\n'),
+          },
+        ],
+        lead: null,
+      };
+    }
+
+    const parsedReq = parseRequirementInput(text, { knownModules });
     if (!parsedReq) {
       return {
         nextSession: current,
@@ -1289,7 +1347,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // No-match menu
   if (current.state === 'AWAITING_NO_MATCH_ACTION') {
-    if (lower === '1' || lower.includes('search') || lower.includes('try')) {
+    if (menuChoice === '1' || matchesPositiveKeyword(lower, 'search|try|refine')) {
       return {
         nextSession: {
           ...emptySession(),
@@ -1300,29 +1358,29 @@ export function handleBotMessage({ session, text, candidates, config }) {
         lead: null,
       };
     }
-    if (lower === '2' || lower.includes('assist')) {
-      return {
-        nextSession: emptySession(),
-        replies: [
-          {
-            type: 'text',
-            text: `✅ Thank you — I've shared your requirement with our representative, who will reach out to you shortly.\n\n${buildClosingFooter(primaryWakeWord, config)}`,
-          },
-        ],
-        lead: {
-          type: 'NEED_ASSISTANCE',
-          requirement: current.requirement,
-          candidateIds: [],
-          queryText: '',
+    if (menuChoice === '2' || matchesPositiveKeyword(lower, 'email|send|assist|assistance')) {
+      return buildEmailStep({
+        current: {
+          ...current,
+          matchedCandidateIds: [],
+          selectedCandidateIds: [],
+          emailTargetIds: [],
         },
-      };
+        targetIds: [],
+        includeInterviewSlots: false,
+        preferredInterviewSlot: '',
+        wantsCalendarInvite: null,
+        savedClientEmail: config?.savedClientEmail || '',
+      });
     }
     return {
       nextSession: current,
       replies: [
         {
           type: 'text',
-          text: withNav('Please reply with *1* to refine your search or *2* for representative assistance.'),
+          text: withNav(
+            'Please reply with *1* to refine your search or *2* to send this requirement over email _(revert within *2 hours*)_.',
+          ),
         },
       ],
       lead: null,
@@ -1371,6 +1429,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         requirement: current.requirement,
         existingMatchedIds: allowedIds,
         existingSelectedIds: current.selectedCandidateIds,
+        allowedCandidateIds: allowedIds,
         navHistory: pushHistory(current, 'AWAITING_INTERVIEW_PROMPT'),
         maxProfiles: config.maxProfilesPerSearch || 10,
         primaryWakeWord,
@@ -1411,8 +1470,6 @@ export function handleBotMessage({ session, text, candidates, config }) {
     const matchedIds = Array.isArray(current.matchedCandidateIds) ? current.matchedCandidateIds : [];
 
     const wantsClose =
-      (matchedIds.length > 0 && menuChoice === '4') ||
-      (matchedIds.length === 0 && menuChoice === '3') ||
       /\b(?:no|nope|nah|done|cancel|thanks|thank you|not now|not interested|later|skip)\b/i.test(lower);
 
     if (
@@ -1718,7 +1775,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     const saved = String(current.savedEmail || config?.savedClientEmail || '').trim().toLowerCase();
     return {
       nextSession: current,
-      replies: [{ type: 'text', text: buildEmailConfirmText(targetIds, saved) }],
+      replies: [{ type: 'text', text: buildEmailConfirmText(targetIds, saved, current.requirement) }],
       lead: null,
     };
   }
@@ -1794,7 +1851,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
             {
               type: 'text',
               text: withNav(
-                `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease re-enter valid email address(es) separated by commas, or reply *skip* / *no*.`,
+                `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease re-enter valid email address(es) separated by commas, or reply *no*.`,
               ),
             },
           ],
@@ -1812,8 +1869,8 @@ export function handleBotMessage({ session, text, candidates, config }) {
               type: 'text',
               text: withNav(
                 onlySelf
-                  ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or reply *skip* / *no*.`
-                  : '⚠️ Please enter valid email address(es) separated by commas, or reply *skip* / *no*.',
+                  ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or reply *no*.`
+                  : '⚠️ Please enter valid email address(es) separated by commas, or reply *no*.',
               ),
             },
           ],
@@ -1823,11 +1880,19 @@ export function handleBotMessage({ session, text, candidates, config }) {
       extraEmails = parsedEmails;
     }
 
+    const isRequirementEmail =
+      targetIds.length === 0 &&
+      (!Array.isArray(current.selectedCandidateIds) || current.selectedCandidateIds.length === 0) &&
+      (!Array.isArray(current.matchedCandidateIds) || current.matchedCandidateIds.length === 0) &&
+      !current.includeInterviewSlots &&
+      hasRequirementData(current.requirement);
+
     return {
       nextSession: emptySession(),
       replies: [],
       lead: null,
       emailAction: {
+        kind: isRequirementEmail ? 'requirement' : 'candidate',
         to: clientEmail,
         extraEmails,
         candidateIds: targetIds,

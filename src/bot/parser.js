@@ -605,16 +605,80 @@ export function extractEmails(text) {
   return unique;
 }
 
+function isValidSlotPart(part) {
+  const clean = String(part ?? '').trim();
+  if (clean.length >= 4) return true;
+  return /^\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.?|p\.m\.?)$/i.test(clean);
+}
+
 function looksLikeCompleteSlot(part) {
-  return /\b(?:am|pm|morning|afternoon|evening|night|noon|ist|utc|gmt|est|pst|cst|mst|cet)\b|\d{1,2}:\d{2}/i.test(
-    part,
+  const clean = String(part ?? '').trim();
+  if (!isValidSlotPart(clean)) return false;
+  return /(?<![a-z])(?:am|pm|a\.m\.?|p\.m\.?|morning|afternoon|evening|night|noon|ist|utc|gmt|est|pst|cst|mst|cet|edt|cdt|mdt|pdt|bst|gst|sgt|aest)(?![a-z])|\d{1,2}:\d{2}/i.test(
+    clean,
   );
+}
+
+function splitSecondarySlotSeparators(chunk, depth = 0) {
+  const trimmed = chunk.trim();
+  if (!trimmed || depth > 3) return trimmed ? [trimmed] : [];
+
+  // Ellipsis / multi-dot separators (e.g. "Today EST 8 AM .. tomorrow IST 10 AM")
+  const ellipsisParts = trimmed
+    .split(/\s*(?:\.{2,}|…)\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (ellipsisParts.length >= 2 && ellipsisParts.every(looksLikeCompleteSlot)) {
+    return ellipsisParts.flatMap((p) => splitSecondarySlotSeparators(p, depth + 1));
+  }
+
+  // Non-date slash separators (preserves numeric dates like "29/12/2026" where both sides are digits)
+  const slashParts = trimmed
+    .split(/\s+\/\s+|(?<!\d)\/|\/(?!\d)/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (slashParts.length >= 2 && slashParts.every(looksLikeCompleteSlot)) {
+    return slashParts.flatMap((p) => splitSecondarySlotSeparators(p, depth + 1));
+  }
+
+  // Comma-separated complete slots, or paired date+time chunks like "25 Dec, 10 AM, 26 Dec, 2 PM"
+  if (trimmed.includes(',')) {
+    const commaParts = trimmed
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (commaParts.length >= 2 && commaParts.every(looksLikeCompleteSlot)) {
+      return commaParts.flatMap((p) => splitSecondarySlotSeparators(p, depth + 1));
+    }
+    if (commaParts.length >= 4 && commaParts.length % 2 === 0) {
+      const paired = [];
+      for (let i = 0; i < commaParts.length; i += 2) {
+        paired.push(`${commaParts[i]}, ${commaParts[i + 1]}`);
+      }
+      if (paired.every(looksLikeCompleteSlot)) {
+        return paired;
+      }
+    }
+  }
+
+  // Single sentence period between complete slots (avoids splitting after "a.m." / "p.m.")
+  const periodParts = trimmed
+    .split(/(?<![ap])(?<![ap]\.m)\.\s+/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (periodParts.length >= 2 && periodParts.every(looksLikeCompleteSlot)) {
+    return periodParts.flatMap((p) => splitSecondarySlotSeparators(p, depth + 1));
+  }
+
+  return [trimmed];
 }
 
 /**
  * Splits a user's interview slot message into distinct slot strings.
- * Avoids splitting on commas inside a single date/time (e.g. "24 Dec, 11 AM - 1 PM"),
- * while still handling comma-separated complete slots (e.g. "Tomorrow morning, Friday evening").
+ * Avoids splitting on commas inside a single date/time (e.g. "24 Dec, 11 AM - 1 PM")
+ * or slashes inside numeric dates (e.g. "29/12/2026"), while handling newlines,
+ * semicolons, pipes, "or"/"&"/"and", numbered markers, ellipses ("..", "..."),
+ * non-date slashes, sentence periods, and comma-separated complete slots.
  */
 export function parseInterviewSlots(text) {
   const normalized = String(text ?? '')
@@ -624,35 +688,23 @@ export function parseInterviewSlots(text) {
   if (!normalized) return [];
 
   // Split on newlines, semicolons, pipes, "or", "&", "and", or inline numbered markers ("1.", "2)").
-  let rawParts = normalized
+  const primaryParts = normalized
     .replace(/(?:^|\s)[1-9][.)]\s+/g, '\n')
-    .split(/\n+|;+|\|+|\s+(?:or|&|and)\s+/i);
+    .split(/\n+|;+|\|+|\s+(?:or|&|and)\s+/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
 
-  // If still a single chunk with commas, split on commas only when every chunk looks like its own slot,
-  // or pair date+time chunks like "25 Dec, 10 AM, 26 Dec, 2 PM".
-  if (rawParts.length === 1 && rawParts[0].includes(',')) {
-    const commaParts = rawParts[0]
-      .split(',')
-      .map((p) => p.trim())
-      .filter(Boolean);
-    if (commaParts.length >= 2 && commaParts.every((p) => looksLikeCompleteSlot(p))) {
-      rawParts = commaParts;
-    } else if (commaParts.length >= 4 && commaParts.length % 2 === 0) {
-      const paired = [];
-      for (let i = 0; i < commaParts.length; i += 2) {
-        paired.push(`${commaParts[i]}, ${commaParts[i + 1]}`);
-      }
-      if (paired.every((p) => looksLikeCompleteSlot(p))) {
-        rawParts = paired;
-      }
-    }
-  }
+  const rawParts = primaryParts.flatMap((part) => splitSecondarySlotSeparators(part));
 
   const slots = [];
   const seen = new Set();
   for (const part of rawParts) {
-    const clean = part.replace(/^[\s\-–—•*]+/, '').replace(/[\s,]+$/, '').replace(/\s+/g, ' ').trim();
-    if (clean.length < 4) continue;
+    const clean = part
+      .replace(/^[\s\-–—•*.,]+/, '')
+      .replace(/(?:\s*(?:\.{2,}|…)|[\s,])+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!isValidSlotPart(clean)) continue;
     const key = clean.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

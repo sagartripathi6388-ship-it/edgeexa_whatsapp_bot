@@ -193,20 +193,19 @@ describe('flowchart state machine', () => {
     assert.match(res.replies[1].text, /current bench snapshot of available \*ServiceNow\* professionals/i);
   });
 
-  it('supports single-line wake-up + EMP-103 lookup', () => {
-    const res = handleBotMessage({
-      session: null,
-      text: 'edgeexa emp-103',
-      candidates: withUrls,
-      config: botConfig,
-    });
-    assert.equal(res.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
-    assert.equal(res.replies[0].type, 'image');
-    assert.equal(res.replies[0].caption, undefined);
-    assert.equal(res.replies[0].candidateId, 'EMP-103');
-    assert.match(res.replies[1].text, /Nikita Singh/);
-    assert.match(res.replies[res.replies.length - 1].text, /Schedule an Interview/i);
-    assert.equal(res.lead.type, 'CV_REQUEST');
+  it('opens main menu instead of leaking employee details on one-shot wake-up + ID', () => {
+    for (const msg of ['edgeexa emp-103', 'edgeexa 103']) {
+      const res = handleBotMessage({
+        session: null,
+        text: msg,
+        candidates: withUrls,
+        config: botConfig,
+      });
+      assert.equal(res.nextSession.state, 'MAIN_MENU');
+      assert.equal(res.lead, null);
+      assert.doesNotMatch(res.replies[0].text, /Nikita Singh/i);
+      assert.match(res.replies[0].text, /Explore Bench Profiles/);
+    }
   });
 
   it('walks Explore Profiles -> Request CV with Cloudinary image delivery', () => {
@@ -243,34 +242,82 @@ describe('flowchart state machine', () => {
     assert.deepEqual(s4.lead.candidateIds, ['EMP-101']);
   });
 
-  it('sends active employee data directly when user sends EMP-103 in any non-support state', () => {
-    const fromNextAction = handleBotMessage({
-      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
+  it('allows employee ID lookup only for profiles shown in matchedCandidateIds', () => {
+    const allowed = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101', 'EMP-103'] },
       text: 'EMP-103',
       candidates: withUrls,
       config: botConfig,
     });
-    assert.equal(fromNextAction.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
-    assert.equal(fromNextAction.replies[0].type, 'image');
-    assert.equal(fromNextAction.replies[0].caption, undefined);
-    assert.equal(fromNextAction.replies[0].candidateId, 'EMP-103');
-    assert.match(fromNextAction.replies[1].text, /Nikita Singh/);
-    assert.equal(fromNextAction.lead.type, 'CV_REQUEST');
-    assert.deepEqual(fromNextAction.lead.candidateIds, ['EMP-103']);
+    assert.equal(allowed.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
+    assert.equal(allowed.replies[0].type, 'image');
+    assert.equal(allowed.replies[0].caption, undefined);
+    assert.equal(allowed.replies[0].candidateId, 'EMP-103');
+    assert.match(allowed.replies[1].text, /Nikita Singh/);
+    assert.equal(allowed.lead.type, 'CV_REQUEST');
+    assert.deepEqual(allowed.lead.candidateIds, ['EMP-103']);
 
-    const fromNew = handleBotMessage({
+    const unshownInSnapshot = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
+      text: '103',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(unshownInSnapshot.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(unshownInSnapshot.lead, null);
+    assert.match(unshownInSnapshot.replies[0].text, /couldn't find an active profile for \*EMP-103\*/i);
+    assert.match(unshownInSnapshot.replies[0].text, /Available Profile IDs: \*101\*/);
+    assert.doesNotMatch(unshownInSnapshot.replies[0].text, /Nikita Singh|Available Profile IDs:.*103/i);
+
+    const unshownInPrompt = handleBotMessage({
+      session: {
+        state: 'AWAITING_INTERVIEW_PROMPT',
+        requirement: {},
+        matchedCandidateIds: ['EMP-101'],
+        selectedCandidateIds: ['EMP-101'],
+      },
+      text: '103',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(unshownInPrompt.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
+    assert.equal(unshownInPrompt.lead, null);
+    assert.match(unshownInPrompt.replies[0].text, /couldn't find an active profile for \*EMP-103\*/i);
+    assert.doesNotMatch(unshownInPrompt.replies[0].text, /Nikita Singh|Available Profile IDs:.*103/i);
+
+    const emptyMatchedInSnapshot = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: [] },
+      text: '103',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(emptyMatchedInSnapshot.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(emptyMatchedInSnapshot.lead, null);
+    assert.doesNotMatch(emptyMatchedInSnapshot.replies[0].text, /Available Profile IDs:/i);
+
+    const fromMainMenu = handleBotMessage({
       session: { state: 'MAIN_MENU', requirement: {}, matchedCandidateIds: [] },
       text: 'please send emp 103 details',
       candidates: withUrls,
       config: botConfig,
     });
-    assert.equal(fromNew.replies[0].type, 'image');
-    assert.equal(fromNew.replies[0].caption, undefined);
-    assert.equal(fromNew.replies[0].candidateId, 'EMP-103');
-    assert.ok(fromNew.replies[1].text.length <= 1000);
+    assert.equal(fromMainMenu.nextSession.state, 'MAIN_MENU');
+    assert.equal(fromMainMenu.lead, null);
+    assert.doesNotMatch(fromMainMenu.replies[0].text, /Nikita Singh/i);
+    assert.match(fromMainMenu.replies[0].text, /Profile IDs can only be requested after viewing matching profiles/i);
+
+    const bareFromMainMenu = handleBotMessage({
+      session: { state: 'MAIN_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: '103',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(bareFromMainMenu.nextSession.state, 'MAIN_MENU');
+    assert.equal(bareFromMainMenu.lead, null);
+    assert.doesNotMatch(bareFromMainMenu.replies[0].text, /Nikita Singh/i);
   });
 
-  it('rejects nonexistent or inactive employee IDs cleanly', () => {
+  it('rejects nonexistent, inactive, or menu-stage employee IDs cleanly', () => {
     const missing = handleBotMessage({
       session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-101'] },
       text: 'EMP-999',
@@ -283,13 +330,24 @@ describe('flowchart state machine', () => {
 
     const inactiveList = withUrls.map((c) => (c.candidateId === 'EMP-103' ? { ...c, active: false } : c));
     const inactive = handleBotMessage({
-      session: { state: 'MAIN_MENU', requirement: {}, matchedCandidateIds: [] },
+      session: { state: 'AWAITING_NEXT_ACTION', requirement: {}, matchedCandidateIds: ['EMP-103'] },
       text: 'EMP-103',
       candidates: inactiveList,
       config: botConfig,
     });
     assert.equal(inactive.lead, null);
     assert.match(inactive.replies[0].text, /couldn't find an active profile/i);
+    assert.doesNotMatch(inactive.replies[0].text, /Available Profile IDs:/i);
+
+    const fromNoMatch = handleBotMessage({
+      session: { state: 'AWAITING_NO_MATCH_ACTION', requirement: {}, matchedCandidateIds: [] },
+      text: '103',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(fromNoMatch.nextSession.state, 'AWAITING_NO_MATCH_ACTION');
+    assert.equal(fromNoMatch.lead, null);
+    assert.doesNotMatch(fromNoMatch.replies[0].text, /Nikita Singh/i);
   });
 
   it('does not hijack support queries that mention an employee ID', () => {
@@ -354,7 +412,7 @@ describe('flowchart state machine', () => {
     assert.match(s2.replies[0].text, /Send \*edgeexa\*/i);
   });
 
-  it('handles no-match search cleanly and offers Need Assistance', () => {
+  it('handles no-match search cleanly with database message, email option, and 2-hour revert time', () => {
     const s1 = handleBotMessage({
       session: { state: 'AWAITING_REQUIREMENT', requirement: {}, matchedCandidateIds: [] },
       text: 'Modules: SAP HANA\nExperience: 12+ years',
@@ -363,14 +421,63 @@ describe('flowchart state machine', () => {
     });
     assert.equal(s1.nextSession.state, 'AWAITING_NO_MATCH_ACTION');
     assert.equal(s1.lead.type, 'NO_MATCH_REQUIREMENT');
+    assert.match(s1.replies[0].text, /unable to find a match.*current database/i);
+    assert.match(s1.replies[0].text, /send requirement over email/i);
+    assert.match(s1.replies[0].text, /2 hours/i);
 
+    // Negation stays on AWAITING_NO_MATCH_ACTION
+    const negated = handleBotMessage({
+      session: s1.nextSession,
+      text: 'do not send email',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(negated.nextSession.state, 'AWAITING_NO_MATCH_ACTION');
+    assert.equal(negated.lead, null);
+
+    // Option 2 enters email collection (with 2-hour revert copy)
     const s2 = handleBotMessage({
       session: s1.nextSession,
       text: '2',
       candidates: withUrls,
       config: botConfig,
     });
-    assert.equal(s2.nextSession.state, 'NEW');
-    assert.equal(s2.lead.type, 'NEED_ASSISTANCE');
+    assert.equal(s2.nextSession.state, 'AWAITING_EMAIL');
+    assert.match(s2.replies[0].text, /2 hours/i);
+    assert.match(s2.replies[0].text, /SAP HANA/);
+
+    const s3 = handleBotMessage({
+      session: s2.nextSession,
+      text: 'client@acme.com',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(s3.nextSession.state, 'AWAITING_EXTRA_EMAILS');
+    assert.equal(s3.nextSession.savedEmail, 'client@acme.com');
+
+    const s4 = handleBotMessage({
+      session: s3.nextSession,
+      text: 'hr@acme.com',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(s4.nextSession.state, 'NEW');
+    assert.equal(s4.emailAction.kind, 'requirement');
+    assert.equal(s4.emailAction.to, 'client@acme.com');
+    assert.deepEqual(s4.emailAction.extraEmails, ['hr@acme.com']);
+    assert.deepEqual(s4.emailAction.candidateIds, []);
+    assert.deepEqual(s4.emailAction.requirement.modules, ['SAP HANA']);
+    assert.equal(s4.emailAction.requirement.experienceMin, 12);
+
+    // Saved client email confirmation path
+    const confirmStep = handleBotMessage({
+      session: s1.nextSession,
+      text: 'send over email',
+      candidates: withUrls,
+      config: { ...botConfig, savedClientEmail: 'saved@acme.com' },
+    });
+    assert.equal(confirmStep.nextSession.state, 'AWAITING_EMAIL_CONFIRM');
+    assert.match(confirmStep.replies[0].text, /saved@acme\.com/);
+    assert.match(confirmStep.replies[0].text, /2 hours/i);
   });
 });
