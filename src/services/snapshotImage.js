@@ -211,7 +211,7 @@ export function renderCandidateSnapshotPng(candidate) {
     bullets.push({
       title: 'Core Modules',
       body: modules.join(', '),
-      maxLines: 2,
+      maxLines: Infinity,
     });
   }
 

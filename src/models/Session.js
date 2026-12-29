@@ -37,6 +37,7 @@ const sessionSchema = new mongoose.Schema(
       role: { type: String, default: '' },
     },
     matchedCandidateIds: { type: [String], default: [] },
+    snapshotPage: { type: Number, default: 0 },
     selectedCandidateIds: { type: [String], default: [] },
     emailTargetIds: { type: [String], default: [] },
     includeInterviewSlots: { type: Boolean, default: false },

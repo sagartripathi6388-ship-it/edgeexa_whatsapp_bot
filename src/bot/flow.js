@@ -11,6 +11,7 @@ import {
   stripWakePhrase,
 } from './parser.js';
 import { matchCandidates } from './matcher.js';
+import { SNAPSHOT_PAGE_SIZE } from '../services/listImage.js';
 
 export const SHORT_REPLY_DELAY_MS = 5000;
 export const LONG_REPLY_DELAY_MS = 8000;
@@ -23,9 +24,125 @@ const NAV_FOOTER = [
   '• *end* — End Session',
 ].join('\n');
 
+const NAV_BUTTONS = [
+  { id: 'back', text: '🔙 Previous' },
+  { id: 'menu', text: '📋 Main Menu' },
+  { id: 'end', text: '❌ Exit' },
+];
+
+const GROUP_MENU_BUTTONS = [
+  { id: '1', text: '📋 Available Profiles' },
+  { id: '2', text: '🎯 Specific Requirement' },
+  { id: 'end', text: '❌ Exit' },
+];
+
+const NO_MATCH_BUTTONS = [
+  { id: '1', text: '🔎 Refine Search' },
+  { id: '2', text: '✉️ Share Query' },
+  ...NAV_BUTTONS,
+];
+
+const INTERVIEW_TARGET_BUTTONS = [
+  { id: '1', text: '👥 All Shortlisted' },
+  ...NAV_BUTTONS,
+];
+
+const CALENDAR_INVITE_BUTTONS = [
+  { id: '1', text: '✅ Yes' },
+  { id: '2', text: '❌ No' },
+  ...NAV_BUTTONS,
+];
+
+const EMAIL_CONFIRM_BUTTONS = [
+  { id: '1', text: '✅ Use Saved Email' },
+  { id: '2', text: '✏️ Different Email' },
+  ...NAV_BUTTONS,
+];
+
+const EXTRA_EMAILS_BUTTONS = [
+  { id: 'no', text: '⏭️ No CC / Skip' },
+  ...NAV_BUTTONS,
+];
+
+function getPostCvButtons(matchedIds) {
+  const buttons = [
+    { id: '1', text: '📅 Schedule Interview' },
+    { id: '2', text: '✉️ Email Full CV' },
+  ];
+  if (Array.isArray(matchedIds) && matchedIds.length > 0) {
+    buttons.push({ id: '3', text: '🔁 Back to Snapshot' });
+  }
+  buttons.push({ id: 'menu', text: '📋 Main Menu' }, { id: 'end', text: '❌ Exit' });
+  return buttons;
+}
+
+function getSnapshotPageInfo(totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZE) {
+  const safeTotal = Math.max(0, Number(totalCount) || 0);
+  const safePageSize = Math.max(1, Math.min(Number(pageSize) || SNAPSHOT_PAGE_SIZE, SNAPSHOT_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(safeTotal / safePageSize));
+  const safePage = Math.max(0, Math.min(Number(page) || 0, totalPages - 1));
+  const startIdx = safePage * safePageSize;
+  const endIdx = Math.min(safeTotal, startIdx + safePageSize);
+  return {
+    page: safePage,
+    pageSize: safePageSize,
+    totalPages,
+    startIdx,
+    endIdx,
+    rangeStart: safeTotal > 0 ? startIdx + 1 : 0,
+    rangeEnd: endIdx,
+  };
+}
+
+function getSnapshotButtons({ totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZE }) {
+  const info = getSnapshotPageInfo(totalCount, page, pageSize);
+  const buttons = [];
+  if (info.page > 0) {
+    buttons.push({ id: 'page_prev', text: '⬅️ Prev 6' });
+  }
+  if (info.page + 1 < info.totalPages) {
+    buttons.push({ id: 'page_next', text: '➡️ Next 6' });
+  }
+  buttons.push(
+    { id: 'all', text: '📦 Send All' },
+    { id: '2', text: '🎯 Refine Search' },
+    ...NAV_BUTTONS,
+  );
+  return buttons;
+}
+
 function withNav(text) {
   const clean = String(text ?? '').trim();
   return clean ? `${clean}\n\n${NAV_FOOTER}` : NAV_FOOTER;
+}
+
+function makePromptReply({ body, text, buttons, config }) {
+  const fallbackText = String(text ?? '').trim();
+  const cleanBody = String(body ?? fallbackText).trim();
+  if (config?.isGroupSession && Array.isArray(buttons) && buttons.length > 0) {
+    return {
+      type: 'reply_buttons',
+      text: fallbackText,
+      body: cleanBody,
+      buttons,
+    };
+  }
+  return { type: 'text', text: fallbackText };
+}
+
+function prependHeaderToReplies(header, replies) {
+  const cleanHeader = String(header ?? '').trim();
+  const firstPromptIdx = replies.findIndex((r) => r.type === 'reply_buttons' || r.type === 'text');
+  if (firstPromptIdx === -1) {
+    return [{ type: 'text', text: cleanHeader }];
+  }
+  const target = replies[firstPromptIdx];
+  const nextText = target.text ? `${cleanHeader}\n\n${target.text}` : cleanHeader;
+  if (target.type === 'reply_buttons') {
+    const nextBody = target.body ? `${cleanHeader}\n\n${target.body}` : cleanHeader;
+    return [{ ...target, text: nextText, body: nextBody }];
+  }
+  return [{ type: 'text', text: nextText }];
 }
 
 /**
@@ -195,6 +312,17 @@ export function buildGroupMenuText(customText = '', candidates = []) {
   ].join('\n');
 }
 
+function buildGroupMenuButtonBody(customText = '', candidates = []) {
+  const clean = typeof customText === 'string' ? customText.trim() : '';
+  if (clean) return clean;
+  const platformLabel = formatPlatformLabel(candidates);
+  const lines = ['👋 Welcome to *EdgeExa*. How may I assist you today?'];
+  if (platformLabel) {
+    lines.push(`_Available: ${platformLabel} Professionals_`);
+  }
+  return lines.join('\n');
+}
+
 function buildClosingFooter(primaryWakeWord = 'edgeexa', config = {}) {
   if (config?.isGroupSession) {
     return '🙏 _Thank you for connecting with *EdgeExa*. Tag me in this group anytime to reconnect._';
@@ -202,20 +330,22 @@ function buildClosingFooter(primaryWakeWord = 'edgeexa', config = {}) {
   return `🙏 _Thank you for connecting with *EdgeExa*. Send *${primaryWakeWord}* (or tag me in a group) anytime to reconnect._`;
 }
 
+function buildRequirementPromptBody() {
+  return [
+    '🎯 Please share your *requirement details* (Platform, Modules, Experience & Role):',
+    '',
+    '*Example:*',
+    'Platform: ServiceNow',
+    'Modules: ITSM, IRM',
+    'Experience: 5–7 years',
+    'Role: Specialist',
+    '',
+    '_Or send it in a single line, e.g. `ServiceNow ITSM 5+ years` or `Ivanti 5+ yrs`._',
+  ].join('\n');
+}
+
 function buildRequirementPromptText() {
-  return withNav(
-    [
-      '🎯 Please share your *requirement details* (Platform, Modules, Experience & Role):',
-      '',
-      '*Example:*',
-      'Platform: ServiceNow',
-      'Modules: ITSM, IRM',
-      'Experience: 5–7 years',
-      'Role: Specialist',
-      '',
-      '_Or send it in a single line, e.g. `ServiceNow ITSM 5+ years` or `Ivanti 5+ yrs`._',
-    ].join('\n'),
-  );
+  return withNav(buildRequirementPromptBody());
 }
 
 function buildContactUsText(rep, primaryWakeWord, config) {
@@ -263,6 +393,7 @@ function emptySession() {
     state: 'NEW',
     requirement: emptyRequirement(),
     matchedCandidateIds: [],
+    snapshotPage: 0,
     selectedCandidateIds: [],
     emailTargetIds: [],
     includeInterviewSlots: false,
@@ -290,6 +421,7 @@ function snapshotSession(session) {
     matchedCandidateIds: Array.isArray(session.matchedCandidateIds)
       ? [...session.matchedCandidateIds]
       : [],
+    snapshotPage: Number.isInteger(session.snapshotPage) && session.snapshotPage > 0 ? session.snapshotPage : 0,
     selectedCandidateIds: Array.isArray(session.selectedCandidateIds)
       ? [...session.selectedCandidateIds]
       : [],
@@ -334,7 +466,14 @@ function buildMenuEntry(config, candidates) {
   if (config?.isGroupSession) {
     return {
       nextSession: { ...emptySession(), state: 'GROUP_MENU' },
-      replies: [{ type: 'text', text: buildGroupMenuText(config.groupMenuMessage, candidates) }],
+      replies: [
+        makePromptReply({
+          body: buildGroupMenuButtonBody(config.groupMenuMessage, candidates),
+          text: buildGroupMenuText(config.groupMenuMessage, candidates),
+          buttons: GROUP_MENU_BUTTONS,
+          config,
+        }),
+      ],
       lead: null,
     };
   }
@@ -345,18 +484,21 @@ function buildMenuEntry(config, candidates) {
   };
 }
 
-function buildPostCvOptionsText(selectedIds, matchedIds) {
+function buildPostCvOptionsBody(selectedIds, matchedIds, { includeTextOptions = true } = {}) {
   const viewedLabel = selectedIds.join(', ');
-  const lines = [
-    `*How would you like to proceed?* _(Selected: ${viewedLabel})_`,
-    '1. 📅 *Schedule an Interview*',
-    '2. ✉️ *Email Full CV & Details Only*',
-  ];
-  if (matchedIds.length > 0) {
-    lines.push('3. 🔁 *Explore More / Back to Snapshot*');
+  const lines = [`*How would you like to proceed?* _(Selected: ${viewedLabel})_`];
+  if (includeTextOptions) {
+    lines.push('1. 📅 *Schedule an Interview*', '2. ✉️ *Email Full CV & Details Only*');
+    if (matchedIds.length > 0) {
+      lines.push('3. 🔁 *Explore More / Back to Snapshot*');
+    }
   }
   lines.push('', '_Tip: Reply directly with another Profile ID (e.g. *102*) to add it to your shortlist._');
-  return withNav(lines.join('\n'));
+  return lines.join('\n').trim();
+}
+
+function buildPostCvOptionsText(selectedIds, matchedIds) {
+  return withNav(buildPostCvOptionsBody(selectedIds, matchedIds, { includeTextOptions: true }));
 }
 
 function hasRequirementData(req) {
@@ -370,71 +512,110 @@ function hasRequirementData(req) {
   );
 }
 
-function buildNoMatchText(requirement) {
-  return withNav(
-    [
-      `⚠️ I am unable to find a match for *${formatRequirementSummary(requirement)}* in my current database.`,
+function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
+  const lines = [
+    `ℹ️ All profiles listed on our bench are immediately available. There is currently no immediate match for *${formatRequirementSummary(requirement)}*, so we'll share your query with our spokesperson to check availability and revert within *2 hours* _(we'll add you in CC)_.`,
+  ];
+  if (includeTextOptions) {
+    lines.push(
       '',
       '*Next steps:*',
       '1. 🔎 *Refine your search criteria*',
-      '2. ✉️ *Send requirement over email* _(revert within *2 hours*)_',
-    ].join('\n'),
-  );
+      '2. ✉️ *Share query with spokesperson* _(you will be added in CC • revert within *2 hours*)_',
+    );
+  }
+  return lines.join('\n');
 }
 
-function buildInterviewTargetText(selectedIds, includeInterviewSlots) {
+function buildNoMatchText(requirement) {
+  return withNav(buildNoMatchBody(requirement, { includeTextOptions: true }));
+}
+
+function buildInterviewTargetBody(selectedIds, includeInterviewSlots, { includeTextOptions = true } = {}) {
   const prompt = includeInterviewSlots
     ? '📅 Which shortlisted profile(s) would you like to schedule an interview for?'
     : '✉️ Which shortlisted profile(s) should I include in the email?';
-  return withNav(
-    [
-      prompt,
+  const lines = [prompt];
+  if (includeTextOptions) {
+    lines.push(
       `1. *All shortlisted* (${selectedIds.join(', ')})`,
       `2. *Specific ID(s)* — e.g. *${shortCandidateId(selectedIds[0])}*`,
-    ].join('\n'),
-  );
+    );
+  } else {
+    lines.push(`_Shortlisted: ${selectedIds.join(', ')} — tap All Shortlisted or reply with ID(s) like *${shortCandidateId(selectedIds[0])}*._`);
+  }
+  return lines.join('\n');
+}
+
+function buildInterviewTargetText(selectedIds, includeInterviewSlots) {
+  return withNav(buildInterviewTargetBody(selectedIds, includeInterviewSlots, { includeTextOptions: true }));
+}
+
+function buildInterviewSlotPromptBody(targetIds) {
+  return [
+    `📅 I'm coordinating an interview for *${targetIds.join(', ')}*.`,
+    'Please share at least *2 preferred interview slots* (date & time):',
+    '',
+    '*Example:*',
+    '1. Tomorrow, 3:00 PM IST',
+    '2. 26 Dec, 11:00 AM – 1:00 PM IST',
+  ].join('\n');
 }
 
 function buildInterviewSlotPromptText(targetIds) {
-  return withNav(
-    [
-      `📅 I'm coordinating an interview for *${targetIds.join(', ')}*.`,
-      'Please share at least *2 preferred interview slots* (date & time):',
-      '',
-      '*Example:*',
-      '1. Tomorrow, 3:00 PM IST',
-      '2. 26 Dec, 11:00 AM – 1:00 PM IST',
-    ].join('\n'),
-  );
+  return withNav(buildInterviewSlotPromptBody(targetIds));
+}
+
+function buildCalendarInvitePromptBody({ includeTextOptions = true } = {}) {
+  const lines = ['🗓️ Would you like a *Calendar Invite* sent for this interview?'];
+  if (includeTextOptions) {
+    lines.push('1. ✅ Yes', '2. ❌ No');
+  }
+  return lines.join('\n');
 }
 
 function buildCalendarInvitePromptText() {
-  return withNav(
-    [
-      '🗓️ Would you like a *Calendar Invite* sent for this interview?',
-      '1. ✅ Yes',
-      '2. ❌ No',
-    ].join('\n'),
-  );
+  return withNav(buildCalendarInvitePromptBody({ includeTextOptions: true }));
+}
+
+function buildEmailConfirmBody(targetIds, cleanSaved, requirement = null, { includeTextOptions = true } = {}) {
+  const lines = [];
+  if (targetIds.length === 0) {
+    lines.push(
+      `✉️ Shall I share your requirement (*${formatRequirementSummary(requirement)}*) with our spokesperson and add *${cleanSaved}* in CC? _(Our team will revert within *2 hours*.)_`,
+    );
+  } else {
+    lines.push(
+      `✉️ Shall I send the *full CV${targetIds.length > 1 ? 's' : ''} and profile details* for *${targetIds.join(', ')}* to your registered email *${cleanSaved}*?`,
+    );
+  }
+  if (includeTextOptions) {
+    lines.push(
+      `1. ✅ Yes, ${targetIds.length === 0 ? `add *${cleanSaved}* in CC` : `send to *${cleanSaved}*`}`,
+      '2. ✏️ Use a different email address',
+    );
+  }
+  return lines.join('\n');
 }
 
 function buildEmailConfirmText(targetIds, cleanSaved, requirement = null) {
+  return withNav(buildEmailConfirmBody(targetIds, cleanSaved, requirement, { includeTextOptions: true }));
+}
+
+function buildEmailPromptBody(
+  targetIds,
+  includeInterviewSlots,
+  preferredInterviewSlot,
+  requirement = null,
+) {
   if (targetIds.length === 0) {
-    return withNav(
-      [
-        `✉️ Shall I send your requirement (*${formatRequirementSummary(requirement)}*) over email to your registered address *${cleanSaved}*? _(Our team will revert within *2 hours*.)_`,
-        `1. ✅ Yes, send to *${cleanSaved}*`,
-        '2. ✏️ Use a different email address',
-      ].join('\n'),
-    );
+    return `✉️ Please share your *business email address* so we can add you in CC while sharing your requirement (*${formatRequirementSummary(requirement)}*) with our spokesperson. Our team will revert within *2 hours*.`;
   }
-  return withNav(
-    [
-      `✉️ Shall I send the *full CV${targetIds.length > 1 ? 's' : ''} and profile details* for *${targetIds.join(', ')}* to your registered email *${cleanSaved}*?`,
-      `1. ✅ Yes, send to *${cleanSaved}*`,
-      '2. ✏️ Use a different email address',
-    ].join('\n'),
-  );
+  if (includeInterviewSlots) {
+    const slotPreview = String(preferredInterviewSlot || '').replace(/\n+/g, ' | ');
+    return `✅ Noted (*${slotPreview}*). Please share your *business email address* so I can send the full CV${targetIds.length > 1 ? 's' : ''}, profile details, and your requested slots.`;
+  }
+  return `✉️ Please share your *business email address* so I can send the full CV${targetIds.length > 1 ? 's' : ''} and profile details for *${targetIds.join(', ')}*.`;
 }
 
 function buildEmailPromptText(
@@ -443,30 +624,24 @@ function buildEmailPromptText(
   preferredInterviewSlot,
   requirement = null,
 ) {
-  if (targetIds.length === 0) {
-    return withNav(
-      `✉️ Please share your *business email address* so I can send your requirement (*${formatRequirementSummary(requirement)}*) over email. Our team will revert within *2 hours*.`,
-    );
-  }
-  if (includeInterviewSlots) {
-    const slotPreview = String(preferredInterviewSlot || '').replace(/\n+/g, ' | ');
-    return withNav(
-      `✅ Noted (*${slotPreview}*). Please share your *business email address* so I can send the full CV${targetIds.length > 1 ? 's' : ''}, profile details, and your requested slots.`,
-    );
-  }
   return withNav(
-    `✉️ Please share your *business email address* so I can send the full CV${targetIds.length > 1 ? 's' : ''} and profile details for *${targetIds.join(', ')}*.`,
+    buildEmailPromptBody(targetIds, includeInterviewSlots, preferredInterviewSlot, requirement),
   );
 }
 
+function buildExtraEmailsPromptBody(clientEmail, { includeTextOptions = true } = {}) {
+  const lines = [
+    `➕ Apart from your email (*${clientEmail}*), would you like to add any other email address(es) in CC?`,
+    '• Type email(s) separated by commas',
+  ];
+  if (includeTextOptions) {
+    lines.push('• Or reply *no*');
+  }
+  return lines.join('\n');
+}
+
 function buildExtraEmailsPromptText(clientEmail) {
-  return withNav(
-    [
-      `➕ Apart from your email (*${clientEmail}*), would you like to add any other email address(es) in CC?`,
-      '• Type email(s) separated by commas',
-      '• Or reply *no*',
-    ].join('\n'),
-  );
+  return withNav(buildExtraEmailsPromptBody(clientEmail, { includeTextOptions: true }));
 }
 
 function buildCandidateImageCaption(candidate) {
@@ -489,10 +664,19 @@ function buildCandidateImageCaption(candidate) {
   return caption.length > 1000 ? `${caption.slice(0, 997)}...` : caption;
 }
 
-function buildSnapshotCaption(matchedList, { requirement = null } = {}) {
+function buildSnapshotBody(
+  matchedList,
+  { requirement = null, page = 0, pageSize = SNAPSHOT_PAGE_SIZE, includeTextOptions = true } = {},
+) {
   const platformLabel = formatPlatformLabel(matchedList) || 'tech';
   const count = matchedList.length;
+  const pageInfo = getSnapshotPageInfo(count, page, pageSize);
+  const visibleSlice = matchedList.slice(pageInfo.startIdx, pageInfo.endIdx);
   const header = `📸 Here is the current bench snapshot of available *${platformLabel}* professional${count === 1 ? '' : 's'}.`;
+  const pageLine =
+    pageInfo.totalPages > 1
+      ? `📄 Showing *${pageInfo.rangeStart}–${pageInfo.rangeEnd}* of *${count}* _(Page ${pageInfo.page + 1}/${pageInfo.totalPages})_`
+      : '';
   const hasFilter =
     requirement &&
     (requirement.platform ||
@@ -500,29 +684,55 @@ function buildSnapshotCaption(matchedList, { requirement = null } = {}) {
       requirement.experienceMin !== null ||
       requirement.role);
   const filterLine = hasFilter ? `🔎 Filter: *${formatRequirementSummary(requirement)}*` : '';
-  const firstId = shortCandidateId(matchedList[0]?.candidateId || 'EMP-101');
-  const secondId = matchedList[1]?.candidateId ? shortCandidateId(matchedList[1].candidateId) : '';
+  const firstId = shortCandidateId(visibleSlice[0]?.candidateId || matchedList[0]?.candidateId || 'EMP-101');
+  const secondId = visibleSlice[1]?.candidateId
+    ? shortCandidateId(visibleSlice[1].candidateId)
+    : matchedList[1]?.candidateId
+      ? shortCandidateId(matchedList[1].candidateId)
+      : '';
   const exampleHint = secondId
     ? `e.g. *${firstId}* or *${firstId}, ${secondId}*`
     : `e.g. *${firstId}*`;
 
-  const body = [
+  const lines = [
     header,
+    pageLine,
     filterLine,
     '',
     `Reply with the Profile ID(s) (${exampleHint}) to receive detailed *Profile Snapshots*.`,
-    '• Reply *all*',
-    '• Reply *2* to refine with Specific Requirement',
-  ]
+  ];
+  if (includeTextOptions) {
+    lines.push('• Reply *all*');
+    lines.push('• Reply *2* to refine with Specific Requirement');
+    if (pageInfo.totalPages > 1) {
+      const navHints = [];
+      if (pageInfo.page + 1 < pageInfo.totalPages) navHints.push('*next*');
+      if (pageInfo.page > 0) navHints.push('*prev page*');
+      if (navHints.length > 0) lines.push(`• Reply ${navHints.join(' / ')} for more profiles`);
+    }
+  }
+
+  return lines
     .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
     .join('\n');
+}
 
-  return withNav(body);
+function buildSnapshotCaption(matchedList, { requirement = null, page = 0, pageSize = SNAPSHOT_PAGE_SIZE } = {}) {
+  return withNav(buildSnapshotBody(matchedList, { requirement, page, pageSize, includeTextOptions: true }));
+}
+
+function makeSnapshotPromptReply(effectiveList, { requirement = null, page = 0, pageSize = SNAPSHOT_PAGE_SIZE, config = {} } = {}) {
+  return makePromptReply({
+    body: buildSnapshotBody(effectiveList, { requirement, page, pageSize, includeTextOptions: false }),
+    text: buildSnapshotCaption(effectiveList, { requirement, page, pageSize }),
+    buttons: getSnapshotButtons({ totalCount: effectiveList.length, page, pageSize }),
+    config,
+  });
 }
 
 /**
  * Re-renders the exact prompt/content for a session state.
- * Shared by both "back" (Previous Menu, includeImages: true) and "extend" (includeImages: false).
+ * Shared by "back" (Previous Menu, includeImages: true), "extend" and "resume" (includeImages: false).
  */
 export function renderStateReplies(session, activeCandidates, config, { includeImages = true } = {}) {
   const state = session?.state;
@@ -534,38 +744,64 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
   );
 
   if (state === 'GROUP_MENU') {
-    return [{ type: 'text', text: buildGroupMenuText(config?.groupMenuMessage, activeCandidates) }];
+    return [
+      makePromptReply({
+        body: buildGroupMenuButtonBody(config?.groupMenuMessage, activeCandidates),
+        text: buildGroupMenuText(config?.groupMenuMessage, activeCandidates),
+        buttons: GROUP_MENU_BUTTONS,
+        config,
+      }),
+    ];
   }
   if (state === 'MAIN_MENU') {
     return [{ type: 'text', text: buildMainMenuText() }];
   }
   if (state === 'AWAITING_REQUIREMENT') {
-    return [{ type: 'text', text: buildRequirementPromptText() }];
+    return [
+      makePromptReply({
+        body: buildRequirementPromptBody(),
+        text: buildRequirementPromptText(),
+        buttons: NAV_BUTTONS,
+        config,
+      }),
+    ];
   }
   if (state === 'AWAITING_NO_MATCH_ACTION') {
-    return [{ type: 'text', text: buildNoMatchText(session.requirement) }];
+    return [
+      makePromptReply({
+        body: buildNoMatchBody(session.requirement, { includeTextOptions: false }),
+        text: buildNoMatchText(session.requirement),
+        buttons: NO_MATCH_BUTTONS,
+        config,
+      }),
+    ];
   }
   if (state === 'AWAITING_NEXT_ACTION') {
     const matchedIds = Array.isArray(session.matchedCandidateIds) ? session.matchedCandidateIds : [];
     const listToShow = matchedIds.map((id) => candidateMap.get(String(id).toUpperCase())).filter(Boolean);
     const effectiveList = listToShow.length > 0 ? listToShow : activeCandidates;
+    const pageInfo = getSnapshotPageInfo(effectiveList.length, session.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
     const platformLabel = formatPlatformLabel(effectiveList) || 'Tech';
     const heading = `Available ${platformLabel} Professionals`;
-    const textReply = {
-      type: 'text',
-      text: buildSnapshotCaption(effectiveList, { requirement: session.requirement }),
-    };
+    const promptReply = makeSnapshotPromptReply(effectiveList, {
+      requirement: session.requirement,
+      page: pageInfo.page,
+      pageSize: pageInfo.pageSize,
+      config,
+    });
     if (includeImages && effectiveList.length > 0) {
       return [
         {
           type: 'full_list_image',
           heading,
           candidateIds: effectiveList.map((c) => c.candidateId),
+          page: pageInfo.page,
+          pageSize: pageInfo.pageSize,
         },
-        textReply,
+        promptReply,
       ];
     }
-    return [textReply];
+    return [promptReply];
   }
   if (state === 'AWAITING_INTERVIEW_PROMPT') {
     const selectedIds =
@@ -573,46 +809,97 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
         ? session.selectedCandidateIds
         : session.matchedCandidateIds || [];
     const matchedIds = Array.isArray(session.matchedCandidateIds) ? session.matchedCandidateIds : [];
-    return [{ type: 'text', text: buildPostCvOptionsText(selectedIds, matchedIds) }];
+    return [
+      makePromptReply({
+        body: buildPostCvOptionsBody(selectedIds, matchedIds, { includeTextOptions: false }),
+        text: buildPostCvOptionsText(selectedIds, matchedIds),
+        buttons: getPostCvButtons(matchedIds),
+        config,
+      }),
+    ];
   }
   if (state === 'AWAITING_INTERVIEW_TARGET') {
     const selectedIds =
       Array.isArray(session.selectedCandidateIds) && session.selectedCandidateIds.length > 0
         ? session.selectedCandidateIds
         : session.matchedCandidateIds || [];
-    return [{ type: 'text', text: buildInterviewTargetText(selectedIds, Boolean(session.includeInterviewSlots)) }];
+    return [
+      makePromptReply({
+        body: buildInterviewTargetBody(selectedIds, Boolean(session.includeInterviewSlots), {
+          includeTextOptions: false,
+        }),
+        text: buildInterviewTargetText(selectedIds, Boolean(session.includeInterviewSlots)),
+        buttons: INTERVIEW_TARGET_BUTTONS,
+        config,
+      }),
+    ];
   }
   if (state === 'AWAITING_INTERVIEW_SLOT') {
-    return [{ type: 'text', text: buildInterviewSlotPromptText(getEffectiveTargetIds(session)) }];
+    const targetIds = getEffectiveTargetIds(session);
+    return [
+      makePromptReply({
+        body: buildInterviewSlotPromptBody(targetIds),
+        text: buildInterviewSlotPromptText(targetIds),
+        buttons: NAV_BUTTONS,
+        config,
+      }),
+    ];
   }
   if (state === 'AWAITING_CALENDAR_INVITE') {
-    return [{ type: 'text', text: buildCalendarInvitePromptText() }];
+    return [
+      makePromptReply({
+        body: buildCalendarInvitePromptBody({ includeTextOptions: false }),
+        text: buildCalendarInvitePromptText(),
+        buttons: CALENDAR_INVITE_BUTTONS,
+        config,
+      }),
+    ];
   }
   if (state === 'AWAITING_EMAIL_CONFIRM') {
     const saved = String(session.savedEmail || config?.savedClientEmail || '').trim().toLowerCase();
+    const targetIds = getEffectiveTargetIds(session);
     return [
-      {
-        type: 'text',
-        text: buildEmailConfirmText(getEffectiveTargetIds(session), saved, session.requirement),
-      },
+      makePromptReply({
+        body: buildEmailConfirmBody(targetIds, saved, session.requirement, {
+          includeTextOptions: false,
+        }),
+        text: buildEmailConfirmText(targetIds, saved, session.requirement),
+        buttons: EMAIL_CONFIRM_BUTTONS,
+        config,
+      }),
     ];
   }
   if (state === 'AWAITING_EMAIL') {
+    const targetIds = getEffectiveTargetIds(session);
     return [
-      {
-        type: 'text',
-        text: buildEmailPromptText(
-          getEffectiveTargetIds(session),
+      makePromptReply({
+        body: buildEmailPromptBody(
+          targetIds,
           Boolean(session.includeInterviewSlots),
           session.preferredInterviewSlot,
           session.requirement,
         ),
-      },
+        text: buildEmailPromptText(
+          targetIds,
+          Boolean(session.includeInterviewSlots),
+          session.preferredInterviewSlot,
+          session.requirement,
+        ),
+        buttons: NAV_BUTTONS,
+        config,
+      }),
     ];
   }
   if (state === 'AWAITING_EXTRA_EMAILS') {
     const saved = String(session.savedEmail || config?.savedClientEmail || '').trim().toLowerCase();
-    return [{ type: 'text', text: buildExtraEmailsPromptText(saved) }];
+    return [
+      makePromptReply({
+        body: buildExtraEmailsPromptBody(saved, { includeTextOptions: false }),
+        text: buildExtraEmailsPromptText(saved),
+        buttons: EXTRA_EMAILS_BUTTONS,
+        config,
+      }),
+    ];
   }
   if (state === 'AWAITING_SUPPORT_QUERY') {
     return [
@@ -633,6 +920,7 @@ function buildCvDeliveryResult({
   existingMatchedIds = [],
   existingSelectedIds = [],
   allowedCandidateIds = null,
+  snapshotPage = 0,
   navHistory = [],
   maxProfiles = 10,
   primaryWakeWord = 'edgeexa',
@@ -709,13 +997,16 @@ function buildCvDeliveryResult({
         poolIds.length > 0
           ? `Available Profile IDs: ${poolIds.map((id) => `*${shortCandidateId(id)}*`).join(', ')}.\n\n_Reply with a valid Profile ID (or *all* to view every profile shown)._`
           : '_No active profiles are currently available._';
+      const invalidBody = `⚠️ I couldn't find an active profile for *${notFoundIds.join(', ')}*.\n\n${validHint}`;
       return {
         found: false,
         replies: [
-          {
-            type: 'text',
-            text: withNav(`⚠️ I couldn't find an active profile for *${notFoundIds.join(', ')}*.\n\n${validHint}`),
-          },
+          makePromptReply({
+            body: invalidBody,
+            text: withNav(invalidBody),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
         ],
         lead: null,
       };
@@ -744,18 +1035,30 @@ function buildCvDeliveryResult({
       ? existingMatchedIds
       : deliveredIds;
 
-  const closingParts = [];
+  const summaryParts = [];
   if (sentImageIds.length > 0) {
-    closingParts.push(
+    summaryParts.push(
       `✅ Profile Snapshot${sentImageIds.length > 1 ? 's' : ''} shared for *${sentImageIds.join(', ')}*.`,
     );
   }
   if (notFoundIds.length > 0) {
-    closingParts.push(`⚠️ No active profile found for: ${notFoundIds.join(', ')}`);
+    summaryParts.push(`⚠️ No active profile found for: ${notFoundIds.join(', ')}`);
   }
-  closingParts.push('', buildPostCvOptionsText(combinedSelected, keptMatched));
+  const closingText = [...summaryParts, '', buildPostCvOptionsText(combinedSelected, keptMatched)].join('\n');
+  const closingBody = [
+    ...summaryParts,
+    '',
+    buildPostCvOptionsBody(combinedSelected, keptMatched, { includeTextOptions: false }),
+  ].join('\n');
 
-  replies.push({ type: 'text', text: closingParts.join('\n') });
+  replies.push(
+    makePromptReply({
+      body: closingBody,
+      text: closingText,
+      buttons: getPostCvButtons(keptMatched),
+      config,
+    }),
+  );
 
   return {
     found: true,
@@ -764,6 +1067,7 @@ function buildCvDeliveryResult({
       state: 'AWAITING_INTERVIEW_PROMPT',
       requirement: requirement || emptyRequirement(),
       matchedCandidateIds: keptMatched,
+      snapshotPage: Number.isInteger(snapshotPage) && snapshotPage > 0 ? snapshotPage : 0,
       selectedCandidateIds: combinedSelected,
       emailTargetIds: combinedSelected,
       navHistory,
@@ -789,8 +1093,15 @@ function collectKnownModules(candidates) {
   return modules;
 }
 
-function buildSnapshotResponse({ matchedCandidates, requirement = null, navHistory = [] }) {
+function buildSnapshotResponse({
+  matchedCandidates,
+  requirement = null,
+  navHistory = [],
+  page = 0,
+  config = {},
+}) {
   const matchedIds = matchedCandidates.map((c) => c.candidateId);
+  const pageInfo = getSnapshotPageInfo(matchedCandidates.length, page, SNAPSHOT_PAGE_SIZE);
   const platformLabel = formatPlatformLabel(matchedCandidates) || 'Tech';
   const heading = `Available ${platformLabel} Professionals`;
 
@@ -800,6 +1111,7 @@ function buildSnapshotResponse({ matchedCandidates, requirement = null, navHisto
       state: 'AWAITING_NEXT_ACTION',
       requirement: requirement || emptyRequirement(),
       matchedCandidateIds: matchedIds,
+      snapshotPage: pageInfo.page,
       selectedCandidateIds: [],
       navHistory,
     },
@@ -808,11 +1120,15 @@ function buildSnapshotResponse({ matchedCandidates, requirement = null, navHisto
         type: 'full_list_image',
         heading,
         candidateIds: matchedIds,
+        page: pageInfo.page,
+        pageSize: pageInfo.pageSize,
       },
-      {
-        type: 'text',
-        text: buildSnapshotCaption(matchedCandidates, { requirement }),
-      },
+      makeSnapshotPromptReply(matchedCandidates, {
+        requirement,
+        page: pageInfo.page,
+        pageSize: pageInfo.pageSize,
+        config,
+      }),
     ],
     lead: null,
   };
@@ -830,9 +1146,17 @@ function runRequirementSearch({ parsedReq, candidates, config, navHistory = [] }
         state: 'AWAITING_NO_MATCH_ACTION',
         requirement: parsedReq,
         matchedCandidateIds: [],
+        snapshotPage: 0,
         navHistory,
       },
-      replies: [{ type: 'text', text: buildNoMatchText(parsedReq) }],
+      replies: [
+        makePromptReply({
+          body: buildNoMatchBody(parsedReq, { includeTextOptions: false }),
+          text: buildNoMatchText(parsedReq),
+          buttons: NO_MATCH_BUTTONS,
+          config,
+        }),
+      ],
       lead: {
         type: 'NO_MATCH_REQUIREMENT',
         requirement: parsedReq,
@@ -846,6 +1170,8 @@ function runRequirementSearch({ parsedReq, candidates, config, navHistory = [] }
     matchedCandidates: matches.map((m) => m.candidate),
     requirement: parsedReq,
     navHistory,
+    page: 0,
+    config,
   });
 }
 
@@ -856,6 +1182,7 @@ function buildEmailStep({
   preferredInterviewSlot = '',
   wantsCalendarInvite = null,
   savedClientEmail = '',
+  config = {},
 }) {
   const cleanSaved = String(savedClientEmail || '').trim().toLowerCase();
   if (cleanSaved) {
@@ -870,7 +1197,16 @@ function buildEmailStep({
         savedEmail: cleanSaved,
         navHistory: pushHistory(current, 'AWAITING_EMAIL_CONFIRM'),
       },
-      replies: [{ type: 'text', text: buildEmailConfirmText(targetIds, cleanSaved, current.requirement) }],
+      replies: [
+        makePromptReply({
+          body: buildEmailConfirmBody(targetIds, cleanSaved, current.requirement, {
+            includeTextOptions: false,
+          }),
+          text: buildEmailConfirmText(targetIds, cleanSaved, current.requirement),
+          buttons: EMAIL_CONFIRM_BUTTONS,
+          config,
+        }),
+      ],
       lead: null,
     };
   }
@@ -886,21 +1222,28 @@ function buildEmailStep({
       navHistory: pushHistory(current, 'AWAITING_EMAIL'),
     },
     replies: [
-      {
-        type: 'text',
+      makePromptReply({
+        body: buildEmailPromptBody(
+          targetIds,
+          includeInterviewSlots,
+          preferredInterviewSlot,
+          current.requirement,
+        ),
         text: buildEmailPromptText(
           targetIds,
           includeInterviewSlots,
           preferredInterviewSlot,
           current.requirement,
         ),
-      },
+        buttons: NAV_BUTTONS,
+        config,
+      }),
     ],
     lead: null,
   };
 }
 
-function buildExtraEmailsStep({ current, clientEmail, targetIds }) {
+function buildExtraEmailsStep({ current, clientEmail, targetIds, config = {} }) {
   return {
     nextSession: {
       ...current,
@@ -910,12 +1253,25 @@ function buildExtraEmailsStep({ current, clientEmail, targetIds }) {
       extraEmails: [],
       navHistory: pushHistory(current, 'AWAITING_EXTRA_EMAILS'),
     },
-    replies: [{ type: 'text', text: buildExtraEmailsPromptText(clientEmail) }],
+    replies: [
+      makePromptReply({
+        body: buildExtraEmailsPromptBody(clientEmail, { includeTextOptions: false }),
+        text: buildExtraEmailsPromptText(clientEmail),
+        buttons: EXTRA_EMAILS_BUTTONS,
+        config,
+      }),
+    ],
     lead: null,
   };
 }
 
-function startEmailOrSlotFlow({ current, targetIds, includeInterviewSlots, savedClientEmail = '' }) {
+function startEmailOrSlotFlow({
+  current,
+  targetIds,
+  includeInterviewSlots,
+  savedClientEmail = '',
+  config = {},
+}) {
   if (includeInterviewSlots) {
     return {
       nextSession: {
@@ -927,7 +1283,14 @@ function startEmailOrSlotFlow({ current, targetIds, includeInterviewSlots, saved
         wantsCalendarInvite: null,
         navHistory: pushHistory(current, 'AWAITING_INTERVIEW_SLOT'),
       },
-      replies: [{ type: 'text', text: buildInterviewSlotPromptText(targetIds) }],
+      replies: [
+        makePromptReply({
+          body: buildInterviewSlotPromptBody(targetIds),
+          text: buildInterviewSlotPromptText(targetIds),
+          buttons: NAV_BUTTONS,
+          config,
+        }),
+      ],
       lead: null,
     };
   }
@@ -938,6 +1301,7 @@ function startEmailOrSlotFlow({ current, targetIds, includeInterviewSlots, saved
     preferredInterviewSlot: '',
     wantsCalendarInvite: null,
     savedClientEmail,
+    config,
   });
 }
 
@@ -993,20 +1357,11 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
         includeImages: false,
       });
-      const promptText = currentPromptReplies
-        .filter((r) => r.type === 'text' && r.text)
-        .map((r) => r.text)
-        .join('\n\n');
       const confirmHeader = `✅ *Session extended by ${extendCmd.minutes} minutes.* Picking up right where we left off:`;
       return {
         nextSession: current,
         extendSessionMinutes: extendCmd.minutes,
-        replies: [
-          {
-            type: 'text',
-            text: promptText ? `${confirmHeader}\n\n${promptText}` : confirmHeader,
-          },
-        ],
+        replies: prependHeaderToReplies(confirmHeader, currentPromptReplies),
         lead: null,
       };
     }
@@ -1075,19 +1430,31 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
   }
 
+  // "Resume Step" button after Group Chatter Warning: re-show the current step prompt.
+  if (
+    current.state !== 'NEW' &&
+    config?.isGroupSession &&
+    (lower === 'resume' || lower === 'resume step')
+  ) {
+    const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
+      includeImages: false,
+    });
+    return {
+      nextSession: current,
+      replies: prependHeaderToReplies('👋 Resuming right where we left off:', currentPromptReplies),
+      lead: null,
+    };
+  }
+
   // Active group session + bare @bot mention (no extra text): gently re-show current step.
   if (current.state !== 'NEW' && config?.isGroupSession && config?.groupTriggered && !clean) {
     const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
       includeImages: false,
     });
-    const promptText = currentPromptReplies
-      .filter((r) => r.type === 'text' && r.text)
-      .map((r) => r.text)
-      .join('\n\n');
     const header = "👋 I'm right here! Continuing where we left off:";
     return {
       nextSession: current,
-      replies: [{ type: 'text', text: promptText ? `${header}\n\n${promptText}` : header }],
+      replies: prependHeaderToReplies(header, currentPromptReplies),
       lead: null,
     };
   }
@@ -1138,6 +1505,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       existingMatchedIds: matchedIds,
       existingSelectedIds: current.selectedCandidateIds,
       allowedCandidateIds: matchedIds,
+      snapshotPage: current.snapshotPage || 0,
       navHistory: pushHistory(current, 'AWAITING_INTERVIEW_PROMPT'),
       maxProfiles: config.maxProfilesPerSearch || 10,
       primaryWakeWord,
@@ -1190,6 +1558,8 @@ export function handleBotMessage({ session, text, candidates, config }) {
         matchedCandidates: activeCandidates,
         requirement: null,
         navHistory: pushHistory(current, 'AWAITING_NEXT_ACTION'),
+        page: 0,
+        config,
       });
     }
 
@@ -1205,23 +1575,29 @@ export function handleBotMessage({ session, text, candidates, config }) {
           state: 'AWAITING_REQUIREMENT',
           navHistory: pushHistory(current, 'AWAITING_REQUIREMENT'),
         },
-        replies: [{ type: 'text', text: buildRequirementPromptText() }],
+        replies: [
+          makePromptReply({
+            body: buildRequirementPromptBody(),
+            text: buildRequirementPromptText(),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
+        ],
         lead: null,
       };
     }
 
     if (extractCandidateIds(clean, { allowBareNumbers: true }).length > 0) {
+      const idWarnPrefix = '⚠️ Please choose option *1* or *2* first before entering a Profile ID.';
       return {
         nextSession: current,
         replies: [
-          {
-            type: 'text',
-            text: [
-              '⚠️ Please choose option *1* or *2* first before entering a Profile ID.',
-              '',
-              buildGroupMenuText(config.groupMenuMessage, activeCandidates),
-            ].join('\n'),
-          },
+          makePromptReply({
+            body: `${idWarnPrefix}\n\n${buildGroupMenuButtonBody(config.groupMenuMessage, activeCandidates)}`,
+            text: `${idWarnPrefix}\n\n${buildGroupMenuText(config.groupMenuMessage, activeCandidates)}`,
+            buttons: GROUP_MENU_BUTTONS,
+            config,
+          }),
         ],
         lead: null,
       };
@@ -1229,7 +1605,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     return {
       nextSession: current,
-      replies: [{ type: 'text', text: buildGroupMenuText(config.groupMenuMessage, activeCandidates) }],
+      replies: [
+        makePromptReply({
+          body: buildGroupMenuButtonBody(config.groupMenuMessage, activeCandidates),
+          text: buildGroupMenuText(config.groupMenuMessage, activeCandidates),
+          buttons: GROUP_MENU_BUTTONS,
+          config,
+        }),
+      ],
       lead: null,
     };
   }
@@ -1305,15 +1688,17 @@ export function handleBotMessage({ session, text, candidates, config }) {
       !parseRequirementInput(text, { knownModules, knownOnly: true })
     ) {
       const idHint = config?.isGroupSession
-        ? '⚠️ Profile IDs can only be selected after viewing the bench snapshot or search results. Please share your requirement below, or reply *menu* and choose *1* for Available Professionals.'
+        ? '⚠️ Profile IDs can only be selected after viewing the bench snapshot or search results. Please share your requirement below, or tap *Main Menu* and choose *Available Profiles*.'
         : '⚠️ Profile IDs can only be selected after viewing matching profiles. Please share your requirement below first.';
       return {
         nextSession: current,
         replies: [
-          {
-            type: 'text',
-            text: [idHint, '', buildRequirementPromptText()].join('\n'),
-          },
+          makePromptReply({
+            body: `${idHint}\n\n${buildRequirementPromptBody()}`,
+            text: `${idHint}\n\n${buildRequirementPromptText()}`,
+            buttons: NAV_BUTTONS,
+            config,
+          }),
         ],
         lead: null,
       };
@@ -1321,17 +1706,16 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     const parsedReq = parseRequirementInput(text, { knownModules });
     if (!parsedReq) {
+      const reqWarn = '⚠️ I couldn\'t identify the requirement details. Please include a platform, module, experience, or role.';
       return {
         nextSession: current,
         replies: [
-          {
-            type: 'text',
-            text: [
-              '⚠️ I couldn\'t identify the requirement details. Please include a platform, module, experience, or role.',
-              '',
-              buildRequirementPromptText(),
-            ].join('\n'),
-          },
+          makePromptReply({
+            body: `${reqWarn}\n\n${buildRequirementPromptBody()}`,
+            text: `${reqWarn}\n\n${buildRequirementPromptText()}`,
+            buttons: NAV_BUTTONS,
+            config,
+          }),
         ],
         lead: null,
       };
@@ -1354,11 +1738,18 @@ export function handleBotMessage({ session, text, candidates, config }) {
           state: 'AWAITING_REQUIREMENT',
           navHistory: pushHistory(current, 'AWAITING_REQUIREMENT'),
         },
-        replies: [{ type: 'text', text: buildRequirementPromptText() }],
+        replies: [
+          makePromptReply({
+            body: buildRequirementPromptBody(),
+            text: buildRequirementPromptText(),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
+        ],
         lead: null,
       };
     }
-    if (menuChoice === '2' || matchesPositiveKeyword(lower, 'email|send|assist|assistance')) {
+    if (menuChoice === '2' || matchesPositiveKeyword(lower, 'email|send|assist|assistance|share')) {
       return buildEmailStep({
         current: {
           ...current,
@@ -1371,17 +1762,20 @@ export function handleBotMessage({ session, text, candidates, config }) {
         preferredInterviewSlot: '',
         wantsCalendarInvite: null,
         savedClientEmail: config?.savedClientEmail || '',
+        config,
       });
     }
     return {
       nextSession: current,
       replies: [
-        {
-          type: 'text',
+        makePromptReply({
+          body: buildNoMatchBody(current.requirement, { includeTextOptions: false }),
           text: withNav(
-            'Please reply with *1* to refine your search or *2* to send this requirement over email _(revert within *2 hours*)_.',
+            'Please reply with *1* to refine your search or *2* to share this query with our spokesperson _(you will be added in CC • revert within *2 hours*)_.',
           ),
-        },
+          buttons: NO_MATCH_BUTTONS,
+          config,
+        }),
       ],
       lead: null,
     };
@@ -1389,6 +1783,72 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // After snapshot PNG
   if (current.state === 'AWAITING_NEXT_ACTION') {
+    const matchedIds = (current.matchedCandidateIds || []).map((id) => id.toUpperCase());
+    const candidateMap = new Map(activeCandidates.map((c) => [c.candidateId.toUpperCase(), c]));
+    const matchedList = matchedIds.map((id) => candidateMap.get(id)).filter(Boolean);
+    const currentPageInfo = getSnapshotPageInfo(matchedList.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
+
+    if (
+      lower === 'page_next' ||
+      lower === 'next' ||
+      lower === 'next page' ||
+      lower === 'next 6' ||
+      lower === 'more'
+    ) {
+      if (currentPageInfo.page + 1 < currentPageInfo.totalPages) {
+        return buildSnapshotResponse({
+          matchedCandidates: matchedList,
+          requirement: current.requirement,
+          navHistory: current.navHistory || [],
+          page: currentPageInfo.page + 1,
+          config,
+        });
+      }
+      const endHint = `ℹ️ You are already on the last page _(Page ${currentPageInfo.totalPages}/${currentPageInfo.totalPages})_.`;
+      return {
+        nextSession: current,
+        replies: [
+          makePromptReply({
+            body: `${endHint}\n\n${buildSnapshotBody(matchedList, { requirement: current.requirement, page: currentPageInfo.page, includeTextOptions: false })}`,
+            text: `${endHint}\n\n${buildSnapshotCaption(matchedList, { requirement: current.requirement, page: currentPageInfo.page })}`,
+            buttons: getSnapshotButtons({ totalCount: matchedList.length, page: currentPageInfo.page }),
+            config,
+          }),
+        ],
+        lead: null,
+      };
+    }
+
+    if (
+      lower === 'page_prev' ||
+      lower === 'prev page' ||
+      lower === 'prev 6' ||
+      lower === 'previous 6'
+    ) {
+      if (currentPageInfo.page > 0) {
+        return buildSnapshotResponse({
+          matchedCandidates: matchedList,
+          requirement: current.requirement,
+          navHistory: current.navHistory || [],
+          page: currentPageInfo.page - 1,
+          config,
+        });
+      }
+      const firstHint = `ℹ️ You are already on Page 1 of ${currentPageInfo.totalPages}.`;
+      return {
+        nextSession: current,
+        replies: [
+          makePromptReply({
+            body: `${firstHint}\n\n${buildSnapshotBody(matchedList, { requirement: current.requirement, page: 0, includeTextOptions: false })}`,
+            text: `${firstHint}\n\n${buildSnapshotCaption(matchedList, { requirement: current.requirement, page: 0 })}`,
+            buttons: getSnapshotButtons({ totalCount: matchedList.length, page: 0 }),
+            config,
+          }),
+        ],
+        lead: null,
+      };
+    }
+
     if (
       menuChoice === '2' ||
       /^(?:specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(lower)
@@ -1399,7 +1859,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
           state: 'AWAITING_REQUIREMENT',
           navHistory: pushHistory(current, 'AWAITING_REQUIREMENT'),
         },
-        replies: [{ type: 'text', text: buildRequirementPromptText() }],
+        replies: [
+          makePromptReply({
+            body: buildRequirementPromptBody(),
+            text: buildRequirementPromptText(),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
+        ],
         lead: null,
       };
     }
@@ -1410,7 +1877,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         lower,
       )
     ) {
-      const allowedIds = (current.matchedCandidateIds || []).map((id) => id.toUpperCase());
+      const allowedIds = matchedIds;
       if (allowedIds.length === 0) {
         return {
           nextSession: {
@@ -1418,7 +1885,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
             state: 'AWAITING_REQUIREMENT',
             navHistory: pushHistory(current, 'AWAITING_REQUIREMENT'),
           },
-          replies: [{ type: 'text', text: buildRequirementPromptText() }],
+          replies: [
+            makePromptReply({
+              body: buildRequirementPromptBody(),
+              text: buildRequirementPromptText(),
+              buttons: NAV_BUTTONS,
+              config,
+            }),
+          ],
           lead: null,
         };
       }
@@ -1430,6 +1904,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         existingMatchedIds: allowedIds,
         existingSelectedIds: current.selectedCandidateIds,
         allowedCandidateIds: allowedIds,
+        snapshotPage: currentPageInfo.page,
         navHistory: pushHistory(current, 'AWAITING_INTERVIEW_PROMPT'),
         maxProfiles: config.maxProfilesPerSearch || 10,
         primaryWakeWord,
@@ -1442,12 +1917,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
       return { nextSession: result.nextSession, replies: result.replies, lead: result.lead };
     }
 
-    const firstId = shortCandidateId((current.matchedCandidateIds || [])[0] || 'EMP-101');
+    const visibleSlice = matchedList.slice(currentPageInfo.startIdx, currentPageInfo.endIdx);
+    const firstId = shortCandidateId(visibleSlice[0]?.candidateId || matchedIds[0] || 'EMP-101');
+    const retryBody = `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s), or use the options below.`;
     return {
       nextSession: current,
       replies: [
-        {
-          type: 'text',
+        makePromptReply({
+          body: retryBody,
           text: withNav(
             [
               `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s).`,
@@ -1455,7 +1932,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
               '• *2* — refine with Specific Requirement',
             ].join('\n'),
           ),
-        },
+          buttons: getSnapshotButtons({ totalCount: matchedList.length, page: currentPageInfo.page }),
+          config,
+        }),
       ],
       lead: null,
     };
@@ -1485,7 +1964,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
             includeInterviewSlots: true,
             navHistory: pushHistory(current, 'AWAITING_INTERVIEW_TARGET'),
           },
-          replies: [{ type: 'text', text: buildInterviewTargetText(selectedIds, true) }],
+          replies: [
+            makePromptReply({
+              body: buildInterviewTargetBody(selectedIds, true, { includeTextOptions: false }),
+              text: buildInterviewTargetText(selectedIds, true),
+              buttons: INTERVIEW_TARGET_BUTTONS,
+              config,
+            }),
+          ],
           lead: null,
         };
       }
@@ -1494,6 +1980,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         targetIds: selectedIds,
         includeInterviewSlots: true,
         savedClientEmail: config?.savedClientEmail || '',
+        config,
       });
     }
 
@@ -1509,7 +1996,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
             includeInterviewSlots: false,
             navHistory: pushHistory(current, 'AWAITING_INTERVIEW_TARGET'),
           },
-          replies: [{ type: 'text', text: buildInterviewTargetText(selectedIds, false) }],
+          replies: [
+            makePromptReply({
+              body: buildInterviewTargetBody(selectedIds, false, { includeTextOptions: false }),
+              text: buildInterviewTargetText(selectedIds, false),
+              buttons: INTERVIEW_TARGET_BUTTONS,
+              config,
+            }),
+          ],
           lead: null,
         };
       }
@@ -1518,6 +2012,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         targetIds: selectedIds,
         includeInterviewSlots: false,
         savedClientEmail: config?.savedClientEmail || '',
+        config,
       });
     }
 
@@ -1527,12 +2022,25 @@ export function handleBotMessage({ session, text, candidates, config }) {
     ) {
       const candidateMap = new Map(activeCandidates.map((c) => [c.candidateId.toUpperCase(), c]));
       const listToShow = matchedIds.map((id) => candidateMap.get(id.toUpperCase())).filter(Boolean);
+      const pageInfo = getSnapshotPageInfo(listToShow.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
       const platformLabel = formatPlatformLabel(listToShow) || 'Tech';
       const heading = `Available ${platformLabel} Professionals`;
+      const pageLine =
+        pageInfo.totalPages > 1
+          ? `📄 Showing *${pageInfo.rangeStart}–${pageInfo.rangeEnd}* of *${listToShow.length}* _(Page ${pageInfo.page + 1}/${pageInfo.totalPages})_\n`
+          : '';
+      const backBody = `${pageLine}🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_\nReply with another Profile ID _(e.g. *102*)_ to review, or tap *Send All*.`;
+      const backText = withNav(
+        [
+          `${pageLine}🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_`,
+          'Reply with another Profile ID _(e.g. *102*)_ to review, or *all*.',
+        ].join('\n'),
+      );
       return {
         nextSession: {
           ...current,
           state: 'AWAITING_NEXT_ACTION',
+          snapshotPage: pageInfo.page,
           navHistory: pushHistory(current, 'AWAITING_NEXT_ACTION'),
         },
         replies: [
@@ -1540,16 +2048,15 @@ export function handleBotMessage({ session, text, candidates, config }) {
             type: 'full_list_image',
             heading,
             candidateIds: listToShow.map((c) => c.candidateId),
+            page: pageInfo.page,
+            pageSize: pageInfo.pageSize,
           },
-          {
-            type: 'text',
-            text: withNav(
-              [
-                `🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_`,
-                'Reply with another Profile ID _(e.g. *102*)_ to review, or *all*.',
-              ].join('\n'),
-            ),
-          },
+          makePromptReply({
+            body: backBody,
+            text: backText,
+            buttons: getSnapshotButtons({ totalCount: listToShow.length, page: pageInfo.page }),
+            config,
+          }),
         ],
         lead: null,
       };
@@ -1565,7 +2072,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     return {
       nextSession: current,
-      replies: [{ type: 'text', text: buildPostCvOptionsText(selectedIds, matchedIds) }],
+      replies: [
+        makePromptReply({
+          body: buildPostCvOptionsBody(selectedIds, matchedIds, { includeTextOptions: false }),
+          text: buildPostCvOptionsText(selectedIds, matchedIds),
+          buttons: getPostCvButtons(matchedIds),
+          config,
+        }),
+      ],
       lead: null,
     };
   }
@@ -1598,6 +2112,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         targetIds: chosenIds,
         includeInterviewSlots: Boolean(current.includeInterviewSlots),
         savedClientEmail: config?.savedClientEmail || '',
+        config,
       });
     }
 
@@ -1607,6 +2122,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         targetIds: poolIds,
         includeInterviewSlots: Boolean(current.includeInterviewSlots),
         savedClientEmail: config?.savedClientEmail || '',
+        config,
       });
     }
 
@@ -1616,18 +2132,22 @@ export function handleBotMessage({ session, text, candidates, config }) {
         targetIds: chosenIds,
         includeInterviewSlots: Boolean(current.includeInterviewSlots),
         savedClientEmail: config?.savedClientEmail || '',
+        config,
       });
     }
 
+    const targetRetry = `⚠️ Please tap *All Shortlisted* (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`;
     return {
       nextSession: current,
       replies: [
-        {
-          type: 'text',
+        makePromptReply({
+          body: targetRetry,
           text: withNav(
             `⚠️ Please reply *1* for all shortlisted (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`,
           ),
-        },
+          buttons: INTERVIEW_TARGET_BUTTONS,
+          config,
+        }),
       ],
       lead: null,
     };
@@ -1645,21 +2165,22 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     const slots = parseInterviewSlots(text);
     if (slots.length < 2) {
+      const slotRetryBody = [
+        '⚠️ Please share at least *2 preferred interview slots* so we can coordinate smoothly.',
+        '',
+        '*Example:*',
+        '1. Tomorrow, 3:00 PM IST',
+        '2. 26 Dec, 11:00 AM – 1:00 PM IST',
+      ].join('\n');
       return {
         nextSession: current,
         replies: [
-          {
-            type: 'text',
-            text: withNav(
-              [
-                '⚠️ Please share at least *2 preferred interview slots* so we can coordinate smoothly.',
-                '',
-                '*Example:*',
-                '1. Tomorrow, 3:00 PM IST',
-                '2. 26 Dec, 11:00 AM – 1:00 PM IST',
-              ].join('\n'),
-            ),
-          },
+          makePromptReply({
+            body: slotRetryBody,
+            text: withNav(slotRetryBody),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
         ],
         lead: null,
       };
@@ -1676,7 +2197,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
         wantsCalendarInvite: null,
         navHistory: pushHistory(current, 'AWAITING_CALENDAR_INVITE'),
       },
-      replies: [{ type: 'text', text: buildCalendarInvitePromptText() }],
+      replies: [
+        makePromptReply({
+          body: buildCalendarInvitePromptBody({ includeTextOptions: false }),
+          text: buildCalendarInvitePromptText(),
+          buttons: CALENDAR_INVITE_BUTTONS,
+          config,
+        }),
+      ],
       lead: null,
     };
   }
@@ -1699,10 +2227,12 @@ export function handleBotMessage({ session, text, candidates, config }) {
       return {
         nextSession: current,
         replies: [
-          {
-            type: 'text',
+          makePromptReply({
+            body: '⚠️ Please tap *Yes* or *No* regarding the calendar invite.',
             text: withNav('⚠️ Please reply *1* for Yes or *2* for No regarding the calendar invite.'),
-          },
+            buttons: CALENDAR_INVITE_BUTTONS,
+            config,
+          }),
         ],
         lead: null,
       };
@@ -1715,6 +2245,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       preferredInterviewSlot: current.preferredInterviewSlot || '',
       wantsCalendarInvite,
       savedClientEmail: config?.savedClientEmail || '',
+      config,
     });
   }
 
@@ -1732,7 +2263,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     const typedNewEmail = extractEmail(clean);
     if (typedNewEmail) {
-      return buildExtraEmailsStep({ current, clientEmail: typedNewEmail, targetIds });
+      return buildExtraEmailsStep({ current, clientEmail: typedNewEmail, targetIds, config });
     }
 
     if (
@@ -1743,7 +2274,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     ) {
       const saved = String(current.savedEmail || config?.savedClientEmail || '').trim().toLowerCase();
       if (saved) {
-        return buildExtraEmailsStep({ current, clientEmail: saved, targetIds });
+        return buildExtraEmailsStep({ current, clientEmail: saved, targetIds, config });
       }
     }
 
@@ -1755,6 +2286,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       lower.includes('update') ||
       lower.includes('edit')
     ) {
+      const enterEmailBody = "✏️ Please enter the email address you'd like me to use.";
       return {
         nextSession: {
           ...current,
@@ -1763,10 +2295,12 @@ export function handleBotMessage({ session, text, candidates, config }) {
           navHistory: pushHistory(current, 'AWAITING_EMAIL'),
         },
         replies: [
-          {
-            type: 'text',
-            text: withNav('✏️ Please enter the email address you\'d like me to use.'),
-          },
+          makePromptReply({
+            body: enterEmailBody,
+            text: withNav(enterEmailBody),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
         ],
         lead: null,
       };
@@ -1775,7 +2309,16 @@ export function handleBotMessage({ session, text, candidates, config }) {
     const saved = String(current.savedEmail || config?.savedClientEmail || '').trim().toLowerCase();
     return {
       nextSession: current,
-      replies: [{ type: 'text', text: buildEmailConfirmText(targetIds, saved, current.requirement) }],
+      replies: [
+        makePromptReply({
+          body: buildEmailConfirmBody(targetIds, saved, current.requirement, {
+            includeTextOptions: false,
+          }),
+          text: buildEmailConfirmText(targetIds, saved, current.requirement),
+          buttons: EMAIL_CONFIRM_BUTTONS,
+          config,
+        }),
+      ],
       lead: null,
     };
   }
@@ -1792,13 +2335,16 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     const email = extractEmail(clean);
     if (!email) {
+      const badEmailBody = '⚠️ Please enter a valid email address _(e.g. `name@company.com`)_.';
       return {
         nextSession: current,
         replies: [
-          {
-            type: 'text',
-            text: withNav('⚠️ Please enter a valid email address _(e.g. `name@company.com`)_.'),
-          },
+          makePromptReply({
+            body: badEmailBody,
+            text: withNav(badEmailBody),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
         ],
         lead: null,
       };
@@ -1808,6 +2354,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       current,
       clientEmail: email,
       targetIds: getEffectiveTargetIds(current),
+      config,
     });
   }
 
@@ -1845,15 +2392,18 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const badTokens = [...new Set([...invalidAtTokens, ...badCommaParts])];
 
       if (badTokens.length > 0) {
+        const badExtraBody = `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease re-enter valid email address(es) separated by commas, or tap *No CC / Skip*.`;
         return {
           nextSession: current,
           replies: [
-            {
-              type: 'text',
+            makePromptReply({
+              body: badExtraBody,
               text: withNav(
                 `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease re-enter valid email address(es) separated by commas, or reply *no*.`,
               ),
-            },
+              buttons: EXTRA_EMAILS_BUTTONS,
+              config,
+            }),
           ],
           lead: null,
         };
@@ -1862,17 +2412,21 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const parsedEmails = allExtracted.filter((e) => e !== clientEmail);
       if (parsedEmails.length === 0) {
         const onlySelf = allExtracted.length > 0 && allExtracted.every((e) => e === clientEmail);
+        const dupMsgBody = onlySelf
+          ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or tap *No CC / Skip*.`
+          : '⚠️ Please enter valid email address(es) separated by commas, or tap *No CC / Skip*.';
+        const dupMsgText = onlySelf
+          ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or reply *no*.`
+          : '⚠️ Please enter valid email address(es) separated by commas, or reply *no*.';
         return {
           nextSession: current,
           replies: [
-            {
-              type: 'text',
-              text: withNav(
-                onlySelf
-                  ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or reply *no*.`
-                  : '⚠️ Please enter valid email address(es) separated by commas, or reply *no*.',
-              ),
-            },
+            makePromptReply({
+              body: dupMsgBody,
+              text: withNav(dupMsgText),
+              buttons: EXTRA_EMAILS_BUTTONS,
+              config,
+            }),
           ],
           lead: null,
         };

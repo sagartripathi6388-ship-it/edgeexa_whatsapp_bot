@@ -15,6 +15,7 @@ import {
   stripMentionIds,
 } from '../src/bot/parser.js';
 import {
+  extractIncomingText,
   hasOtherMemberMention,
   isBotInResolvedMentions,
   isCrossReplyToOtherMember,
@@ -24,7 +25,7 @@ import {
 import { loadEnv } from '../src/config/env.js';
 import { Lead } from '../src/models/Lead.js';
 import { isPdfBuffer } from '../src/routes/candidates.js';
-import { renderCandidateListPng } from '../src/services/listImage.js';
+import { renderCandidateListPng, SNAPSHOT_PAGE_SIZE, wrapTextLines } from '../src/services/listImage.js';
 import {
   buildCandidateEmailContent,
   buildRequirementEmailContent,
@@ -79,7 +80,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     });
     assert.equal(listRes.replies[0].type, 'full_list_image');
     assert.equal(listRes.replies[0].caption, undefined);
-    assert.equal(listRes.replies[1].type, 'text');
+    assert.equal(listRes.replies[1].type, 'reply_buttons');
     assert.match(listRes.replies[1].text, /current bench snapshot of available \*ServiceNow\* professionals/i);
     assert.doesNotMatch(listRes.replies[1].text, /\(Test Group\)/);
     assert.match(listRes.replies[1].text, /e\.g\. \*101\* or \*101, 102\*/);
@@ -581,7 +582,9 @@ describe('email parser & mailer helpers', () => {
     assert.doesNotMatch(reqEmail.subject, /[\r\n]/);
     assert.doesNotMatch(reqEmail.html, /<script>/);
     assert.match(reqEmail.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-    assert.match(reqEmail.html, /unable to find a matching profile in our current database/i);
+    assert.match(reqEmail.html, /immediately available/i);
+    assert.match(reqEmail.html, /no immediate match available/i);
+    assert.doesNotMatch(reqEmail.html, /unable to find a matching profile/i);
     assert.match(reqEmail.html, /Within 2 hours/i);
     assert.match(reqEmail.text, /Expected Revert Time: Within 2 hours/i);
     assert.match(reqEmail.text, /Modules: HANA/);
@@ -763,6 +766,284 @@ describe('renderCandidateListPng', () => {
   it('handles empty candidate list without crashing', () => {
     const png = renderCandidateListPng([], { heading: 'Empty Group' });
     assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  });
+
+  it('paginates bench snapshots at 6 employees per page and wraps all modules without ellipsis', () => {
+    assert.equal(SNAPSHOT_PAGE_SIZE, 6);
+    const longModules = [
+      'ITSM',
+      'ITOM Visibility',
+      'ITOM Health',
+      'CMDB',
+      'CSDM',
+      'HRSD',
+      'SPM',
+      'IRM',
+      'GRC',
+      'SAM',
+      'HAM',
+      'Now Assist',
+      'Flow Designer',
+      'IntegrationHub',
+    ];
+    const wrapped = wrapTextLines(longModules.join(', '), 42, Infinity);
+    assert.ok(wrapped.length >= 2);
+    assert.equal(wrapped.join(' ').includes('…'), false);
+    assert.match(wrapped.join(' '), /IntegrationHub/);
+
+    const eightCandidates = Array.from({ length: 8 }, (_, idx) => ({
+      candidateId: `EMP-${101 + idx}`,
+      name: `Consultant ${idx + 1}`,
+      platform: 'ServiceNow',
+      title: 'ServiceNow Specialist',
+      modules: longModules,
+      serviceNowExperience: '6+ Years',
+      certifications: ['CSA', 'CAD'],
+      location: 'Remote (IND)',
+      active: true,
+    }));
+
+    const page0 = renderCandidateListPng(eightCandidates, { heading: 'Bench', page: 0 });
+    const page1 = renderCandidateListPng(eightCandidates, { heading: 'Bench', page: 1 });
+    assert.deepEqual([...page0.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.deepEqual([...page1.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.ok(page0.length > page1.length);
+  });
+});
+
+describe('group interactive buttons, pagination, resume, and template reply parsing', () => {
+  it('emits reply_buttons for all locked group states while keeping DM menus plain text', () => {
+    const dmWelcome = handleBotMessage({
+      session: null,
+      text: 'edgeexa',
+      candidates,
+      config: { ...groupConfig, isGroupSession: false, groupTriggered: false },
+    });
+    assert.equal(dmWelcome.replies[0].type, 'text');
+
+    const grpWelcome = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
+    assert.equal(grpWelcome.replies[0].type, 'reply_buttons');
+    assert.deepEqual(
+      grpWelcome.replies[0].buttons.map((b) => b.id),
+      ['1', '2', 'end'],
+    );
+    const exitFromWelcome = handleBotMessage({
+      session: grpWelcome.nextSession,
+      text: 'end',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(exitFromWelcome.nextSession.state, 'NEW');
+
+    const reqPrompt = handleBotMessage({
+      session: grpWelcome.nextSession,
+      text: '2',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(reqPrompt.replies[0].type, 'reply_buttons');
+    assert.deepEqual(
+      reqPrompt.replies[0].buttons.map((b) => b.id),
+      ['back', 'menu', 'end'],
+    );
+
+    const noMatch = handleBotMessage({
+      session: reqPrompt.nextSession,
+      text: 'SAP HANA 12+ yrs',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(noMatch.replies[0].type, 'reply_buttons');
+    assert.deepEqual(
+      noMatch.replies[0].buttons.map((b) => b.id),
+      ['1', '2', 'back', 'menu', 'end'],
+    );
+    assert.match(noMatch.replies[0].body, /immediately available/i);
+    assert.match(noMatch.replies[0].body, /spokesperson/i);
+    assert.doesNotMatch(noMatch.replies[0].body, /unable to find a match/i);
+
+    const postCv = handleBotMessage({
+      session: { state: 'AWAITING_NEXT_ACTION', matchedCandidateIds: ['EMP-101', 'EMP-102'], requirement: {} },
+      text: '101, 102',
+      candidates,
+      config: groupConfig,
+    });
+    const postCvPrompt = postCv.replies[postCv.replies.length - 1];
+    assert.equal(postCvPrompt.type, 'reply_buttons');
+    assert.deepEqual(
+      postCvPrompt.buttons.map((b) => b.id),
+      ['1', '2', '3', 'menu', 'end'],
+    );
+
+    const targetStep = handleBotMessage({
+      session: postCv.nextSession,
+      text: '1',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(
+      targetStep.replies[0].buttons.map((b) => b.id),
+      ['1', 'back', 'menu', 'end'],
+    );
+
+    const slotStep = handleBotMessage({
+      session: targetStep.nextSession,
+      text: '1',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(
+      slotStep.replies[0].buttons.map((b) => b.id),
+      ['back', 'menu', 'end'],
+    );
+
+    const calStep = handleBotMessage({
+      session: slotStep.nextSession,
+      text: '1. Mon 10 AM IST\n2. Tue 2 PM IST',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(
+      calStep.replies[0].buttons.map((b) => b.id),
+      ['1', '2', 'back', 'menu', 'end'],
+    );
+
+    const confirmStep = handleBotMessage({
+      session: calStep.nextSession,
+      text: '1',
+      candidates,
+      config: { ...groupConfig, savedClientEmail: 'client@acme.com' },
+    });
+    assert.deepEqual(
+      confirmStep.replies[0].buttons.map((b) => b.id),
+      ['1', '2', 'back', 'menu', 'end'],
+    );
+
+    const emailStep = handleBotMessage({
+      session: confirmStep.nextSession,
+      text: '2',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(
+      emailStep.replies[0].buttons.map((b) => b.id),
+      ['back', 'menu', 'end'],
+    );
+
+    const extraStep = handleBotMessage({
+      session: emailStep.nextSession,
+      text: 'lead@acme.com',
+      candidates,
+      config: groupConfig,
+    });
+    assert.deepEqual(
+      extraStep.replies[0].buttons.map((b) => b.id),
+      ['no', 'back', 'menu', 'end'],
+    );
+
+    // Resume Step keeps buttons and skips images
+    const resumed = handleBotMessage({
+      session: extraStep.nextSession,
+      text: 'resume',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(resumed.nextSession.state, 'AWAITING_EXTRA_EMAILS');
+    assert.equal(resumed.replies[0].type, 'reply_buttons');
+    assert.match(resumed.replies[0].body, /Resuming right where we left off/i);
+    assert.deepEqual(
+      resumed.replies[0].buttons.map((b) => b.id),
+      ['no', 'back', 'menu', 'end'],
+    );
+  });
+
+  it('paginates AWAITING_NEXT_ACTION across 6-per-page snapshots and preserves page across Back to Snapshot', () => {
+    const eightCandidates = Array.from({ length: 8 }, (_, idx) => ({
+      candidateId: `EMP-${101 + idx}`,
+      name: `Candidate ${idx + 1}`,
+      platform: 'ServiceNow',
+      title: 'ServiceNow Specialist',
+      modules: ['ITSM'],
+      experienceYearsMin: 5,
+      active: true,
+    }));
+
+    const p0 = handleBotMessage({
+      session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
+      text: '1',
+      candidates: eightCandidates,
+      config: groupConfig,
+    });
+    assert.equal(p0.nextSession.snapshotPage, 0);
+    assert.equal(p0.replies[0].page, 0);
+    assert.equal(p0.replies[0].pageSize, 6);
+    assert.ok(p0.replies[1].buttons.some((b) => b.id === 'page_next'));
+    assert.equal(p0.replies[1].buttons.some((b) => b.id === 'page_prev'), false);
+
+    const p1 = handleBotMessage({
+      session: p0.nextSession,
+      text: 'page_next',
+      candidates: eightCandidates,
+      config: groupConfig,
+    });
+    assert.equal(p1.nextSession.snapshotPage, 1);
+    assert.equal(p1.replies[0].page, 1);
+    assert.ok(p1.replies[1].buttons.some((b) => b.id === 'page_prev'));
+    assert.equal(p1.replies[1].buttons.some((b) => b.id === 'page_next'), false);
+    assert.match(p1.replies[1].body, /7–8.*8/);
+
+    const pick107 = handleBotMessage({
+      session: p1.nextSession,
+      text: '107',
+      candidates: eightCandidates,
+      config: groupConfig,
+    });
+    assert.equal(pick107.nextSession.snapshotPage, 1);
+
+    const backToSnap = handleBotMessage({
+      session: pick107.nextSession,
+      text: '3',
+      candidates: eightCandidates,
+      config: groupConfig,
+    });
+    assert.equal(backToSnap.nextSession.state, 'AWAITING_NEXT_ACTION');
+    assert.equal(backToSnap.nextSession.snapshotPage, 1);
+    assert.equal(backToSnap.replies[0].page, 1);
+  });
+
+  it('extracts templateButtonReplyMessage and interactiveResponseMessage IDs and allows them in chatter guard', () => {
+    const templateReply = {
+      templateButtonReplyMessage: {
+        selectedId: 'page_next',
+        selectedDisplayText: '➡️ Next 6',
+        selectedIndex: 0,
+      },
+    };
+    assert.equal(extractIncomingText(templateReply), 'page_next');
+
+    const wrappedTemplate = {
+      ephemeralMessage: {
+        message: templateReply,
+      },
+    };
+    assert.equal(extractIncomingText(wrappedTemplate), 'page_next');
+
+    const nativeFlowReply = {
+      interactiveResponseMessage: {
+        body: { text: '↩️ Resume Step' },
+        nativeFlowResponseMessage: {
+          name: 'quick_reply',
+          paramsJson: JSON.stringify({ id: 'resume' }),
+          version: 1,
+        },
+      },
+    };
+    assert.equal(extractIncomingText(nativeFlowReply), 'resume');
+
+    assert.equal(isLikelyGroupChatter('page_next', 'AWAITING_NEXT_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('page_prev', 'AWAITING_NEXT_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('resume', 'AWAITING_NEXT_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('share query', 'AWAITING_NO_MATCH_ACTION'), false);
   });
 });
 

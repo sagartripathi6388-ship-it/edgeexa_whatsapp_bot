@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Resvg } from '@resvg/resvg-js';
 
-const MAX_ROWS = 25;
+export const SNAPSHOT_PAGE_SIZE = 6;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOGO_PATH = path.resolve(__dirname, '..', 'assets', 'edgeexa-logo.png');
 
@@ -48,6 +48,7 @@ export function truncateText(value, maxLen) {
 export function wrapTextLines(value, maxChars, maxLines = 2) {
   const clean = String(value ?? '').trim().replace(/\s+/g, ' ');
   if (!clean) return ['—'];
+  const unlimited = !Number.isFinite(maxLines);
   const words = clean.split(' ');
   const lines = [];
   let current = '';
@@ -61,31 +62,47 @@ export function wrapTextLines(value, maxChars, maxLines = 2) {
     }
     if (current) {
       lines.push(current);
-      if (lines.length === maxLines - 1) {
+      if (!unlimited && lines.length === maxLines - 1) {
         lines.push(truncateText(words.slice(i).join(' '), maxChars));
         return lines;
       }
       current = word;
+    } else if (unlimited && word.length > maxChars) {
+      let rest = word;
+      while (rest.length > maxChars) {
+        lines.push(rest.slice(0, maxChars));
+        rest = rest.slice(maxChars);
+      }
+      current = rest;
     } else {
       lines.push(truncateText(word, maxChars));
-      if (lines.length >= maxLines) return lines;
+      if (!unlimited && lines.length >= maxLines) return lines;
     }
   }
   if (current) lines.push(current);
-  return lines.slice(0, maxLines);
+  return unlimited ? lines : lines.slice(0, maxLines);
 }
 
 /**
  * Generates a large, wide (2200px) EdgeExa-branded PNG bench snapshot table
- * with consultant names, extra-large high-legibility fonts, Modern Slate chrome,
- * yellow Profile ID pills, and crisp pure black body text.
+ * (max 6 professionals per page) with full wrapped modules, extra-large
+ * high-legibility fonts, Modern Slate chrome, yellow Profile ID pills, and crisp
+ * pure black body text.
  *
  * Never includes salary ranges or group names.
  */
-export function renderCandidateListPng(candidates, { heading = 'Available Professionals' } = {}) {
+export function renderCandidateListPng(
+  candidates,
+  { heading = 'Available Professionals', page = 0, pageSize = SNAPSHOT_PAGE_SIZE } = {},
+) {
   const list = (Array.isArray(candidates) ? candidates : []).filter((c) => c && c.active !== false);
-  const shown = list.slice(0, MAX_ROWS);
-  const overflowCount = Math.max(0, list.length - shown.length);
+  const safePageSize = Math.max(1, Math.min(Number(pageSize) || SNAPSHOT_PAGE_SIZE, SNAPSHOT_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(list.length / safePageSize));
+  const safePage = Math.max(0, Math.min(Number(page) || 0, totalPages - 1));
+  const startIdx = safePage * safePageSize;
+  const shown = list.slice(startIdx, startIdx + safePageSize);
+  const rangeStart = shown.length > 0 ? startIdx + 1 : 0;
+  const rangeEnd = startIdx + shown.length;
 
   const width = 2200;
   const padX = 44;
@@ -112,7 +129,9 @@ export function renderCandidateListPng(candidates, { heading = 'Available Profes
   const nameSize = isSpacious ? 78 : 64;
   const expSize = isSpacious ? 54 : 46;
   const specSize = isSpacious ? 60 : 50;
-  const modSize = isSpacious ? 56 : 46;
+  const modSize = isSpacious ? 50 : 44;
+  const modLineStep = isSpacious ? 62 : 54;
+  const modMaxChars = isSpacious ? 42 : 50;
   const certSize = isSpacious ? 48 : 40;
   const locSize = isSpacious ? 44 : 38;
   const certLineStep = isSpacious ? 58 : 50;
@@ -141,7 +160,7 @@ export function renderCandidateListPng(candidates, { heading = 'Available Profes
       const exp = escapeXml(
         truncateText(c.serviceNowExperience || `${c.experienceYearsMin ?? 0}+ Years`, 14),
       );
-      const modules = escapeXml(truncateText((c.modules || []).join(', ') || '—', 44));
+      const moduleLines = wrapTextLines((c.modules || []).join(', ') || '—', modMaxChars, Infinity);
       const certLines = wrapTextLines((c.certifications || []).join(', ') || '—', certMaxChars, 2);
       const location = escapeXml(truncateText(c.location || 'Remote', 30));
 
@@ -151,10 +170,18 @@ export function renderCandidateListPng(candidates, { heading = 'Available Profes
       const expBadgeX = width - padX - 28 - expBadgeW;
       const line1Y = badgeY + (isSpacious ? 84 : 71);
       const line2Y = y + (isSpacious ? 232 : 196);
-      const line3Y = y + (isSpacious ? 310 : 262);
-      const certStartY = y + (isSpacious ? 382 : 324);
+      const modStartY = y + (isSpacious ? 308 : 260);
+      const certStartY = modStartY + (moduleLines.length - 1) * modLineStep + (isSpacious ? 70 : 60);
       const locY = certStartY + (certLines.length - 1) * certLineStep + (isSpacious ? 64 : 56);
       const rowHeight = locY - y + (isSpacious ? 38 : 32);
+
+      const modulesSvg = moduleLines
+        .map((line, lineIdx) => {
+          const ly = modStartY + lineIdx * modLineStep;
+          const label = lineIdx === 0 ? '<tspan font-weight="700">Modules: </tspan>' : '';
+          return `<text x="${colX.main}" y="${ly}" fill="${BRAND.textBlack}" font-size="${modSize}" font-weight="500" font-family="${font}">${label}${escapeXml(line)}</text>`;
+        })
+        .join('\n      ');
 
       const certSvg = certLines
         .map((line, lineIdx) => {
@@ -173,7 +200,7 @@ export function renderCandidateListPng(candidates, { heading = 'Available Profes
       <rect x="${expBadgeX}" y="${badgeY}" width="${expBadgeW}" height="${badgeH}" rx="18" fill="${BRAND.slateDark}" />
       <text x="${expBadgeX + expBadgeW / 2}" y="${line1Y}" text-anchor="middle" fill="${BRAND.white}" font-size="${expSize}" font-weight="700" font-family="${font}">${exp}</text>
       <text x="${colX.main}" y="${line2Y}" fill="${BRAND.textBlack}" font-size="${specSize}" font-weight="600" font-family="${font}">${specialtyText}</text>
-      <text x="${colX.main}" y="${line3Y}" fill="${BRAND.textBlack}" font-size="${modSize}" font-weight="500" font-family="${font}"><tspan font-weight="700">Modules: </tspan>${modules}</text>
+      ${modulesSvg}
       ${certSvg}
       <text x="${colX.main}" y="${locY}" fill="${BRAND.textBlack}" font-size="${locSize}" font-weight="500" font-family="${font}"><tspan font-weight="700">Loc: </tspan>${location}</text>`);
 
@@ -193,12 +220,14 @@ export function renderCandidateListPng(candidates, { heading = 'Available Profes
 
   const safeHeading = escapeXml(truncateText(heading, 46));
   const subtitle = escapeXml(
-    `${list.length} active professional${list.length === 1 ? '' : 's'}  •  Reply 101 or 101, 102 for Profile Snapshot`,
+    totalPages > 1
+      ? `Showing ${rangeStart}–${rangeEnd} of ${list.length} active professionals (Page ${safePage + 1}/${totalPages})  •  Reply 101 or 101, 102`
+      : `${list.length} active professional${list.length === 1 ? '' : 's'}  •  Reply 101 or 101, 102 for Profile Snapshot`,
   );
   const footerTop = rowsTop + rowsAreaHeight;
   const footerText =
-    overflowCount > 0
-      ? `+ ${overflowCount} more profile(s) available • Reply 2 for Specific Requirement to narrow results`
+    totalPages > 1
+      ? `Page ${safePage + 1} of ${totalPages}  •  EdgeExa  •  Swiftly. Rightly.  •  Bench Snapshot`
       : 'EdgeExa  •  Swiftly. Rightly.  •  Bench Snapshot';
 
   const svg = `<?xml version="1.0" encoding="UTF-8"?>

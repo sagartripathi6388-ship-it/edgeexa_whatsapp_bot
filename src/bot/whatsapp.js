@@ -7,6 +7,7 @@ import makeWASocket, {
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   getContentType,
+  getInteractiveResponse,
   jidNormalizedUser,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
@@ -23,7 +24,7 @@ import { Session } from '../models/Session.js';
 import { Settings } from '../models/Settings.js';
 import { Spokesperson } from '../models/Spokesperson.js';
 import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
-import { renderCandidateListPng } from '../services/listImage.js';
+import { renderCandidateListPng, SNAPSHOT_PAGE_SIZE } from '../services/listImage.js';
 import { renderCandidateSnapshotPng } from '../services/snapshotImage.js';
 import { formatDuplicateMessage } from '../services/cvDedupe.js';
 import { MAX_CV_BYTES } from '../services/cvExtractor.js';
@@ -181,7 +182,19 @@ export function extractAttachmentInfo(message) {
   return { kind: 'none' };
 }
 
-function extractIncomingText(message) {
+export function extractIncomingText(message) {
+  const interactive = getInteractiveResponse(message);
+  if (interactive) {
+    if (interactive.type === 'template' || interactive.type === 'buttons') {
+      return String(interactive.id || interactive.text || '');
+    }
+    if (interactive.type === 'list') {
+      return String(interactive.id || interactive.title || '');
+    }
+    if (interactive.type === 'native_flow') {
+      return String(interactive.id || interactive.text || '');
+    }
+  }
   const unwrapped = unwrapMessageContent(message);
   if (!unwrapped) return '';
   const { type, content } = unwrapped;
@@ -248,11 +261,26 @@ export function isLikelyGroupChatter(
   const lower = clean.toLowerCase();
   const stripped = lower.replace(/[.)]+$/, '').trim();
 
-  // Global navigation, end, extend, and greeting commands are always valid.
+  // Global navigation, end, resume, extend, and greeting commands are always valid.
   if (
-    ['0', 'end', 'end session', 'abort', 'abort session', 'back', 'prev', 'previous', 'previous menu', 'go back', 'menu', 'main menu', 'home', 'start over'].includes(
-      stripped,
-    )
+    [
+      '0',
+      'end',
+      'end session',
+      'abort',
+      'abort session',
+      'resume',
+      'resume step',
+      'back',
+      'prev',
+      'previous',
+      'previous menu',
+      'go back',
+      'menu',
+      'main menu',
+      'home',
+      'start over',
+    ].includes(stripped)
   ) {
     return false;
   }
@@ -304,13 +332,13 @@ export function isLikelyGroupChatter(
 
     case 'AWAITING_NO_MATCH_ACTION':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
+      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|share(?:\s+query)?|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
         stripped,
       );
 
     case 'AWAITING_NEXT_ACTION':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|all|send\s+all|show\s+all|get\s+all|request\s+cv|all\s+cv|all\s+profiles?|all\s+snapshots?|cv|specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(
+      return !/^(?:1|2|all|send\s+all|show\s+all|get\s+all|request\s+cv|all\s+cv|all\s+profiles?|all\s+snapshots?|cv|page_next|page_prev|next(?:\s+page|\s+6)?|prev(?:\s+page|\s+6)|previous\s+6|more|specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(
         stripped,
       );
 
@@ -724,10 +752,43 @@ export class WhatsAppBotManager {
 
           const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
           try {
-            await sock.sendMessage(notifyJid, {
-              text: warningText,
-              ...(mentionId ? { mentions: [mentionId] } : {}),
-            });
+            if (inGroup) {
+              const warningBody = `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?\n_(Tap a button below or type any number from *5* to *30* minutes.)_`;
+              try {
+                this._trackSentMessage(
+                  await sock.sendMessage(notifyJid, {
+                    replyButtons: {
+                      body: warningBody,
+                      buttons: [
+                        { id: '5', text: '⏱️ +5 min' },
+                        { id: '10', text: '⏱️ +10 min' },
+                        { id: '15', text: '⏱️ +15 min' },
+                        { id: 'end', text: '❌ End Session' },
+                      ],
+                    },
+                    ...(mentionId ? { mentions: [mentionId] } : {}),
+                  }),
+                );
+              } catch (btnErr) {
+                logger.warn(
+                  { err: btnErr.message, jid: notifyJid },
+                  'Expiry warning replyButtons failed; falling back to plain text',
+                );
+                this._trackSentMessage(
+                  await sock.sendMessage(notifyJid, {
+                    text: warningText,
+                    ...(mentionId ? { mentions: [mentionId] } : {}),
+                  }),
+                );
+              }
+            } else {
+              this._trackSentMessage(
+                await sock.sendMessage(notifyJid, {
+                  text: warningText,
+                  ...(mentionId ? { mentions: [mentionId] } : {}),
+                }),
+              );
+            }
             this.retriedWarningKeys.delete(warnRetryKey);
             logger.info({ jid: notifyJid, inGroup }, 'Sent 1-minute session expiry warning');
           } catch (err) {
@@ -784,6 +845,7 @@ export class WhatsAppBotManager {
                 replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
+                snapshotPage: 0,
                 selectedCandidateIds: [],
                 emailTargetIds: [],
                 includeInterviewSlots: false,
@@ -1142,7 +1204,7 @@ export class WhatsAppBotManager {
       }
 
       const isFollowUpText =
-        reply.type === 'text' &&
+        (reply.type === 'text' || reply.type === 'reply_buttons') &&
         (prevReplyType === 'image' ||
           prevReplyType === 'full_list_image' ||
           prevReplyType === 'generated_snapshot');
@@ -1181,7 +1243,11 @@ export class WhatsAppBotManager {
                 )
               : candidates;
           try {
-            const pngBuffer = renderCandidateListPng(subset, { heading: reply.heading });
+            const pngBuffer = renderCandidateListPng(subset, {
+              heading: reply.heading,
+              page: reply.page || 0,
+              pageSize: reply.pageSize || SNAPSHOT_PAGE_SIZE,
+            });
             // Send the Bench Snapshot table PNG standalone (never as a quoted reply bubble).
             this._trackSentMessage(
               await sock.sendMessage(
@@ -1271,6 +1337,48 @@ export class WhatsAppBotManager {
                 targetJid,
                 {
                   text: `I couldn't load the Profile Snapshot for *${reply.candidateId}* right now. Our representative will share it with you shortly.`,
+                  ...(mentionList ? { mentions: mentionList } : {}),
+                },
+                baseOptions,
+              ),
+            );
+          }
+        } else if (reply.type === 'reply_buttons' && (reply.body || reply.text)) {
+          const bodyText = String(reply.body || reply.text);
+          const buttons = Array.isArray(reply.buttons)
+            ? reply.buttons
+                .filter((b) => b && b.id && b.text)
+                .slice(0, 10)
+                .map((b) => ({ id: String(b.id), text: String(b.text) }))
+            : [];
+          try {
+            if (buttons.length === 0) {
+              throw new Error('No reply buttons provided');
+            }
+            this._trackSentMessage(
+              await sock.sendMessage(
+                targetJid,
+                {
+                  replyButtons: {
+                    body: bodyText,
+                    ...(reply.footer ? { footer: String(reply.footer) } : {}),
+                    buttons,
+                  },
+                  ...(mentionList ? { mentions: mentionList } : {}),
+                },
+                baseOptions,
+              ),
+            );
+          } catch (err) {
+            logger.warn(
+              { err: err.message, jid: targetJid },
+              'Failed to send interactive replyButtons; falling back to plain text',
+            );
+            this._trackSentMessage(
+              await sock.sendMessage(
+                targetJid,
+                {
+                  text: String(reply.text || bodyText),
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,
@@ -1783,15 +1891,45 @@ export class WhatsAppBotManager {
               '• Otherwise — reply with your option below:',
               `_${stepHint}_`,
             ].join('\n');
+            const warningBody = [
+              leadLine,
+              '_(If you are busy, tap End Session. To continue, tap Resume Step or reply below.)_',
+              `_${stepHint}_`,
+            ].join('\n');
             try {
-              await sock.sendMessage(
-                remoteJid,
-                {
-                  text: warningText,
-                  mentions: [rawParticipant],
-                },
-                { quoted: msg },
-              );
+              try {
+                this._trackSentMessage(
+                  await sock.sendMessage(
+                    remoteJid,
+                    {
+                      replyButtons: {
+                        body: warningBody,
+                        buttons: [
+                          { id: 'end', text: '❌ End Session' },
+                          { id: 'resume', text: '↩️ Resume Step' },
+                        ],
+                      },
+                      mentions: [rawParticipant],
+                    },
+                    { quoted: msg },
+                  ),
+                );
+              } catch (btnErr) {
+                logger.warn(
+                  { err: btnErr.message, jid: remoteJid },
+                  'Group chatter warning replyButtons failed; falling back to plain text',
+                );
+                this._trackSentMessage(
+                  await sock.sendMessage(
+                    remoteJid,
+                    {
+                      text: warningText,
+                      mentions: [rawParticipant],
+                    },
+                    { quoted: msg },
+                  ),
+                );
+              }
             } catch (err) {
               logger.warn({ err: err.message, jid: remoteJid }, 'Failed to send group chatter warning');
             }
@@ -1893,6 +2031,7 @@ export class WhatsAppBotManager {
                 replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
+                snapshotPage: 0,
                 selectedCandidateIds: [],
                 emailTargetIds: [],
                 includeInterviewSlots: false,
@@ -1920,6 +2059,10 @@ export class WhatsAppBotManager {
               replyMode: finalReplyMode,
               requirement: nextSession.requirement,
               matchedCandidateIds: nextSession.matchedCandidateIds,
+              snapshotPage:
+                Number.isInteger(nextSession.snapshotPage) && nextSession.snapshotPage > 0
+                  ? nextSession.snapshotPage
+                  : 0,
               selectedCandidateIds: nextSession.selectedCandidateIds || [],
               emailTargetIds: nextSession.emailTargetIds || [],
               includeInterviewSlots: Boolean(nextSession.includeInterviewSlots),
@@ -2063,8 +2206,17 @@ export class WhatsAppBotManager {
             status: 'NEW',
           });
 
-          const recipientNote =
-            displayCc.length > 0
+          const clientInCc = displayCc.some(
+            (e) => String(e).toLowerCase() === String(emailAction.to).toLowerCase(),
+          );
+          const otherCc = displayCc.filter(
+            (e) => String(e).toLowerCase() !== String(emailAction.to).toLowerCase(),
+          );
+          const recipientNote = clientInCc
+            ? otherCc.length > 0
+              ? `to *${displayTo}*. You have been added in CC (*${emailAction.to}*) along with *${otherCc.join(', ')}*`
+              : `to *${displayTo}*. You have been added in CC (*${emailAction.to}*)`
+            : displayCc.length > 0
               ? `to *${displayTo}* (with *${displayCc.join(', ')}* in CC)`
               : `to *${displayTo}*`;
 
@@ -2072,7 +2224,7 @@ export class WhatsAppBotManager {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `✅ Sent successfully. I've emailed your requirement ${recipientNote}. Since I am unable to find a match in my current database, our team will revert within *2 hours*.`,
+                `✅ Sent successfully. I've shared your requirement ${recipientNote}. All profiles listed on our bench are immediately available; since there is no immediate match right now, our team will check availability and revert within *2 hours*.`,
                 '',
                 footer,
               ].join('\n'),
@@ -2081,7 +2233,7 @@ export class WhatsAppBotManager {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `ℹ️ Thank you — I've recorded your requirement and *${emailAction.to}*. Since I am unable to find a match in my current database, our team will review and revert within *2 hours*.`,
+                `ℹ️ Thank you — I've recorded your requirement and *${emailAction.to}* (to be added in CC). All profiles listed on our bench are immediately available; since there is no immediate match right now, our team will check availability and revert within *2 hours*.`,
                 '',
                 footer,
               ].join('\n'),

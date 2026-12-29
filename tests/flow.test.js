@@ -421,9 +421,12 @@ describe('flowchart state machine', () => {
     });
     assert.equal(s1.nextSession.state, 'AWAITING_NO_MATCH_ACTION');
     assert.equal(s1.lead.type, 'NO_MATCH_REQUIREMENT');
-    assert.match(s1.replies[0].text, /unable to find a match.*current database/i);
-    assert.match(s1.replies[0].text, /send requirement over email/i);
+    assert.match(s1.replies[0].text, /immediately available/i);
+    assert.match(s1.replies[0].text, /no immediate match/i);
+    assert.match(s1.replies[0].text, /spokesperson/i);
+    assert.match(s1.replies[0].text, /in CC/i);
     assert.match(s1.replies[0].text, /2 hours/i);
+    assert.doesNotMatch(s1.replies[0].text, /unable to find a match/i);
 
     // Negation stays on AWAITING_NO_MATCH_ACTION
     const negated = handleBotMessage({
