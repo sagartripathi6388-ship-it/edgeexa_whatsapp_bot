@@ -11,7 +11,7 @@ import {
   stripWakePhrase,
 } from './parser.js';
 import { matchCandidates } from './matcher.js';
-import { SNAPSHOT_PAGE_SIZE } from '../services/listImage.js';
+import { computeSnapshotPageInfo, SNAPSHOT_PAGE_SIZE } from '../services/listImage.js';
 
 export const SHORT_REPLY_DELAY_MS = 5000;
 export const LONG_REPLY_DELAY_MS = 8000;
@@ -38,7 +38,7 @@ const GROUP_MENU_BUTTONS = [
 
 const NO_MATCH_BUTTONS = [
   { id: '1', text: '🎯 Specific Need' },
-  { id: '2', text: '✉️ Share Query' },
+  { id: '2', text: '✉️ Share Requirement' },
   ...NAV_BUTTONS,
 ];
 
@@ -54,13 +54,13 @@ const CALENDAR_INVITE_BUTTONS = [
 ];
 
 const EMAIL_CONFIRM_BUTTONS = [
-  { id: '1', text: '✅ Use Saved Email' },
-  { id: '2', text: '✏️ Different Email' },
+  { id: '1', text: '✅ Confirm Email' },
+  { id: '2', text: '✏️ Change Email' },
   ...NAV_BUTTONS,
 ];
 
 const EXTRA_EMAILS_BUTTONS = [
-  { id: 'no', text: '⏭️ No CC / Skip' },
+  { id: 'no', text: '⏭️ Skip CC' },
   ...NAV_BUTTONS,
 ];
 
@@ -76,36 +76,17 @@ function getPostCvButtons(matchedIds) {
   return buttons;
 }
 
-function getSnapshotPageInfo(totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZE) {
-  const safeTotal = Math.max(0, Number(totalCount) || 0);
-  const safePageSize = Math.max(1, Math.min(Number(pageSize) || SNAPSHOT_PAGE_SIZE, SNAPSHOT_PAGE_SIZE));
-  const totalPages = Math.max(1, Math.ceil(safeTotal / safePageSize));
-  const safePage = Math.max(0, Math.min(Number(page) || 0, totalPages - 1));
-  const startIdx = safePage * safePageSize;
-  const endIdx = Math.min(safeTotal, startIdx + safePageSize);
-  return {
-    totalCount: safeTotal,
-    page: safePage,
-    pageSize: safePageSize,
-    totalPages,
-    startIdx,
-    endIdx,
-    rangeStart: safeTotal > 0 ? startIdx + 1 : 0,
-    rangeEnd: endIdx,
-  };
-}
-
 function getSnapshotButtons({ totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZE }) {
-  const info = getSnapshotPageInfo(totalCount, page, pageSize);
+  const info = computeSnapshotPageInfo(totalCount, page, pageSize);
   const buttons = [];
-  if (info.page > 0) {
-    buttons.push({ id: 'page_prev', text: '⬅️ Prev 6' });
+  if (info.prevCount > 0) {
+    buttons.push({ id: 'page_prev', text: `⬅️ Prev ${info.prevCount}` });
   }
-  if (info.page + 1 < info.totalPages) {
-    buttons.push({ id: 'page_next', text: '➡️ Next 6' });
+  if (info.nextCount > 0) {
+    buttons.push({ id: 'page_next', text: `➡️ Next ${info.nextCount}` });
   }
   if (info.totalCount > 1) {
-    buttons.push({ id: 'all', text: '📦 Send All' });
+    buttons.push({ id: 'all', text: '📂 All Snapshots' });
   }
   buttons.push({ id: '2', text: '🎯 Specific Need' }, ...NAV_BUTTONS);
   return buttons;
@@ -303,7 +284,7 @@ export function buildGroupMenuText(customText = '', candidates = []) {
     ? `Available ${platformLabel} Professionals`
     : 'Available Professionals';
   return [
-    "👋 Welcome to *EdgeExa*! I'm your *virtual assistant*. How may I assist you today?",
+    "👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?",
     '',
     `1. 📋 *${optionOneLabel}* _(bench snapshot)_`,
     '2. 🎯 *Specific Requirement* _(filter by modules, experience, or role)_',
@@ -314,7 +295,7 @@ function buildGroupMenuButtonBody(customText = '', candidates = []) {
   const clean = typeof customText === 'string' ? customText.trim() : '';
   if (clean) return clean;
   const platformLabel = formatPlatformLabel(candidates);
-  const lines = ["👋 Welcome to *EdgeExa*! I'm your *virtual assistant*. How may I assist you today?"];
+  const lines = ["👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?"];
   if (platformLabel) {
     lines.push(`_Available: ${platformLabel} Professionals_`);
   }
@@ -484,14 +465,14 @@ function buildMenuEntry(config, candidates) {
 
 function buildPostCvOptionsBody(selectedIds, matchedIds, { includeTextOptions = true } = {}) {
   const viewedLabel = selectedIds.join(', ');
-  const lines = [`*How would you like to proceed?* _(Selected: ${viewedLabel})_`];
+  const lines = [`*Next steps* _(Shortlisted: ${viewedLabel})_`];
   if (includeTextOptions) {
-    lines.push('1. 📅 *Schedule an Interview*', '2. ✉️ *Email Full CV & Details Only*');
+    lines.push('1. 📅 *Schedule an Interview*', '2. ✉️ *Email Full CV & Summary*');
     if (matchedIds.length > 0) {
       lines.push('3. 🔁 *Explore More / Back to Snapshot*');
     }
   }
-  lines.push('', '_Tip: Reply directly with another Profile ID (e.g. *102*) to add it to your shortlist._');
+  lines.push('', '_Tip: Send another Profile ID (e.g. *102*) anytime to add them to your shortlist._');
   return lines.join('\n').trim();
 }
 
@@ -512,14 +493,14 @@ function hasRequirementData(req) {
 
 function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
   const lines = [
-    `ℹ️ All profiles listed on our bench are immediately available. There is currently no immediate match for *${formatRequirementSummary(requirement)}*, so we'll share your query with our spokesperson to check availability and revert within *2 hours* _(we'll add you in CC)_.`,
+    `ℹ️ All professionals currently listed on our bench are immediately available. We don't have an immediate match for *${formatRequirementSummary(requirement)}* right now — I can share your requirement with our spokesperson to check upcoming availability and follow up within *2 hours* _(you'll be copied in CC)_.`,
   ];
   if (includeTextOptions) {
     lines.push(
       '',
       '*Next steps:*',
       '1. 🎯 *Specific Need*',
-      '2. ✉️ *Share query with spokesperson* _(you will be added in CC • revert within *2 hours*)_',
+      '2. ✉️ *Share requirement with our spokesperson* _(copied in CC • response within *2 hours*)_',
     );
   }
   return lines.join('\n');
@@ -551,8 +532,8 @@ function buildInterviewTargetText(selectedIds, includeInterviewSlots) {
 
 function buildInterviewSlotPromptBody(targetIds) {
   return [
-    `📅 I'm coordinating an interview for *${targetIds.join(', ')}*.`,
-    'Please share at least *2 preferred interview slots* (date & time):',
+    `📅 I'd be happy to coordinate an interview for *${targetIds.join(', ')}*.`,
+    'Please share at least *2 preferred time slots* (date, time & time zone):',
     '',
     '*Example:*',
     '1. Tomorrow, 3:00 PM IST',
@@ -565,7 +546,7 @@ function buildInterviewSlotPromptText(targetIds) {
 }
 
 function buildCalendarInvitePromptBody({ includeTextOptions = true } = {}) {
-  const lines = ['🗓️ Would you like a *Calendar Invite* sent for this interview?'];
+  const lines = ['🗓️ Would you like us to send a *calendar invite* for this interview?'];
   if (includeTextOptions) {
     lines.push('1. ✅ Yes', '2. ❌ No');
   }
@@ -580,16 +561,16 @@ function buildEmailConfirmBody(targetIds, cleanSaved, requirement = null, { incl
   const lines = [];
   if (targetIds.length === 0) {
     lines.push(
-      `✉️ Shall I share your requirement (*${formatRequirementSummary(requirement)}*) with our spokesperson and add *${cleanSaved}* in CC? _(Our team will revert within *2 hours*.)_`,
+      `✉️ Should I forward your requirement (*${formatRequirementSummary(requirement)}*) to our spokesperson and copy *${cleanSaved}* in CC? _(Response within *2 hours*.)_`,
     );
   } else {
     lines.push(
-      `✉️ Shall I send the *full CV${targetIds.length > 1 ? 's' : ''} and profile details* for *${targetIds.join(', ')}* to your registered email *${cleanSaved}*?`,
+      `✉️ Should I send the *full CV${targetIds.length > 1 ? 's' : ''} and profile summary* for *${targetIds.join(', ')}* to *${cleanSaved}*?`,
     );
   }
   if (includeTextOptions) {
     lines.push(
-      `1. ✅ Yes, ${targetIds.length === 0 ? `add *${cleanSaved}* in CC` : `send to *${cleanSaved}*`}`,
+      `1. ✅ Yes, ${targetIds.length === 0 ? `copy *${cleanSaved}* in CC` : `send to *${cleanSaved}*`}`,
       '2. ✏️ Use a different email address',
     );
   }
@@ -607,13 +588,13 @@ function buildEmailPromptBody(
   requirement = null,
 ) {
   if (targetIds.length === 0) {
-    return `✉️ Please share your *business email address* so we can add you in CC while sharing your requirement (*${formatRequirementSummary(requirement)}*) with our spokesperson. Our team will revert within *2 hours*.`;
+    return `✉️ Please share your *business email address* so we can keep you in CC when forwarding *${formatRequirementSummary(requirement)}* to our spokesperson. Our team will respond within *2 hours*.`;
   }
   if (includeInterviewSlots) {
     const slotPreview = String(preferredInterviewSlot || '').replace(/\n+/g, ' | ');
-    return `✅ Noted (*${slotPreview}*). Please share your *business email address* so I can send the full CV${targetIds.length > 1 ? 's' : ''}, profile details, and your requested slots.`;
+    return `✅ Preferred slots noted (*${slotPreview}*). Please share your *business email address* to receive the full CV${targetIds.length > 1 ? 's' : ''}, profile summary, and interview confirmation.`;
   }
-  return `✉️ Please share your *business email address* so I can send the full CV${targetIds.length > 1 ? 's' : ''} and profile details for *${targetIds.join(', ')}*.`;
+  return `✉️ Please share your *business email address* to receive the full CV${targetIds.length > 1 ? 's' : ''} and profile summary for *${targetIds.join(', ')}*.`;
 }
 
 function buildEmailPromptText(
@@ -629,8 +610,8 @@ function buildEmailPromptText(
 
 function buildExtraEmailsPromptBody(clientEmail, { includeTextOptions = true } = {}) {
   const lines = [
-    `➕ Apart from your email (*${clientEmail}*), would you like to add any other email address(es) in CC?`,
-    '• Type email(s) separated by commas',
+    `➕ Would you like to CC any colleagues in addition to *${clientEmail}*?`,
+    '• Enter email address(es) separated by commas',
   ];
   if (includeTextOptions) {
     lines.push('• Or reply *no*');
@@ -668,7 +649,7 @@ function buildSnapshotBody(
 ) {
   const platformLabel = formatPlatformLabel(matchedList) || 'tech';
   const count = matchedList.length;
-  const pageInfo = getSnapshotPageInfo(count, page, pageSize);
+  const pageInfo = computeSnapshotPageInfo(count, page, pageSize);
   const visibleSlice = matchedList.slice(pageInfo.startIdx, pageInfo.endIdx);
   const header = `📸 Here is the current bench snapshot of available *${platformLabel}* professional${count === 1 ? '' : 's'}.`;
   const pageLine =
@@ -697,7 +678,7 @@ function buildSnapshotBody(
     pageLine,
     filterLine,
     '',
-    `Reply with the Profile ID(s) (${exampleHint}) to receive detailed *Profile Snapshots*.`,
+    `Send the Profile ID(s) (${exampleHint}) to view detailed *Profile Snapshots*.`,
   ];
   if (includeTextOptions) {
     if (count > 1) {
@@ -780,7 +761,7 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
     const matchedIds = Array.isArray(session.matchedCandidateIds) ? session.matchedCandidateIds : [];
     const listToShow = matchedIds.map((id) => candidateMap.get(String(id).toUpperCase())).filter(Boolean);
     const effectiveList = listToShow.length > 0 ? listToShow : activeCandidates;
-    const pageInfo = getSnapshotPageInfo(effectiveList.length, session.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
+    const pageInfo = computeSnapshotPageInfo(effectiveList.length, session.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
     const platformLabel = formatPlatformLabel(effectiveList) || 'Tech';
     const heading = `Available ${platformLabel} Professionals`;
     const promptReply = makeSnapshotPromptReply(effectiveList, {
@@ -1101,7 +1082,7 @@ function buildSnapshotResponse({
   config = {},
 }) {
   const matchedIds = matchedCandidates.map((c) => c.candidateId);
-  const pageInfo = getSnapshotPageInfo(matchedCandidates.length, page, SNAPSHOT_PAGE_SIZE);
+  const pageInfo = computeSnapshotPageInfo(matchedCandidates.length, page, SNAPSHOT_PAGE_SIZE);
   const platformLabel = formatPlatformLabel(matchedCandidates) || 'Tech';
   const heading = `Available ${platformLabel} Professionals`;
 
@@ -1314,7 +1295,11 @@ function startEmailOrSlotFlow({
 export function handleBotMessage({ session, text, candidates, config }) {
   const current = session?.state ? session : emptySession();
   const clean = normalizeText(text);
-  const lower = clean.toLowerCase();
+  const lower = clean
+    .toLowerCase()
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const menuChoice = lower.replace(/[.)]+$/, '').trim();
   const wakeWords =
     Array.isArray(config?.wakeWords) && config.wakeWords.length > 0
@@ -1786,13 +1771,13 @@ export function handleBotMessage({ session, text, candidates, config }) {
     const matchedIds = (current.matchedCandidateIds || []).map((id) => id.toUpperCase());
     const candidateMap = new Map(activeCandidates.map((c) => [c.candidateId.toUpperCase(), c]));
     const matchedList = matchedIds.map((id) => candidateMap.get(id)).filter(Boolean);
-    const currentPageInfo = getSnapshotPageInfo(matchedList.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
+    const currentPageInfo = computeSnapshotPageInfo(matchedList.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
 
     if (
       lower === 'page_next' ||
       lower === 'next' ||
       lower === 'next page' ||
-      lower === 'next 6' ||
+      /^next\s+\d+$/.test(lower) ||
       lower === 'more'
     ) {
       if (currentPageInfo.page + 1 < currentPageInfo.totalPages) {
@@ -1822,8 +1807,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     if (
       lower === 'page_prev' ||
       lower === 'prev page' ||
-      lower === 'prev 6' ||
-      lower === 'previous 6'
+      /^prev(?:ious)?\s+\d+$/.test(lower)
     ) {
       if (currentPageInfo.page > 0) {
         return buildSnapshotResponse({
@@ -2021,7 +2005,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     ) {
       const candidateMap = new Map(activeCandidates.map((c) => [c.candidateId.toUpperCase(), c]));
       const listToShow = matchedIds.map((id) => candidateMap.get(id.toUpperCase())).filter(Boolean);
-      const pageInfo = getSnapshotPageInfo(listToShow.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
+      const pageInfo = computeSnapshotPageInfo(listToShow.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
       const platformLabel = formatPlatformLabel(listToShow) || 'Tech';
       const heading = `Available ${platformLabel} Professionals`;
       const pageLine =
@@ -2030,8 +2014,8 @@ export function handleBotMessage({ session, text, candidates, config }) {
           : '';
       const backBody = `${pageLine}🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_\n${
         listToShow.length > 1
-          ? 'Reply with another Profile ID _(e.g. *102*)_ to review, or tap *Send All*.'
-          : 'Reply with the Profile ID to review.'
+          ? 'Send another Profile ID _(e.g. *102*)_ to review, or tap *All Snapshots*.'
+          : 'Send the Profile ID to review.'
       }`;
       const backText = withNav(
         [
@@ -2274,8 +2258,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
     if (
       lower === '1' ||
       lower === 'yes' ||
+      lower === 'confirm email' ||
       lower.includes('confirm') ||
-      lower.includes('same')
+      lower.includes('same') ||
+      lower.includes('saved email')
     ) {
       const saved = String(current.savedEmail || config?.savedClientEmail || '').trim().toLowerCase();
       if (saved) {
@@ -2370,6 +2356,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
     const isSkip =
       lower === 'skip' ||
       lower === 'no' ||
+      lower === 'no cc' ||
+      lower === 'skip cc' ||
+      lower === 'no cc / skip' ||
       lower === 'none' ||
       lower === 'na' ||
       lower === 'n/a' ||
@@ -2397,7 +2386,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const badTokens = [...new Set([...invalidAtTokens, ...badCommaParts])];
 
       if (badTokens.length > 0) {
-        const badExtraBody = `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease re-enter valid email address(es) separated by commas, or tap *No CC / Skip*.`;
+        const badExtraBody = `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease enter valid email address(es) separated by commas, or tap *Skip CC*.`;
         return {
           nextSession: current,
           replies: [
@@ -2418,8 +2407,8 @@ export function handleBotMessage({ session, text, candidates, config }) {
       if (parsedEmails.length === 0) {
         const onlySelf = allExtracted.length > 0 && allExtracted.every((e) => e === clientEmail);
         const dupMsgBody = onlySelf
-          ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or tap *No CC / Skip*.`
-          : '⚠️ Please enter valid email address(es) separated by commas, or tap *No CC / Skip*.';
+          ? `ℹ️ *${clientEmail}* is already included. Please enter any other colleagues to CC, or tap *Skip CC*.`
+          : '⚠️ Please enter valid email address(es) separated by commas, or tap *Skip CC*.';
         const dupMsgText = onlySelf
           ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or reply *no*.`
           : '⚠️ Please enter valid email address(es) separated by commas, or reply *no*.';

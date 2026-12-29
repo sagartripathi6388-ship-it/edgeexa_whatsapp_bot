@@ -25,7 +25,12 @@ import {
 import { loadEnv } from '../src/config/env.js';
 import { Lead } from '../src/models/Lead.js';
 import { isPdfBuffer } from '../src/routes/candidates.js';
-import { renderCandidateListPng, SNAPSHOT_PAGE_SIZE, wrapTextLines } from '../src/services/listImage.js';
+import {
+  computeSnapshotPageInfo,
+  renderCandidateListPng,
+  SNAPSHOT_PAGE_SIZE,
+  wrapTextLines,
+} from '../src/services/listImage.js';
 import {
   buildCandidateEmailContent,
   buildRequirementEmailContent,
@@ -583,7 +588,7 @@ describe('email parser & mailer helpers', () => {
     assert.doesNotMatch(reqEmail.html, /<script>/);
     assert.match(reqEmail.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
     assert.match(reqEmail.html, /immediately available/i);
-    assert.match(reqEmail.html, /no immediate match available/i);
+    assert.match(reqEmail.html, /immediate match/i);
     assert.doesNotMatch(reqEmail.html, /unable to find a matching profile/i);
     assert.match(reqEmail.html, /Within 2 hours/i);
     assert.match(reqEmail.text, /Expected Revert Time: Within 2 hours/i);
@@ -807,7 +812,32 @@ describe('renderCandidateListPng', () => {
     const page1 = renderCandidateListPng(eightCandidates, { heading: 'Bench', page: 1 });
     assert.deepEqual([...page0.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     assert.deepEqual([...page1.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    assert.ok(page0.length > page1.length);
+    // 8 employees split equally: [4, 4]
+    assert.equal(computeSnapshotPageInfo(8, 0).count, 4);
+    assert.equal(computeSnapshotPageInfo(8, 1).count, 4);
+    // 9 -> [5, 4], 10 -> [5, 5], 20 -> [5, 5, 5, 5]
+    assert.deepEqual(
+      [computeSnapshotPageInfo(9, 0).count, computeSnapshotPageInfo(9, 1).count],
+      [5, 4],
+    );
+    assert.equal(computeSnapshotPageInfo(9, 0).nextCount, 4);
+    assert.equal(computeSnapshotPageInfo(9, 1).prevCount, 5);
+    assert.deepEqual(
+      [computeSnapshotPageInfo(10, 0).count, computeSnapshotPageInfo(10, 1).count],
+      [5, 5],
+    );
+    assert.deepEqual(
+      [0, 1, 2, 3].map((p) => computeSnapshotPageInfo(20, p).count),
+      [5, 5, 5, 5],
+    );
+    assert.deepEqual(
+      [0, 1, 2].map((p) => computeSnapshotPageInfo(13, p).count),
+      [5, 4, 4],
+    );
+    assert.deepEqual(
+      [0, 1].map((p) => computeSnapshotPageInfo(12, p).count),
+      [6, 6],
+    );
   });
 });
 
@@ -957,8 +987,8 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     );
   });
 
-  it('paginates AWAITING_NEXT_ACTION across 6-per-page snapshots and preserves page across Back to Snapshot', () => {
-    const eightCandidates = Array.from({ length: 8 }, (_, idx) => ({
+  it('paginates AWAITING_NEXT_ACTION evenly (9 -> 5, 4 with Next 4 / Prev 5) and preserves page across Back to Snapshot', () => {
+    const nineCandidates = Array.from({ length: 9 }, (_, idx) => ({
       candidateId: `EMP-${101 + idx}`,
       name: `Candidate ${idx + 1}`,
       platform: 'ServiceNow',
@@ -971,31 +1001,32 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     const p0 = handleBotMessage({
       session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
       text: '1',
-      candidates: eightCandidates,
+      candidates: nineCandidates,
       config: groupConfig,
     });
     assert.equal(p0.nextSession.snapshotPage, 0);
     assert.equal(p0.replies[0].page, 0);
     assert.equal(p0.replies[0].pageSize, 6);
-    assert.ok(p0.replies[1].buttons.some((b) => b.id === 'page_next'));
+    assert.equal(p0.replies[1].buttons.find((b) => b.id === 'page_next')?.text, '➡️ Next 4');
     assert.equal(p0.replies[1].buttons.some((b) => b.id === 'page_prev'), false);
+    assert.match(p0.replies[1].body, /1–5.*9/);
 
     const p1 = handleBotMessage({
       session: p0.nextSession,
       text: 'page_next',
-      candidates: eightCandidates,
+      candidates: nineCandidates,
       config: groupConfig,
     });
     assert.equal(p1.nextSession.snapshotPage, 1);
     assert.equal(p1.replies[0].page, 1);
-    assert.ok(p1.replies[1].buttons.some((b) => b.id === 'page_prev'));
+    assert.equal(p1.replies[1].buttons.find((b) => b.id === 'page_prev')?.text, '⬅️ Prev 5');
     assert.equal(p1.replies[1].buttons.some((b) => b.id === 'page_next'), false);
-    assert.match(p1.replies[1].body, /7–8.*8/);
+    assert.match(p1.replies[1].body, /6–9.*9/);
 
     const pick107 = handleBotMessage({
       session: p1.nextSession,
       text: '107',
-      candidates: eightCandidates,
+      candidates: nineCandidates,
       config: groupConfig,
     });
     assert.equal(pick107.nextSession.snapshotPage, 1);
@@ -1003,7 +1034,7 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     const backToSnap = handleBotMessage({
       session: pick107.nextSession,
       text: '3',
-      candidates: eightCandidates,
+      candidates: nineCandidates,
       config: groupConfig,
     });
     assert.equal(backToSnap.nextSession.state, 'AWAITING_NEXT_ACTION');
@@ -1045,6 +1076,13 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.equal(isLikelyGroupChatter('resume', 'AWAITING_NEXT_ACTION'), false);
     assert.equal(isLikelyGroupChatter('share query', 'AWAITING_NO_MATCH_ACTION'), false);
     assert.equal(isLikelyGroupChatter('specific need', 'AWAITING_NO_MATCH_ACTION'), false);
+    // Button display text with emojis must never falsely trigger group chatter warning.
+    for (const label of ['🎯 Specific Need', '📂 All Snapshots', '➡️ Next 4', '⬅️ Prev 5', '🔙 Previous', '📋 Main Menu', '❌ Exit', '↩️ Resume Step']) {
+      assert.equal(isLikelyGroupChatter(label, 'AWAITING_NEXT_ACTION'), false, `chatter flagged: ${label}`);
+    }
+    assert.equal(isLikelyGroupChatter('⏭️ Skip CC', 'AWAITING_EXTRA_EMAILS'), false);
+    assert.equal(isLikelyGroupChatter('✅ Confirm Email', 'AWAITING_EMAIL_CONFIRM'), false);
+    assert.equal(isLikelyGroupChatter('✉️ Share Requirement', 'AWAITING_NO_MATCH_ACTION'), false);
 
     // Verify false-positive cross-reply fix: sentBotMessageIds & bot phone digits never flag bot replies.
     assert.equal(

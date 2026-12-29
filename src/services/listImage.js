@@ -5,6 +5,36 @@ import { Resvg } from '@resvg/resvg-js';
 
 export const SNAPSHOT_PAGE_SIZE = 6;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Evenly distributes `totalCount` profiles across the fewest pages of at most
+ * `maxPageSize` (6). Larger chunks come first (e.g. 9 -> [5, 4], 10 -> [5, 5], 20 -> [5, 5, 5, 5]).
+ */
+export function computeSnapshotPageInfo(totalCount, page = 0, maxPageSize = SNAPSHOT_PAGE_SIZE) {
+  const safeTotal = Math.max(0, Number(totalCount) || 0);
+  const safeMax = Math.max(1, Math.min(Number(maxPageSize) || SNAPSHOT_PAGE_SIZE, SNAPSHOT_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(safeTotal / safeMax));
+  const safePage = Math.max(0, Math.min(Number(page) || 0, totalPages - 1));
+  const baseSize = Math.floor(safeTotal / totalPages);
+  const remainder = safeTotal % totalPages;
+  const pageCount = (p) => baseSize + (p < remainder ? 1 : 0);
+  const startIdx = safePage * baseSize + Math.min(safePage, remainder);
+  const count = pageCount(safePage);
+  const endIdx = Math.min(safeTotal, startIdx + count);
+  return {
+    totalCount: safeTotal,
+    page: safePage,
+    pageSize: safeMax,
+    count,
+    totalPages,
+    startIdx,
+    endIdx,
+    rangeStart: safeTotal > 0 ? startIdx + 1 : 0,
+    rangeEnd: endIdx,
+    prevCount: safePage > 0 ? pageCount(safePage - 1) : 0,
+    nextCount: safePage + 1 < totalPages ? pageCount(safePage + 1) : 0,
+  };
+}
 const LOGO_PATH = path.resolve(__dirname, '..', 'assets', 'edgeexa-logo.png');
 
 // Modern Slate table chrome with pure black text and EdgeExa yellow accents
@@ -96,13 +126,9 @@ export function renderCandidateListPng(
   { heading = 'Available Professionals', page = 0, pageSize = SNAPSHOT_PAGE_SIZE } = {},
 ) {
   const list = (Array.isArray(candidates) ? candidates : []).filter((c) => c && c.active !== false);
-  const safePageSize = Math.max(1, Math.min(Number(pageSize) || SNAPSHOT_PAGE_SIZE, SNAPSHOT_PAGE_SIZE));
-  const totalPages = Math.max(1, Math.ceil(list.length / safePageSize));
-  const safePage = Math.max(0, Math.min(Number(page) || 0, totalPages - 1));
-  const startIdx = safePage * safePageSize;
-  const shown = list.slice(startIdx, startIdx + safePageSize);
-  const rangeStart = shown.length > 0 ? startIdx + 1 : 0;
-  const rangeEnd = startIdx + shown.length;
+  const pageInfo = computeSnapshotPageInfo(list.length, page, pageSize);
+  const { page: safePage, totalPages, startIdx, endIdx, rangeStart, rangeEnd } = pageInfo;
+  const shown = list.slice(startIdx, endIdx);
 
   const width = 2200;
   const padX = 44;

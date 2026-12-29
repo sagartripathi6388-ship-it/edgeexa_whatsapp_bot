@@ -423,8 +423,8 @@ export function buildRequirementEmailContent({
     '',
     'Hello,',
     '',
-    'All profiles currently listed on our bench are immediately available.',
-    'There is currently no immediate match available for the requirement below, so we are sharing it with our team to check upcoming availability and revert within 2 hours.',
+    'All professionals currently listed on our bench are immediately available.',
+    "We don't currently have an immediate match for the requirement below, so we're sharing it with our team to check upcoming availability and respond within 2 hours.",
     '',
     '--- Requirement Details ---',
     ...(rows.length > 0
@@ -485,7 +485,7 @@ export function buildRequirementEmailContent({
         </div>
         <div style="padding:18px 24px 8px;">
           <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Hello,</p>
-          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">All profiles currently listed on our bench are immediately available. There is currently no immediate match available for the requirement below, so we are sharing it with our team to check upcoming availability.</p>
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">All professionals currently listed on our bench are immediately available. We don&apos;t currently have an immediate match for the requirement below, so we&apos;re sharing it with our team to check upcoming availability.</p>
           <div style="border:1px solid #e2e2dc;border-radius:10px;padding:16px 18px;margin:14px 0;background:#ffffff;">
             <h3 style="margin:0 0 10px;color:#212121;font-size:15px;">Requirement Details</h3>
             ${reqRowsHtml}
