@@ -15,6 +15,7 @@ import {
   stripMentionIds,
 } from '../src/bot/parser.js';
 import {
+  buildGroupMention,
   extractIncomingText,
   hasOtherMemberMention,
   isBotInResolvedMentions,
@@ -1083,6 +1084,20 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.equal(isLikelyGroupChatter('⏭️ Skip CC', 'AWAITING_EXTRA_EMAILS'), false);
     assert.equal(isLikelyGroupChatter('✅ Confirm Email', 'AWAITING_EMAIL_CONFIRM'), false);
     assert.equal(isLikelyGroupChatter('✉️ Share Requirement', 'AWAITING_NO_MATCH_ACTION'), false);
+
+    // Group mentions must prefer @s.whatsapp.net and never emit raw @lid digits on WhatsApp Web.
+    assert.deepEqual(
+      buildGroupMention({ mentionJid: '918299630937:2@s.whatsapp.net', fallbackName: 'Sagar' }),
+      { prefix: '@918299630937 ', mentions: ['918299630937@s.whatsapp.net'] },
+    );
+    assert.deepEqual(
+      buildGroupMention({ mentionJid: '249332112568538@lid', fallbackName: 'Sagar Tripathi' }),
+      { prefix: 'Sagar Tripathi, ', mentions: undefined },
+    );
+    assert.deepEqual(
+      buildGroupMention({ mentionJid: '249332112568538@lid', fallbackName: '' }),
+      { prefix: '', mentions: undefined },
+    );
 
     // Verify false-positive cross-reply fix: sentBotMessageIds & bot phone digits never flag bot replies.
     assert.equal(

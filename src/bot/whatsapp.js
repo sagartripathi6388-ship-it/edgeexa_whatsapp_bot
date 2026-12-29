@@ -421,6 +421,21 @@ export function isLikelyGroupChatter(
   }
 }
 
+export function buildGroupMention({ mentionJid = '', fallbackName = '' } = {}) {
+  const bare = normalizeBareId(mentionJid);
+  if (bare.endsWith('@s.whatsapp.net')) {
+    const digits = bare.split('@')[0];
+    if (digits) {
+      return { prefix: `@${digits} `, mentions: [bare] };
+    }
+  }
+  const cleanName = String(fallbackName || '').trim().slice(0, 60);
+  if (cleanName) {
+    return { prefix: `${cleanName}, `, mentions: undefined };
+  }
+  return { prefix: '', mentions: undefined };
+}
+
 function normalizeBareId(jid) {
   if (!jid || typeof jid !== 'string') return '';
   const normalized = jidNormalizedUser(jid);
@@ -772,8 +787,15 @@ export class WhatsAppBotManager {
           if (!isDirectUserJid(notifyJid) && !isGroupJid(notifyJid)) return;
 
           const inGroup = isGroupJid(notifyJid);
-          const mentionId = inGroup && claimed.mentionJid ? claimed.mentionJid : '';
-          const tagPrefix = mentionId ? `@${mentionId.split('@')[0].split(':')[0]} ` : '';
+          const rawMentionId = inGroup && claimed.mentionJid ? claimed.mentionJid : '';
+          const resolvedMentionId = rawMentionId
+            ? await resolveJidWithLidMap(rawMentionId, sock)
+            : '';
+          const groupMention = inGroup
+            ? buildGroupMention({ mentionJid: resolvedMentionId })
+            : { prefix: '', mentions: undefined };
+          const tagPrefix = groupMention.prefix;
+          const warnMentions = groupMention.mentions;
           const warnLabel =
             warnLeadMs >= 60_000
               ? `*${Math.round(warnLeadMs / 60_000)} minute${Math.round(warnLeadMs / 60_000) === 1 ? '' : 's'}*`
@@ -801,7 +823,7 @@ export class WhatsAppBotManager {
                         { id: 'end', text: '❌ End Session' },
                       ],
                     },
-                    ...(mentionId ? { mentions: [mentionId] } : {}),
+                    ...(warnMentions ? { mentions: warnMentions } : {}),
                   }),
                 );
               } catch (btnErr) {
@@ -812,7 +834,7 @@ export class WhatsAppBotManager {
                 this._trackSentMessage(
                   await sock.sendMessage(notifyJid, {
                     text: warningText,
-                    ...(mentionId ? { mentions: [mentionId] } : {}),
+                    ...(warnMentions ? { mentions: warnMentions } : {}),
                   }),
                 );
               }
@@ -820,7 +842,7 @@ export class WhatsAppBotManager {
               this._trackSentMessage(
                 await sock.sendMessage(notifyJid, {
                   text: warningText,
-                  ...(mentionId ? { mentions: [mentionId] } : {}),
+                  ...(warnMentions ? { mentions: warnMentions } : {}),
                 }),
               );
             }
@@ -911,8 +933,13 @@ export class WhatsAppBotManager {
           }
 
           const inGroup = isGroupJid(notifyJid);
-          const mentionId = inGroup && claimed.mentionJid ? claimed.mentionJid : '';
-          const tagPrefix = mentionId ? `@${mentionId.split('@')[0].split(':')[0]} ` : '';
+          const rawMentionId = inGroup && claimed.mentionJid ? claimed.mentionJid : '';
+          const resolvedMentionId = rawMentionId
+            ? await resolveJidWithLidMap(rawMentionId, sock)
+            : '';
+          const groupMention = inGroup
+            ? buildGroupMention({ mentionJid: resolvedMentionId })
+            : { prefix: '', mentions: undefined };
           const expiryBody = inGroup
             ? this.config.groupSessionTimeoutMessage ||
               '⏱️ This session has expired due to inactivity. Thank you for connecting with *EdgeExa*. Tag me in this group anytime to begin again.'
@@ -920,8 +947,8 @@ export class WhatsAppBotManager {
 
           try {
             await sock.sendMessage(notifyJid, {
-              text: `${tagPrefix}${expiryBody}`,
-              ...(mentionId ? { mentions: [mentionId] } : {}),
+              text: `${groupMention.prefix}${expiryBody}`,
+              ...(groupMention.mentions ? { mentions: groupMention.mentions } : {}),
             });
             logger.info({ jid: notifyJid, inGroup }, 'Sent session expiry Thank You message');
           } catch (err) {
@@ -1505,14 +1532,15 @@ export class WhatsAppBotManager {
 
     const sendIntakeText = async (bodyText) => {
       if (this.stopping || this.sock !== sock) return;
-      const mentionList = !fromMe && rawParticipant ? [rawParticipant] : undefined;
-      const tagPrefix = !fromMe && rawParticipant ? `@${rawParticipant.split('@')[0].split(':')[0]} ` : '';
+      const intakeMention = !fromMe
+        ? buildGroupMention({ mentionJid: senderJid, fallbackName: msg?.pushName })
+        : { prefix: '', mentions: undefined };
       this._trackSentMessage(
         await sock.sendMessage(
           remoteJid,
           {
-            text: `${tagPrefix}${bodyText}`,
-            ...(mentionList ? { mentions: mentionList } : {}),
+            text: `${intakeMention.prefix}${bodyText}`,
+            ...(intakeMention.mentions ? { mentions: intakeMention.mentions } : {}),
           },
           { quoted: msg },
         ),
@@ -1944,13 +1972,16 @@ export class WhatsAppBotManager {
               },
               'Group chatter warning triggered',
             );
-            const senderTag = rawParticipant.split('@')[0].split(':')[0];
+            const chatterMention = buildGroupMention({
+              mentionJid: senderJid,
+              fallbackName: pushName,
+            });
             const stepHint = getStepHintForChatter(activeSession.state);
             const leadLine = taggedOtherMember
-              ? `@${senderTag} It looks like you're speaking with another team member. Would you like to end this session?`
+              ? `${chatterMention.prefix}It looks like you're speaking with another team member. Would you like to end this session?`
               : quotedOtherMember
-                ? `@${senderTag} It looks like you're replying to another team member's message. Would you like to end this session?`
-                : `@${senderTag} That message doesn't match the current step. Would you like to end this session or resume where you left off?`;
+                ? `${chatterMention.prefix}It looks like you're replying to another team member's message. Would you like to end this session?`
+                : `${chatterMention.prefix}That message doesn't match the current step. Would you like to end this session or resume where you left off?`;
             const warningText = [
               leadLine,
               '• Reply *end* to close this session',
@@ -1974,7 +2005,7 @@ export class WhatsAppBotManager {
                           { id: 'resume', text: '↩️ Resume Step' },
                         ],
                       },
-                      mentions: [rawParticipant],
+                      ...(chatterMention.mentions ? { mentions: chatterMention.mentions } : {}),
                     },
                     { quoted: msg },
                   ),
@@ -1989,7 +2020,7 @@ export class WhatsAppBotManager {
                     remoteJid,
                     {
                       text: warningText,
-                      mentions: [rawParticipant],
+                      ...(chatterMention.mentions ? { mentions: chatterMention.mentions } : {}),
                     },
                     { quoted: msg },
                   ),
@@ -2057,16 +2088,17 @@ export class WhatsAppBotManager {
         if (isLateExtend && !this.stopping && this.sock === sock) {
           const primaryWake = this.config.wakeWords?.[0] || 'edgeexa';
           const inGroupReply = fromGroup && replyMode === 'group';
-          const mentionId = inGroupReply ? rawParticipant : '';
-          const tagPrefix = mentionId ? `@${mentionId.split('@')[0].split(':')[0]} ` : '';
+          const lateMention = inGroupReply
+            ? buildGroupMention({ mentionJid: senderJid, fallbackName: pushName })
+            : { prefix: '', mentions: undefined };
           try {
             await sock.sendMessage(
               targetReplyJid,
               {
                 text: fromGroup
-                  ? `${tagPrefix}⏱️ This session has already ended. Tag me in this group anytime to begin a new session.`
-                  : `${tagPrefix}⏱️ This session has already ended. Send *${primaryWake}* anytime to begin a new session.`,
-                ...(mentionId ? { mentions: [mentionId] } : {}),
+                  ? `${lateMention.prefix}⏱️ This session has already ended. Tag me in this group anytime to begin a new session.`
+                  : `${lateMention.prefix}⏱️ This session has already ended. Send *${primaryWake}* anytime to begin a new session.`,
+                ...(lateMention.mentions ? { mentions: lateMention.mentions } : {}),
               },
               inGroupReply ? { quoted: msg } : undefined,
             );
@@ -2080,7 +2112,12 @@ export class WhatsAppBotManager {
       const sourceGroupJid = effectiveGroupConfig?.jid || '';
       const groupName = effectiveGroupConfig?.name || '';
       const finalReplyMode = fromGroup ? replyMode : activeSession?.replyMode || 'dm';
-      const activeMentionJid = fromGroup && replyMode === 'group' ? rawParticipant : '';
+      const activeMentionJid =
+        fromGroup && replyMode === 'group'
+          ? senderJid.endsWith('@s.whatsapp.net')
+            ? senderJid
+            : rawParticipant
+          : '';
       const existingExpiresAt = activeSession?.expiresAt || null;
 
       if (nextSession.state === 'NEW') {
@@ -2171,12 +2208,15 @@ export class WhatsAppBotManager {
 
       if (sendDmRedirectNotice) {
         try {
-          const senderTag = rawParticipant.split('@')[0].split(':')[0];
+          const redirectMention = buildGroupMention({
+            mentionJid: senderJid,
+            fallbackName: pushName,
+          });
           await sock.sendMessage(
             remoteJid,
             {
-              text: `@${senderTag} Please check your DM — I've sent the details to you privately.`,
-              mentions: [rawParticipant],
+              text: `${redirectMention.prefix}Please check your DM — I've sent the details to you privately.`,
+              ...(redirectMention.mentions ? { mentions: redirectMention.mentions } : {}),
             },
             { quoted: msg },
           );
@@ -2409,7 +2449,10 @@ export class WhatsAppBotManager {
           targetJid: targetReplyJid,
           replies: outgoingReplies,
           quotedMsg: fromGroup && replyMode === 'group' ? msg : null,
-          mentionJid: fromGroup && replyMode === 'group' ? rawParticipant : null,
+          mentionJid:
+            fromGroup && replyMode === 'group' && senderJid.endsWith('@s.whatsapp.net')
+              ? senderJid
+              : null,
           candidates,
           sessionSignal: replyController.signal,
         });
