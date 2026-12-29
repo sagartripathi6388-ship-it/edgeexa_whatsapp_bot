@@ -118,12 +118,12 @@ function withNav(text) {
 
 function makePromptReply({ body, text, buttons, config }) {
   const fallbackText = String(text ?? body ?? '').trim();
+  const cleanBody = String(body ?? fallbackText).trim();
   if (config?.isGroupSession && Array.isArray(buttons) && buttons.length > 0) {
     return {
       type: 'reply_buttons',
       text: fallbackText,
-      // Keep full readable options in body so clients that hide nativeFlow buttons never strand users.
-      body: fallbackText,
+      body: cleanBody,
       buttons,
     };
   }
@@ -307,8 +307,6 @@ export function buildGroupMenuText(customText = '', candidates = []) {
     '',
     `1. 📋 *${optionOneLabel}* _(bench snapshot)_`,
     '2. 🎯 *Specific Requirement* _(filter by modules, experience, or role)_',
-    '',
-    '_Please reply with *1* or *2* (or *end* to exit)._',
   ].join('\n');
 }
 

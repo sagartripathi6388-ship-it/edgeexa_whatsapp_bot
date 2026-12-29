@@ -1069,10 +1069,11 @@ describe('group interactive buttons, pagination, resume, and template reply pars
       false,
     );
 
-    // Single-employee snapshot hides Send All button and "Reply *all*" text; welcome mentions virtual assistant.
+    // Single-employee snapshot hides Send All button and "Reply *all*" text; welcome body stays button-only (no 1/2 lines).
     const welcomeCheck = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
     assert.match(welcomeCheck.replies[0].body, /virtual assistant/i);
-    assert.match(welcomeCheck.replies[0].body, /1\. .*Available/);
+    assert.doesNotMatch(welcomeCheck.replies[0].body, /Please reply with|1\.\s+📋/i);
+    assert.match(welcomeCheck.replies[0].text, /1\.\s+📋/);
     const noMatchCheck = handleBotMessage({
       session: { state: 'AWAITING_REQUIREMENT', requirement: {}, matchedCandidateIds: [] },
       text: 'SAP HANA 12+ yrs',

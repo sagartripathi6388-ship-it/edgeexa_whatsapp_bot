@@ -783,11 +783,12 @@ export class WhatsAppBotManager {
           const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
           try {
             if (inGroup) {
+              const warningBody = `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?\n_(Choose an option below, or type 5–30 minutes.)_`;
               try {
                 this._trackSentMessage(
                   await sock.sendMessage(notifyJid, {
                     replyButtons: {
-                      body: warningText,
+                      body: warningBody,
                       buttons: [
                         { id: '5', text: '⏱️ +5 min' },
                         { id: '10', text: '⏱️ +10 min' },
@@ -1936,6 +1937,10 @@ export class WhatsAppBotManager {
               '• Otherwise — reply *resume* (or answer the step below):',
               `_${stepHint}_`,
             ].join('\n');
+            const warningBody = [
+              leadLine,
+              '_(Choose an option below to end this session or resume.)_',
+            ].join('\n');
             try {
               try {
                 this._trackSentMessage(
@@ -1943,7 +1948,7 @@ export class WhatsAppBotManager {
                     remoteJid,
                     {
                       replyButtons: {
-                        body: warningText,
+                        body: warningBody,
                         buttons: [
                           { id: 'end', text: '❌ End Session' },
                           { id: 'resume', text: '↩️ Resume Step' },
