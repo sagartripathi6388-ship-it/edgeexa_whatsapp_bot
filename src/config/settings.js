@@ -143,10 +143,10 @@ export async function saveDmSettings({ dmSpokespersonId = null, dmNotifyEmail = 
   };
 }
 
-export const MASK_NAME_MODES = ['FIRST_INITIAL', 'FIRST_ONLY', 'ID_ONLY'];
+export const MASK_NAME_MODES = ['FIRST_ONLY', 'FIRST_INITIAL', 'ID_ONLY'];
 
 export const DEFAULT_MARKET_MASK_POLICY = Object.freeze({
-  nameMode: 'FIRST_INITIAL',
+  nameMode: 'FIRST_ONLY',
   hideContactInfo: true,
   hideLocation: false,
   hideWorkShift: false,
@@ -156,7 +156,7 @@ export const DEFAULT_MARKET_MASK_POLICY = Object.freeze({
 });
 
 export const marketMaskPolicySchema = z.object({
-  nameMode: z.enum(MASK_NAME_MODES).default('FIRST_INITIAL'),
+  nameMode: z.enum(MASK_NAME_MODES).default('FIRST_ONLY'),
   hideContactInfo: z.boolean().default(true),
   hideLocation: z.boolean().default(false),
   hideWorkShift: z.boolean().default(false),

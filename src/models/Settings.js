@@ -15,8 +15,8 @@ const marketMaskPolicySubSchema = new mongoose.Schema(
   {
     nameMode: {
       type: String,
-      enum: ['FIRST_INITIAL', 'FIRST_ONLY', 'ID_ONLY'],
-      default: 'FIRST_INITIAL',
+      enum: ['FIRST_ONLY', 'FIRST_INITIAL', 'ID_ONLY'],
+      default: 'FIRST_ONLY',
     },
     hideContactInfo: { type: Boolean, default: true },
     hideLocation: { type: Boolean, default: false },

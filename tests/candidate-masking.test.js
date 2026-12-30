@@ -88,7 +88,7 @@ describe('Market CV masking & branded PDF generation', () => {
     assert.equal(sampleCandidate.contactPhone, '+91 9876543210');
 
     assert.equal(masked._isMasked, true);
-    assert.equal(masked.name, 'Aarav S.');
+    assert.equal(masked.name, 'Aarav');
     assert.equal(masked.salaryRange, '');
     assert.equal(masked.contactPhone, '');
     assert.equal(masked.contactEmail, '');
@@ -149,12 +149,13 @@ describe('Market CV masking & branded PDF generation', () => {
     const text = String(parsed.text || '');
 
     assert.match(text, /EMP-101/);
-    assert.match(text, /Aarav S\./);
+    assert.match(text, /Aarav/);
     assert.match(text, /ITSM/);
     assert.match(text, /CSA/);
     assert.match(text, /MASKED MARKET PROFILE/i);
 
     assert.doesNotMatch(text, /Sharma/i);
+    assert.doesNotMatch(text, /Aarav S\./i);
     assert.doesNotMatch(text, /9876543210/);
     assert.doesNotMatch(text, /aarav\.sharma@personal\.com/i);
     assert.doesNotMatch(text, /linkedin\.com/i);
@@ -166,12 +167,12 @@ describe('Market CV masking & branded PDF generation', () => {
   it('formats masked outbound email cleanly and validates policy & Mongoose schemas', () => {
     const masked = maskCandidateForMarket(sampleCandidate, DEFAULT_MASK_POLICY);
     const email = buildCandidateEmailContent({ candidates: [masked] });
-    assert.match(email.text, /Aarav S\./);
+    assert.match(email.text, /Aarav/);
     assert.match(email.text, /EMP-101-EdgeExa-Profile\.pdf/);
-    assert.doesNotMatch(email.text, /Sharma|9876543210|Aarav_Sharma_Original\.pdf|22–28/i);
+    assert.doesNotMatch(email.text, /Sharma|Aarav S\.|9876543210|Aarav_Sharma_Original\.pdf|22–28/i);
     assert.doesNotMatch(email.html, /raw-screenshot\.png|Aarav_Sharma_Original\.pdf|Sharma/i);
 
-    assert.equal(marketMaskPolicySchema.parse({}).nameMode, 'FIRST_INITIAL');
+    assert.equal(marketMaskPolicySchema.parse({}).nameMode, 'FIRST_ONLY');
     assert.equal(marketMaskPolicySchema.parse({}).hideContactInfo, true);
     assert.ok(Candidate.schema.path('contactPhone'));
     assert.ok(Candidate.schema.path('contactEmail'));

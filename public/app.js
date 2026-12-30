@@ -21,7 +21,7 @@
     candidates: [],
     cvViewMode: 'all', // 'all' | 'internal' | 'market'
     marketMaskPolicy: {
-      nameMode: 'FIRST_INITIAL',
+      nameMode: 'FIRST_ONLY',
       hideContactInfo: true,
       hideLocation: false,
       hideWorkShift: false,
@@ -1112,7 +1112,7 @@
 
   function syncMaskPolicyForm(policy) {
     const p = policy || state.marketMaskPolicy || {};
-    $('mask-name-mode').value = p.nameMode || 'FIRST_INITIAL';
+    $('mask-name-mode').value = p.nameMode || 'FIRST_ONLY';
     $('mask-hide-contact').checked = p.hideContactInfo !== false;
     $('mask-hide-location').checked = Boolean(p.hideLocation);
     $('mask-hide-shift').checked = Boolean(p.hideWorkShift);

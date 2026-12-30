@@ -5,7 +5,7 @@
  */
 
 export const DEFAULT_MASK_POLICY = Object.freeze({
-  nameMode: 'FIRST_INITIAL',
+  nameMode: 'FIRST_ONLY',
   hideContactInfo: true,
   hideLocation: false,
   hideWorkShift: false,
@@ -99,7 +99,7 @@ function extractNameTokens(fullName) {
 /**
  * Formats a candidate name safely according to the Market CV masking policy.
  */
-export function maskDisplayName(fullName, candidateId = 'Profile', nameMode = 'FIRST_INITIAL') {
+export function maskDisplayName(fullName, candidateId = 'Profile', nameMode = 'FIRST_ONLY') {
   const safeId = String(candidateId || 'Profile').trim().toUpperCase();
   if (nameMode === 'ID_ONLY') return safeId;
 
