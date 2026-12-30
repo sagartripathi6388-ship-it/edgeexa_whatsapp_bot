@@ -32,6 +32,13 @@ const NAV_BUTTONS = [
   { id: 'end', text: '❌ Exit' },
 ];
 
+const MAIN_MENU_BUTTONS = [
+  { id: '1', text: '🔍 Explore Profiles' },
+  { id: '2', text: '📞 Speak to Rep' },
+  { id: '3', text: '🆘 Help & Support' },
+  { id: 'end', text: '❌ Exit' },
+];
+
 const GROUP_MENU_BUTTONS = [
   { id: '1', text: '📋 Available Profiles' },
   { id: '2', text: '🎯 Specific Requirement' },
@@ -104,10 +111,10 @@ function withNav(text) {
   return clean ? `${clean}\n\n${NAV_FOOTER}` : NAV_FOOTER;
 }
 
-function makePromptReply({ body, text, buttons, config }) {
+function makePromptReply({ body, text, buttons }) {
   const fallbackText = String(text ?? body ?? '').trim();
   const cleanBody = String(body ?? fallbackText).trim();
-  if (config?.isGroupSession && Array.isArray(buttons) && buttons.length > 0) {
+  if (Array.isArray(buttons) && buttons.length > 0) {
     return {
       type: 'reply_buttons',
       text: fallbackText,
@@ -271,16 +278,16 @@ export function formatPlatformLabel(candidates) {
 
 export function buildMainMenuText() {
   return [
-    '👋 Welcome to *EdgeExa*.',
-    'I help you connect with vetted technology profiles aligned to your project goals.',
+    "👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?",
     '',
-    '*How may I assist you today?*',
     '1. 🔍 *Explore Bench Profiles*',
     '2. 📞 *Speak with a Representative*',
     '3. 🆘 *Help & Support*',
-    '',
-    '_Please reply with *1*, *2*, or *3*._',
   ].join('\n');
+}
+
+function buildMainMenuButtonBody() {
+  return "👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?";
 }
 
 export function buildGroupMenuText(customText = '', candidates = []) {
@@ -465,7 +472,13 @@ function buildMenuEntry(config, candidates) {
   }
   return {
     nextSession: { ...emptySession(), state: 'MAIN_MENU' },
-    replies: [{ type: 'text', text: buildMainMenuText() }],
+    replies: [
+      makePromptReply({
+        body: buildMainMenuButtonBody(),
+        text: buildMainMenuText(),
+        buttons: MAIN_MENU_BUTTONS,
+      }),
+    ],
     lead: null,
   };
 }
@@ -756,7 +769,13 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
     ];
   }
   if (state === 'MAIN_MENU') {
-    return [{ type: 'text', text: buildMainMenuText() }];
+    return [
+      makePromptReply({
+        body: buildMainMenuButtonBody(),
+        text: buildMainMenuText(),
+        buttons: MAIN_MENU_BUTTONS,
+      }),
+    ];
   }
   if (state === 'AWAITING_REQUIREMENT') {
     return [
@@ -914,11 +933,13 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
     ];
   }
   if (state === 'AWAITING_SUPPORT_QUERY') {
+    const supportBody = "🆘 Please share your question below, and I'll pass it straight to our team.";
     return [
-      {
-        type: 'text',
-        text: withNav('🆘 Please share your question below, and I\'ll pass it straight to our team.'),
-      },
+      makePromptReply({
+        body: supportBody,
+        text: withNav(supportBody),
+        buttons: NAV_BUTTONS,
+      }),
     ];
   }
 
@@ -1655,7 +1676,13 @@ export function handleBotMessage({ session, text, candidates, config }) {
           state: 'AWAITING_REQUIREMENT',
           navHistory: pushHistory(current, 'AWAITING_REQUIREMENT'),
         },
-        replies: [{ type: 'text', text: buildRequirementPromptText() }],
+        replies: [
+          makePromptReply({
+            body: buildRequirementPromptBody(),
+            text: buildRequirementPromptText(),
+            buttons: NAV_BUTTONS,
+          }),
+        ],
         lead: null,
       };
     }
@@ -1674,6 +1701,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
 
     if (menuChoice === '3' || matchesPositiveKeyword(lower, 'help|support')) {
+      const supportBody = "🆘 Please share your question below, and I'll pass it straight to our team.";
       return {
         nextSession: {
           ...emptySession(),
@@ -1681,30 +1709,33 @@ export function handleBotMessage({ session, text, candidates, config }) {
           navHistory: pushHistory(current, 'AWAITING_SUPPORT_QUERY'),
         },
         replies: [
-          {
-            type: 'text',
-            text: withNav('🆘 Please share your question below, and I\'ll pass it straight to our team.'),
-          },
+          makePromptReply({
+            body: supportBody,
+            text: withNav(supportBody),
+            buttons: NAV_BUTTONS,
+          }),
         ],
         lead: null,
       };
     }
 
     const isIdOnlyAttempt = extractCandidateIds(clean, { allowBareNumbers: true }).length > 0;
+    const retryIntro = isIdOnlyAttempt
+      ? '⚠️ Profile IDs can only be requested after viewing matching profiles. Please choose an option below:'
+      : "⚠️ I didn't catch that option. Please choose an option below:";
     return {
       nextSession: current,
       replies: [
-        {
-          type: 'text',
+        makePromptReply({
+          body: retryIntro,
           text: [
-            isIdOnlyAttempt
-              ? '⚠️ Profile IDs can only be requested after viewing matching profiles. Please choose an option below:'
-              : '⚠️ I didn\'t catch that option. Please reply with:',
+            retryIntro,
             '1. 🔍 *Explore Bench Profiles*',
             '2. 📞 *Speak with a Representative*',
             '3. 🆘 *Help & Support*',
           ].join('\n'),
-        },
+          buttons: MAIN_MENU_BUTTONS,
+        }),
       ],
       lead: null,
     };
@@ -2542,9 +2573,16 @@ export function handleBotMessage({ session, text, candidates, config }) {
   // Help & Support query capture
   if (current.state === 'AWAITING_SUPPORT_QUERY') {
     if (!clean) {
+      const prompt = '🆘 Please type your question so I can assist you.';
       return {
         nextSession: current,
-        replies: [{ type: 'text', text: withNav('🆘 Please type your question so I can assist you.') }],
+        replies: [
+          makePromptReply({
+            body: prompt,
+            text: withNav(prompt),
+            buttons: NAV_BUTTONS,
+          }),
+        ],
         lead: null,
       };
     }

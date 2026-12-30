@@ -189,7 +189,7 @@ describe('flowchart state machine', () => {
     assert.equal(res.replies[0].type, 'full_list_image');
     assert.deepEqual([...res.nextSession.matchedCandidateIds].sort(), ['EMP-101', 'EMP-102', 'EMP-103']);
     assert.equal(res.replies[0].caption, undefined);
-    assert.equal(res.replies[1].type, 'text');
+    assert.equal(res.replies[1].type, 'reply_buttons');
     assert.match(res.replies[1].text, /available \*ServiceNow\* profiles/i);
   });
 

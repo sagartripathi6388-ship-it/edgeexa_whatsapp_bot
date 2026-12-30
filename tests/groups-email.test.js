@@ -861,14 +861,18 @@ describe('renderCandidateListPng', () => {
 });
 
 describe('group interactive buttons, pagination, resume, and template reply parsing', () => {
-  it('emits reply_buttons for all locked group states while keeping DM menus plain text', () => {
+  it('emits reply_buttons for all locked group and DM states', () => {
     const dmWelcome = handleBotMessage({
       session: null,
       text: 'edgeexa',
       candidates,
       config: { ...groupConfig, isGroupSession: false, groupTriggered: false },
     });
-    assert.equal(dmWelcome.replies[0].type, 'text');
+    assert.equal(dmWelcome.replies[0].type, 'reply_buttons');
+    assert.deepEqual(
+      dmWelcome.replies[0].buttons.map((b) => b.id),
+      ['1', '2', '3', 'end'],
+    );
 
     const grpWelcome = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
     assert.equal(grpWelcome.replies[0].type, 'reply_buttons');

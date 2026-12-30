@@ -91,3 +91,58 @@ export async function saveGroupMenuMessage(message) {
 
   return updated.groupMenuMessage || '';
 }
+
+export const dmSettingsSchema = z.object({
+  dmEnabled: z.boolean().default(false),
+  dmSpokespersonId: z.string().trim().nullable().optional(),
+  dmNotifyEmail: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(160)
+    .default('')
+    .refine((val) => val === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val), {
+      message: 'Contact email must be a valid email address',
+    }),
+});
+
+export async function getDmSettings() {
+  if (!getDbStatus().connected) {
+    return { dmEnabled: false, dmSpokespersonId: '', dmNotifyEmail: '' };
+  }
+  try {
+    const doc = await Settings.findOne({ key: 'default' })
+      .select('dmEnabled dmSpokespersonId dmNotifyEmail')
+      .lean();
+    return {
+      dmEnabled: Boolean(doc?.dmEnabled),
+      dmSpokespersonId: doc?.dmSpokespersonId ? String(doc.dmSpokespersonId) : '',
+      dmNotifyEmail: typeof doc?.dmNotifyEmail === 'string' ? doc.dmNotifyEmail : '',
+    };
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Failed to read DM settings from DB; using restricted defaults');
+    return { dmEnabled: false, dmSpokespersonId: '', dmNotifyEmail: '' };
+  }
+}
+
+export async function saveDmSettings({ dmEnabled, dmSpokespersonId = null, dmNotifyEmail = '' }) {
+  const updated = await Settings.findOneAndUpdate(
+    { key: 'default' },
+    {
+      $set: {
+        dmEnabled: Boolean(dmEnabled),
+        dmSpokespersonId: dmSpokespersonId || null,
+        dmNotifyEmail: String(dmNotifyEmail || '').trim().toLowerCase(),
+      },
+    },
+    { upsert: true, returnDocument: 'after', runValidators: true },
+  )
+    .select('dmEnabled dmSpokespersonId dmNotifyEmail')
+    .lean();
+
+  return {
+    dmEnabled: Boolean(updated?.dmEnabled),
+    dmSpokespersonId: updated?.dmSpokespersonId ? String(updated.dmSpokespersonId) : '',
+    dmNotifyEmail: typeof updated?.dmNotifyEmail === 'string' ? updated.dmNotifyEmail : '',
+  };
+}

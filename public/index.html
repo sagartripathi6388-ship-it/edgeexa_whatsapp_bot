@@ -48,7 +48,8 @@
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="whatsapp" type="button">WhatsApp Login (QR)</button>
         <button class="tab" data-tab="candidates" type="button">Employees &amp; CVs</button>
-        <button class="tab" data-tab="groups" type="button">Groups</button>
+        <button class="tab" data-tab="dm-settings" type="button">DM settings</button>
+        <button class="tab" data-tab="groups" type="button">Groups settings</button>
         <button class="tab" data-tab="clients" type="button">Clients</button>
         <button class="tab" data-tab="leads" type="button">Leads &amp; Support</button>
       </nav>
@@ -297,6 +298,134 @@
           <div id="candidates-list" class="candidate-grid"></div>
         </section>
 
+        <!-- TAB: DM SETTINGS -->
+        <section id="tab-dm-settings" class="tab-panel hidden">
+          <div class="section-header">
+            <div>
+              <h2>DM Settings &amp; Access Control</h2>
+              <p class="muted">
+                Control direct-message access for unknown numbers and manage notifications. Members of enabled client groups are automatically scoped to their group(s); multi-group members choose which account they need.
+              </p>
+            </div>
+            <button id="btn-refresh-dm-settings" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+
+          <div class="card" style="margin-bottom: 16px">
+            <div class="card-header">
+              <div>
+                <h3 style="margin: 0">Global DM Access</h3>
+                <p class="muted" style="margin: 4px 0 0">
+                  When OFF, unknown DM numbers never see menus or profiles — their query is emailed to the configured spokesperson / contact email until you approve them below.
+                </p>
+              </div>
+              <span id="dm-mode-pill" class="pill pill-warn">Restricted (Approval Required)</span>
+            </div>
+            <form id="dm-settings-form" novalidate>
+              <label class="checkbox-row" style="margin-bottom: 12px">
+                <input type="checkbox" id="dm-enabled-toggle" />
+                <strong>Turn ON open DM access</strong> (allow any unknown number straight to the menu)
+              </label>
+              <div class="form-grid">
+                <label>
+                  Default Spokesperson (TO for DM requests &amp; emails)
+                  <select id="dm-spokesperson-select" class="select">
+                    <option value="">None (use contact email / representative)</option>
+                  </select>
+                </label>
+                <label>
+                  Fallback / Contact Email (CC if spokesperson set)
+                  <input type="email" id="dm-notify-email" maxlength="160" placeholder="contact@edgeexa.com" />
+                </label>
+              </div>
+              <div id="dm-settings-error" class="alert alert-error hidden" style="margin-top: 8px"></div>
+              <div class="actions-row" style="margin-top: 12px">
+                <button type="submit" id="btn-save-dm-settings" class="btn btn-primary btn-sm">Save DM Settings</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card" style="margin-bottom: 16px">
+            <div class="card-header">
+              <div>
+                <h3 style="margin: 0">DM Access Requests &amp; Allowed Numbers</h3>
+                <p class="muted" style="margin: 4px 0 0">
+                  Approve pending requests, manually allow numbers, or block specific contacts immediately.
+                </p>
+              </div>
+              <div class="actions-row">
+                <select id="dm-access-filter" class="select">
+                  <option value="">All Statuses</option>
+                  <option value="PENDING">Pending</option>
+                  <option value="APPROVED">Approved</option>
+                  <option value="BLOCKED">Blocked</option>
+                </select>
+                <button id="btn-new-dm-access" class="btn btn-primary btn-sm" type="button">+ Allow Number</button>
+              </div>
+            </div>
+
+            <form id="dm-access-form" class="hidden" style="margin: 12px 0; padding-top: 12px; border-top: 1px solid var(--border, #e2e8f0)" novalidate>
+              <input type="hidden" id="dm-access-id" />
+              <div class="form-grid">
+                <label>
+                  WhatsApp Number *
+                  <input type="text" id="dm-access-phone" placeholder="+919876543210" required />
+                </label>
+                <label>
+                  Name (optional)
+                  <input type="text" id="dm-access-name" maxlength="120" placeholder="Contact Name" />
+                </label>
+                <label>
+                  Email (optional)
+                  <input type="email" id="dm-access-email" maxlength="160" placeholder="client@company.com" />
+                </label>
+                <label>
+                  Status
+                  <select id="dm-access-status" class="select">
+                    <option value="APPROVED">Approved</option>
+                    <option value="PENDING">Pending</option>
+                    <option value="BLOCKED">Blocked</option>
+                  </select>
+                </label>
+                <label>
+                  Spokesperson Override (optional)
+                  <select id="dm-access-spokesperson" class="select">
+                    <option value="">Use DM default</option>
+                  </select>
+                </label>
+              </div>
+              <label class="checkbox-row" style="margin-top: 10px">
+                <input type="checkbox" id="dm-access-all-profiles" checked />
+                Allow all active profiles (uncheck to assign specific profiles only)
+              </label>
+              <div id="dm-access-picker-row" class="actions-row hidden" style="margin-top: 8px">
+                <button id="btn-dm-pick-profiles" class="btn btn-ghost btn-sm" type="button">Select Profiles</button>
+                <span id="dm-access-picked-summary" class="muted">0 profiles selected</span>
+              </div>
+              <div id="dm-access-form-error" class="alert alert-error hidden" style="margin-top: 8px"></div>
+              <div class="actions-row" style="margin-top: 10px">
+                <button type="submit" id="btn-save-dm-access" class="btn btn-primary btn-sm">Save Number</button>
+                <button type="button" id="btn-cancel-dm-access" class="btn btn-ghost btn-sm">Cancel</button>
+              </div>
+            </form>
+
+            <div class="table-card" style="margin-top: 12px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>WhatsApp / Name</th>
+                    <th>Status</th>
+                    <th>Last Query</th>
+                    <th>Profile Scope</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="dm-access-tbody"></tbody>
+              </table>
+              <p id="dm-access-empty" class="muted center-pad hidden">No DM access requests or allowed numbers yet.</p>
+            </div>
+          </div>
+        </section>
+
         <!-- TAB 3: GROUPS -->
         <section id="tab-groups" class="tab-panel hidden">
           <div class="section-header">
@@ -510,6 +639,7 @@
                 <option value="HELP_SUPPORT">Help &amp; Support</option>
                 <option value="CONTACT_US">Contact Us</option>
                 <option value="NO_MATCH_REQUIREMENT">No Match Searches</option>
+                <option value="DM_ACCESS_REQUEST">DM Access Requests</option>
               </select>
               <button id="btn-refresh-leads" class="btn btn-ghost btn-sm" type="button">Refresh</button>
             </div>

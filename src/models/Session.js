@@ -16,6 +16,8 @@ export const SESSION_STATES = [
   'AWAITING_EXTRA_EMAILS',
   'AWAITING_SPECIFIC_INSTRUCTIONS',
   'AWAITING_SUPPORT_QUERY',
+  'AWAITING_DM_ACCESS_QUERY',
+  'AWAITING_DM_GROUP_CHOICE',
   'INTAKE_MENU',
   'INTAKE_AWAITING_CV',
   'INTAKE_SNAPSHOT_LOOKUP',
@@ -27,6 +29,7 @@ const sessionSchema = new mongoose.Schema(
     targetJid: { type: String, default: '', trim: true },
     mentionJid: { type: String, default: '', trim: true },
     sourceGroupJid: { type: String, default: '', trim: true },
+    dmGroupOptionJids: { type: [String], default: [] },
     replyMode: { type: String, enum: ['dm', 'group'], default: 'dm' },
     state: { type: String, enum: SESSION_STATES, default: 'NEW' },
     requirement: {

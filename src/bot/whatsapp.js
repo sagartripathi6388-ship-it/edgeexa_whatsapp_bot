@@ -15,9 +15,10 @@ import QRCode from 'qrcode';
 import { getDbStatus } from '../config/db.js';
 import { logger, waLogger } from '../config/logger.js';
 import { formatPhoneDisplay, normalizePhoneDigits } from '../config/phone.js';
-import { getGroupMenuMessage, getRepresentativeContact } from '../config/settings.js';
+import { getDmSettings, getGroupMenuMessage, getRepresentativeContact } from '../config/settings.js';
 import { Candidate } from '../models/Candidate.js';
 import { Client } from '../models/Client.js';
+import { DmAccess } from '../models/DmAccess.js';
 import { GroupConfig } from '../models/GroupConfig.js';
 import { Lead } from '../models/Lead.js';
 import { Session } from '../models/Session.js';
@@ -29,7 +30,20 @@ import { renderCandidateSnapshotPng } from '../services/snapshotImage.js';
 import { formatDuplicateMessage } from '../services/cvDedupe.js';
 import { MAX_CV_BYTES } from '../services/cvExtractor.js';
 import { ingestCvForNewCandidate } from '../services/cvIngest.js';
-import { sendCandidateProfileEmail, sendRequirementEmail } from '../services/mailer.js';
+import {
+  sendCandidateProfileEmail,
+  sendDmAccessRequestEmail,
+  sendRequirementEmail,
+} from '../services/mailer.js';
+import {
+  buildDmAccessQueryPromptReply,
+  buildDmBlockedReply,
+  buildDmGroupChoiceReply,
+  buildDmQuerySubmittedReply,
+  pickDmGroupOption,
+  resolveDmAccess,
+  resolveDmNotifyRecipients,
+} from './dmGate.js';
 import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from './flow.js';
 import {
   INTAKE_STATES,
@@ -585,6 +599,7 @@ export class WhatsAppBotManager {
     this.sessionAbortControllers = new Map();
     this.chatterWarnedAt = new Map();
     this.groupCache = { fetchedAt: 0, groups: [] };
+    this.rawGroupMapCache = { fetchedAt: 0, map: {} };
     this.authBackend = 'file'; // 'mongo' | 'file'
     this.clearMongoAuth = null;
   }
@@ -644,6 +659,7 @@ export class WhatsAppBotManager {
     }
 
     const map = await this.sock.groupFetchAllParticipating();
+    this.rawGroupMapCache = { fetchedAt: now, map: map || {} };
     const groups = Object.values(map || {})
       .filter((g) => g?.id && isGroupJid(g.id))
       .map((g) => ({
@@ -655,6 +671,78 @@ export class WhatsAppBotManager {
 
     this.groupCache = { fetchedAt: now, groups };
     return groups;
+  }
+
+  async findEnabledClientGroupsForPhone(phoneDigits, ownerPhone) {
+    const cleanTarget = normalizePhoneDigits(phoneDigits);
+    if (!cleanTarget || !ownerPhone || this.status !== 'connected' || !this.sock) {
+      return [];
+    }
+    const enabledConfigs = await GroupConfig.find({
+      ownerPhone,
+      mode: { $ne: 'intake' },
+      enabled: true,
+    })
+      .sort({ name: 1 })
+      .lean();
+    if (enabledConfigs.length === 0) {
+      return [];
+    }
+
+    const now = Date.now();
+    let groupMap = this.rawGroupMapCache.map || {};
+    if (
+      Object.keys(groupMap).length === 0 ||
+      now - this.rawGroupMapCache.fetchedAt >= GROUP_CACHE_TTL_MS
+    ) {
+      try {
+        const fetched = await this.sock.groupFetchAllParticipating();
+        groupMap = fetched || {};
+        this.rawGroupMapCache = { fetchedAt: now, map: groupMap };
+      } catch (err) {
+        logger.warn({ err: err.message }, 'Failed to refresh group map for DM membership check');
+      }
+    }
+
+    const matches = [];
+    for (const cfg of enabledConfigs) {
+      let participants = Array.isArray(groupMap[cfg.jid]?.participants)
+        ? groupMap[cfg.jid].participants
+        : null;
+      if (!participants) {
+        try {
+          const meta = await this.sock.groupMetadata(cfg.jid);
+          participants = Array.isArray(meta?.participants) ? meta.participants : [];
+        } catch (err) {
+          logger.debug({ err: err.message, groupJid: cfg.jid }, 'groupMetadata lookup skipped during DM check');
+          continue;
+        }
+      }
+
+      let found = false;
+      for (const p of participants) {
+        const rawId = normalizeBareId(p?.id || '');
+        const altPn = normalizeBareId(p?.phoneNumber || p?.jid || '');
+        const resolvedId = altPn.endsWith('@s.whatsapp.net')
+          ? altPn
+          : await resolveJidWithLidMap(rawId, this.sock);
+        const source = resolvedId.endsWith('@s.whatsapp.net') ? resolvedId : rawId;
+        const digits = normalizePhoneDigits(source.split('@')[0]);
+        if (!digits) continue;
+        if (
+          digits === cleanTarget ||
+          digits.endsWith(cleanTarget) ||
+          cleanTarget.endsWith(digits)
+        ) {
+          found = true;
+          break;
+        }
+      }
+      if (found) {
+        matches.push(cfg);
+      }
+    }
+    return matches;
   }
 
   _trackSentMessage(sentMsg) {
@@ -833,36 +921,27 @@ export class WhatsAppBotManager {
 
           const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
           try {
-            if (inGroup) {
-              const warningBody = `${tagPrefix}⏳ This session will expire in ${warnLabel} due to inactivity. Would you like to extend it?\n_(Select a duration below, or reply with 5–30 minutes.)_`;
-              try {
-                this._trackSentMessage(
-                  await sock.sendMessage(notifyJid, {
-                    replyButtons: {
-                      body: warningBody,
-                      buttons: [
-                        { id: '5', text: '⏱️ +5 min' },
-                        { id: '10', text: '⏱️ +10 min' },
-                        { id: '15', text: '⏱️ +15 min' },
-                        { id: 'end', text: '❌ End Session' },
-                      ],
-                    },
-                    ...(warnMentions ? { mentions: warnMentions } : {}),
-                  }),
-                );
-              } catch (btnErr) {
-                logger.warn(
-                  { err: btnErr.message, jid: notifyJid },
-                  'Expiry warning replyButtons failed; falling back to plain text',
-                );
-                this._trackSentMessage(
-                  await sock.sendMessage(notifyJid, {
-                    text: warningText,
-                    ...(warnMentions ? { mentions: warnMentions } : {}),
-                  }),
-                );
-              }
-            } else {
+            const warningBody = `${tagPrefix}⏳ This session will expire in ${warnLabel} due to inactivity. Would you like to extend it?\n_(Select a duration below, or reply with 5–30 minutes.)_`;
+            try {
+              this._trackSentMessage(
+                await sock.sendMessage(notifyJid, {
+                  replyButtons: {
+                    body: warningBody,
+                    buttons: [
+                      { id: '5', text: '⏱️ +5 min' },
+                      { id: '10', text: '⏱️ +10 min' },
+                      { id: '15', text: '⏱️ +15 min' },
+                      { id: 'end', text: '❌ End Session' },
+                    ],
+                  },
+                  ...(warnMentions ? { mentions: warnMentions } : {}),
+                }),
+              );
+            } catch (btnErr) {
+              logger.warn(
+                { err: btnErr.message, jid: notifyJid },
+                'Expiry warning replyButtons failed; falling back to plain text',
+              );
               this._trackSentMessage(
                 await sock.sendMessage(notifyJid, {
                   text: warningText,
@@ -923,6 +1002,7 @@ export class WhatsAppBotManager {
                 targetJid: '',
                 mentionJid: '',
                 sourceGroupJid: '',
+                dmGroupOptionJids: [],
                 replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
@@ -2058,19 +2138,346 @@ export class WhatsAppBotManager {
         }
       }
 
-      // If a DM reply continues a session that started inside a group (replyMode='dm'),
-      // preserve that group's employee filter, menu text, and CC emails across the whole flow.
+      // If a DM reply continues a session that started inside a group (replyMode='dm')
+      // or a user chose a group in AWAITING_DM_GROUP_CHOICE, preserve that group's scope.
+      const phoneDigits = normalizePhoneDigits(phone);
       let effectiveGroupConfig = groupConfig;
-      if (!fromGroup && activeSession?.sourceGroupJid && ownerPhone) {
-        effectiveGroupConfig = await GroupConfig.findOne({
-          ownerPhone,
-          jid: activeSession.sourceGroupJid,
-        }).lean();
+      let dmScopeOverride = null;
+      let dmDefaultSpokespersonId = null;
+      let dmGroupEntryTrigger = explicitlyTriggeredInGroup;
+      let effectiveActiveSession = activeSession;
+      let effectiveInputText = text;
+
+      if (!fromGroup) {
+        const [dmSettings, dmAccessDoc, repForDm] = await Promise.all([
+          getDmSettings(),
+          phoneDigits ? DmAccess.findOne({ phoneDigits }).lean() : Promise.resolve(null),
+          getRepresentativeContact(this.config.rep),
+        ]);
+        dmDefaultSpokespersonId = dmSettings.dmSpokespersonId || null;
+
+        // Explicit admin block always takes effect immediately, even mid-session.
+        if (dmAccessDoc?.status === 'BLOCKED') {
+          if (existingSession) {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: 'NEW',
+                  targetJid: '',
+                  mentionJid: '',
+                  sourceGroupJid: '',
+                  dmGroupOptionJids: [],
+                  replyMode: 'dm',
+                  requirement: EMPTY_REQUIREMENT,
+                  matchedCandidateIds: [],
+                  snapshotPage: 0,
+                  selectedCandidateIds: [],
+                  emailTargetIds: [],
+                  includeInterviewSlots: false,
+                  preferredInterviewSlot: '',
+                  wantsCalendarInvite: null,
+                  extraEmails: [],
+                  savedEmail: '',
+                  navHistory: [],
+                  warnedAt: null,
+                  expiresAt: new Date(now),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+          }
+          if (activeSession || matchesWakeWord(text, this.config.wakeWords)) {
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [buildDmBlockedReply()],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+          }
+          return;
+        }
+
+        // Edge Case 1 continuation: unknown DM user replying with their access query.
+        if (activeSession?.state === 'AWAITING_DM_ACCESS_QUERY') {
+          const isAbort =
+            parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose: true })
+              ?.action === 'close';
+          await Session.findOneAndUpdate(
+            { jid: sessionKey },
+            {
+              $set: {
+                state: 'NEW',
+                targetJid: '',
+                mentionJid: '',
+                sourceGroupJid: '',
+                dmGroupOptionJids: [],
+                warnedAt: null,
+                expiresAt: new Date(now),
+                cleanupAt: new Date(now + cleanupMs),
+              },
+            },
+          );
+          if (isAbort) {
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [
+                {
+                  type: 'text',
+                  text: `🙏 _Thank you for connecting with *EdgeExa*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
+                },
+              ],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          const cleanQuery = String(text || '').trim().slice(0, 1000);
+          if (phoneDigits) {
+            await DmAccess.findOneAndUpdate(
+              { phoneDigits },
+              {
+                $set: {
+                  phoneDigits,
+                  phone: formatPhoneDisplay(phoneDigits),
+                  lastQuery: cleanQuery,
+                  ...(pushName && !dmAccessDoc?.name ? { name: pushName } : {}),
+                },
+                $setOnInsert: {
+                  status: 'PENDING',
+                  showAllCandidates: true,
+                },
+              },
+              { upsert: true },
+            );
+          }
+
+          const spDoc = dmSettings.dmSpokespersonId
+            ? await Spokesperson.findOne({ _id: dmSettings.dmSpokespersonId, active: true }).lean()
+            : null;
+          const notify = resolveDmNotifyRecipients({
+            spokespersonEmail: spDoc?.email || '',
+            dmNotifyEmail: dmSettings.dmNotifyEmail || '',
+            repEmail: repForDm?.email || '',
+          });
+          const mailResult = await sendDmAccessRequestEmail({
+            to: notify.to,
+            ccEmails: notify.ccEmails,
+            requesterPhone: phone,
+            requesterName: pushName,
+            queryText: cleanQuery,
+          });
+          await Lead.create({
+            type: 'DM_ACCESS_REQUEST',
+            phone,
+            jid: senderJid,
+            pushName,
+            email: '',
+            toEmails: mailResult.toEmails || (notify.to ? [notify.to] : []),
+            ccEmails: mailResult.ccEmails || notify.ccEmails,
+            spokespersonId: spDoc?._id || null,
+            spokespersonEmail: spDoc?.email || '',
+            emailStatus: mailResult.status,
+            requirement: EMPTY_REQUIREMENT,
+            candidateIds: [],
+            queryText: cleanQuery.slice(0, 2000),
+            status: 'NEW',
+          });
+          await this._sendReplies({
+            sock,
+            targetJid: targetReplyJid,
+            replies: [buildDmQuerySubmittedReply()],
+            quotedMsg: null,
+            mentionJid: null,
+            candidates: [],
+          });
+          return;
+        }
+
+        // Edge Case 2 continuation: multi-group member picking which client group they mean.
+        if (activeSession?.state === 'AWAITING_DM_GROUP_CHOICE') {
+          const isAbort =
+            parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose: true })
+              ?.action === 'close';
+          if (isAbort) {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: 'NEW',
+                  targetJid: '',
+                  mentionJid: '',
+                  sourceGroupJid: '',
+                  dmGroupOptionJids: [],
+                  warnedAt: null,
+                  expiresAt: new Date(now),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [
+                {
+                  type: 'text',
+                  text: `🙏 _Thank you for connecting with *EdgeExa*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
+                },
+              ],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          const optionJids = Array.isArray(activeSession.dmGroupOptionJids)
+            ? activeSession.dmGroupOptionJids
+            : [];
+          const optionDocs =
+            ownerPhone && optionJids.length > 0
+              ? await GroupConfig.find({
+                  ownerPhone,
+                  jid: { $in: optionJids },
+                  mode: { $ne: 'intake' },
+                  enabled: true,
+                }).lean()
+              : [];
+          const docMap = new Map(optionDocs.map((d) => [d.jid, d]));
+          const orderedOptions = optionJids.map((jid) => docMap.get(jid)).filter(Boolean);
+          const chosen = pickDmGroupOption(text, orderedOptions);
+          if (!chosen) {
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [buildDmGroupChoiceReply({ groups: orderedOptions, isRetry: true })],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          effectiveGroupConfig = chosen;
+          dmGroupEntryTrigger = true;
+          effectiveActiveSession = null;
+          effectiveInputText = '';
+        } else if (activeSession?.sourceGroupJid && ownerPhone) {
+          effectiveGroupConfig = await GroupConfig.findOne({
+            ownerPhone,
+            jid: activeSession.sourceGroupJid,
+            mode: { $ne: 'intake' },
+          }).lean();
+        } else if (!activeSession) {
+          // Only trigger DM access gate when the sender uses a wake word (ignores casual personal chats).
+          if (!matchesWakeWord(text, this.config.wakeWords)) {
+            return;
+          }
+          const matchingGroups = ownerPhone
+            ? await this.findEnabledClientGroupsForPhone(phoneDigits, ownerPhone)
+            : [];
+          const access = resolveDmAccess({
+            dmEnabled: dmSettings.dmEnabled,
+            dmAccessDoc,
+            matchingGroups,
+          });
+          if (access.mode === 'blocked') {
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [buildDmBlockedReply()],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+          if (access.mode === 'query_gate') {
+            if (!access.alreadyPending) {
+              await Session.findOneAndUpdate(
+                { jid: sessionKey },
+                {
+                  $set: {
+                    state: 'AWAITING_DM_ACCESS_QUERY',
+                    targetJid: targetReplyJid,
+                    mentionJid: '',
+                    sourceGroupJid: '',
+                    dmGroupOptionJids: [],
+                    replyMode: 'dm',
+                    warnedAt: null,
+                    expiresAt: new Date(now + timeoutMs),
+                    cleanupAt: new Date(now + cleanupMs),
+                  },
+                },
+                { upsert: true },
+              );
+            }
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [buildDmAccessQueryPromptReply({ alreadyPending: access.alreadyPending })],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+          if (access.mode === 'group_select') {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: 'AWAITING_DM_GROUP_CHOICE',
+                  targetJid: targetReplyJid,
+                  mentionJid: '',
+                  sourceGroupJid: '',
+                  dmGroupOptionJids: access.groups.slice(0, 9).map((g) => g.jid),
+                  replyMode: 'dm',
+                  warnedAt: null,
+                  expiresAt: new Date(now + timeoutMs),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+              { upsert: true },
+            );
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [buildDmGroupChoiceReply({ groups: access.groups })],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+          if (access.mode === 'group_scoped') {
+            effectiveGroupConfig = access.groupConfig;
+            dmGroupEntryTrigger = true;
+          } else if (access.mode === 'approved') {
+            dmScopeOverride = {
+              showAllCandidates: access.dmAccessDoc.showAllCandidates !== false,
+              assignedCandidateIds: access.dmAccessDoc.assignedCandidateIds || [],
+              spokespersonId: access.dmAccessDoc.spokespersonId || dmDefaultSpokespersonId,
+              ccEmails: access.dmAccessDoc.ccEmails || [],
+            };
+          }
+        } else if (dmAccessDoc?.status === 'APPROVED') {
+          dmScopeOverride = {
+            showAllCandidates: dmAccessDoc.showAllCandidates !== false,
+            assignedCandidateIds: dmAccessDoc.assignedCandidateIds || [],
+            spokespersonId: dmAccessDoc.spokespersonId || dmDefaultSpokespersonId,
+            ccEmails: dmAccessDoc.ccEmails || [],
+          };
+        }
       }
 
-      const phoneDigits = normalizePhoneDigits(phone);
       const [candidates, rep, groupMenuMessage, savedClient] = await Promise.all([
-        getScopedCandidates(effectiveGroupConfig),
+        getScopedCandidates(effectiveGroupConfig || dmScopeOverride),
         getRepresentativeContact(this.config.rep),
         effectiveGroupConfig ? getGroupMenuMessage() : Promise.resolve(''),
         phoneDigits
@@ -2087,8 +2494,8 @@ export class WhatsAppBotManager {
         extendSessionMinutes,
         preserveWarning,
       } = handleBotMessage({
-        session: activeSession,
-        text,
+        session: effectiveActiveSession,
+        text: effectiveInputText,
         candidates,
         config: {
           rep,
@@ -2096,7 +2503,7 @@ export class WhatsAppBotManager {
           showNameInSummary: this.config.showNameInSummary,
           maxProfilesPerSearch: this.config.maxProfilesPerSearch,
           savedClientEmail: savedClient?.email || '',
-          groupTriggered: explicitlyTriggeredInGroup,
+          groupTriggered: dmGroupEntryTrigger,
           isGroupSession: Boolean(effectiveGroupConfig),
           groupName: effectiveGroupConfig?.name || '',
           groupMenuMessage,
@@ -2154,6 +2561,7 @@ export class WhatsAppBotManager {
                 targetJid: '',
                 mentionJid: '',
                 sourceGroupJid: '',
+                dmGroupOptionJids: [],
                 replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
@@ -2182,6 +2590,7 @@ export class WhatsAppBotManager {
               targetJid: targetReplyJid,
               mentionJid: activeMentionJid,
               sourceGroupJid,
+              dmGroupOptionJids: [],
               replyMode: finalReplyMode,
               requirement: nextSession.requirement,
               matchedCandidateIds: nextSession.matchedCandidateIds,
@@ -2289,10 +2698,17 @@ export class WhatsAppBotManager {
 
         const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
           ? effectiveGroupConfig.ccEmails
-          : [];
-        const spokesperson = effectiveGroupConfig?.spokespersonId
+          : Array.isArray(dmScopeOverride?.ccEmails)
+            ? dmScopeOverride.ccEmails
+            : [];
+        const resolvedSpokespersonId =
+          effectiveGroupConfig?.spokespersonId ||
+          dmScopeOverride?.spokespersonId ||
+          dmDefaultSpokespersonId ||
+          null;
+        const spokesperson = resolvedSpokespersonId
           ? await Spokesperson.findOne({
-              _id: effectiveGroupConfig.spokespersonId,
+              _id: resolvedSpokespersonId,
               active: true,
             }).lean()
           : null;

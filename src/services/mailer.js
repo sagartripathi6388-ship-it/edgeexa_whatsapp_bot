@@ -721,3 +721,113 @@ export async function sendCandidateProfileEmail({
     logLabel: 'Sent candidate email',
   });
 }
+
+/**
+ * Builds email content notifying the spokesperson / admin when an unknown WhatsApp DM
+ * number submits a query requesting access.
+ */
+export function buildDmAccessRequestEmailContent({
+  requesterPhone = '',
+  requesterName = '',
+  queryText = '',
+  logoUrl = EDGEEXA_LOGO_URL,
+}) {
+  const cleanPhone = String(requesterPhone || '').trim();
+  const cleanName = String(requesterName || '').trim();
+  const cleanQuery = String(queryText || '').trim();
+  const subjectSuffix = sanitizeHeaderValue(cleanName || cleanPhone || 'Unknown User', 80);
+  const subject = `EdgeExa DM Access Request: ${subjectSuffix}`;
+
+  const text = [
+    'EdgeExa — Swiftly. Rightly.',
+    '',
+    'Hello,',
+    '',
+    'An unknown WhatsApp number has contacted the bot in DM and requested access.',
+    'Review this request in the Admin Panel under "DM settings" to approve or block access.',
+    '',
+    '--- Requester Details ---',
+    `WhatsApp: ${cleanPhone || 'Unknown'}`,
+    ...(cleanName ? [`Name: ${cleanName}`] : []),
+    '',
+    '--- Query / Message ---',
+    cleanQuery || '(No message provided)',
+    '',
+    'Best regards,',
+    'EdgeExa Bot',
+  ].join('\n');
+
+  const safeLogoUrl = isSafeHttpsUrl(logoUrl) ? logoUrl : '';
+  const headerLogoCell = safeLogoUrl
+    ? `<td width="82" valign="middle" style="padding-right:14px;"><img src="${escapeHtml(safeLogoUrl)}" alt="EdgeExa" width="70" height="67" style="display:block;border:0;outline:none;text-decoration:none;" /></td>`
+    : '';
+
+  const html = `
+    <div style="background:#f7f7f5;padding:20px 12px;font-family:Arial,Helvetica,sans-serif;color:#212121;">
+      <div style="max-width:660px;margin:0 auto;background:#ffffff;border:1px solid #e2e2dc;border-radius:12px;overflow:hidden;">
+        <div style="height:6px;background:#212121;"></div>
+        <div style="height:4px;background:#ffe320;"></div>
+        <div style="padding:20px 24px 16px;border-bottom:1px solid #e2e2dc;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+            <tr>
+              ${headerLogoCell}
+              <td valign="middle" style="border-left:4px solid #ffe320;padding-left:14px;">
+                <h2 style="margin:0;font-size:22px;color:#212121;line-height:1.25;">New DM Access Request</h2>
+                <p style="margin:4px 0 0;font-size:13px;color:#616161;">EdgeExa &bull; Swiftly. Rightly.</p>
+              </td>
+            </tr>
+          </table>
+        </div>
+        <div style="padding:18px 24px 8px;">
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">An unknown WhatsApp number contacted the bot in DM. No menu or profiles were shared.</p>
+          <div style="border:1px solid #e2e2dc;border-radius:10px;padding:14px 18px;margin:14px 0;background:#fafaf8;">
+            <p style="margin:4px 0;font-size:13px;color:#333333;"><strong>WhatsApp:</strong> ${escapeHtml(cleanPhone || 'Unknown')}</p>
+            ${cleanName ? `<p style="margin:4px 0;font-size:13px;color:#333333;"><strong>Name:</strong> ${escapeHtml(cleanName)}</p>` : ''}
+          </div>
+          <div style="border-left:4px solid #ffe320;background:#fff8cc;padding:12px 16px;border-radius:6px;margin:16px 0;">
+            <h3 style="margin:0 0 6px;color:#212121;font-size:14px;">Query / Message</h3>
+            <p style="margin:0;white-space:pre-line;color:#212121;font-size:14px;line-height:1.5;">${escapeHtml(cleanQuery || '(No message provided)')}</p>
+          </div>
+          <p style="margin:12px 0 18px;font-size:13px;color:#4a4a4a;">Open <strong>DM settings</strong> in the Admin Panel to approve or block this number.</p>
+        </div>
+        <div style="background:#212121;padding:12px 24px;text-align:center;">
+          <span style="color:#ffe320;font-weight:700;font-size:13px;">EdgeExa</span>
+          <span style="color:#d4d4ce;font-size:12px;"> &nbsp;&bull;&nbsp; Swiftly. Rightly.</span>
+        </div>
+      </div>
+    </div>`;
+
+  return { subject, text, html };
+}
+
+export async function sendDmAccessRequestEmail({
+  to,
+  ccEmails = [],
+  requesterPhone = '',
+  requesterName = '',
+  queryText = '',
+}) {
+  if (!isMailerConfigured()) {
+    return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
+  }
+  const cleanTo = String(to || '').trim().toLowerCase();
+  if (!isValidEmail(cleanTo)) {
+    return { status: 'FAILED', error: 'No valid DM notification email configured', toEmails: [], ccEmails: [] };
+  }
+  const routed = {
+    to: cleanTo,
+    cc: sanitizeEmailList(ccEmails).filter((e) => e !== cleanTo),
+  };
+  const { subject, text, html } = buildDmAccessRequestEmailContent({
+    requesterPhone,
+    requesterName,
+    queryText,
+  });
+  return sendPreparedEmail({
+    routed,
+    subject,
+    text,
+    html,
+    logLabel: 'Sent DM access request email',
+  });
+}

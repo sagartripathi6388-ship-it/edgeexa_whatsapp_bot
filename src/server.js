@@ -10,6 +10,7 @@ import { checkSameOrigin, requireAuth } from './middleware/auth.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createCandidatesRouter } from './routes/candidates.js';
 import { createClientsRouter } from './routes/clients.js';
+import { createDmSettingsRouter } from './routes/dmSettings.js';
 import { createGroupsRouter } from './routes/groups.js';
 import { createLeadsRouter } from './routes/leads.js';
 import { createSpokespeopleRouter } from './routes/spokespeople.js';
@@ -92,6 +93,7 @@ async function bootstrap() {
   app.use('/api/whatsapp', authGate, createWhatsAppRouter(botManager, config));
   app.use('/api/candidates', authGate, createCandidatesRouter(config));
   app.use('/api/clients', authGate, createClientsRouter());
+  app.use('/api/dm-settings', authGate, createDmSettingsRouter());
   app.use('/api/groups', authGate, createGroupsRouter(botManager));
   app.use('/api/spokespeople', authGate, createSpokespeopleRouter(botManager));
   app.use('/api/leads', authGate, createLeadsRouter());

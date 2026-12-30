@@ -21,6 +21,9 @@
     candidates: [],
     groups: [],
     spokespeople: [],
+    dmSettings: { dmEnabled: false, dmSpokespersonId: '', dmNotifyEmail: '' },
+    dmAccessList: [],
+    dmAssignedIds: [],
     currentRep: null,
     expandedGroups: new Set(),
     hrIntakeExpanded: false,
@@ -2208,6 +2211,7 @@
       }
       if (lead.ccEmails?.length) detailParts.push(`CC: ${lead.ccEmails.join(', ')}`);
       if (lead.queryText) detailParts.push(`Query: ${lead.queryText}`);
+      if (lead.notes) detailParts.push(`Notes: ${lead.notes}`);
       if (lead.requirement?.platform) {
         detailParts.push(`Platform: ${lead.requirement.platform}`);
       }
@@ -2254,6 +2258,179 @@
     }
   }
 
+  function populateSpokespersonSelect(selectEl, spokespeople, selectedId, emptyLabel) {
+    selectEl.textContent = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = emptyLabel;
+    selectEl.appendChild(noneOpt);
+    for (const sp of spokespeople || []) {
+      const opt = document.createElement('option');
+      opt.value = String(sp._id);
+      opt.textContent = `${sp.name} (${sp.email})${sp.active === false ? ' [Inactive]' : ''}`;
+      if (selectedId && String(sp._id) === String(selectedId)) opt.selected = true;
+      selectEl.appendChild(opt);
+    }
+  }
+
+  function updateDmScopePickerUi() {
+    const showAll = $('dm-access-all-profiles').checked;
+    $('dm-access-picker-row').classList.toggle('hidden', showAll);
+    $('dm-access-picked-summary').textContent = `${state.dmAssignedIds.length} profile${state.dmAssignedIds.length === 1 ? '' : 's'} selected`;
+  }
+
+  function openDmAccessForm(entry = null) {
+    $('dm-access-form-error').classList.add('hidden');
+    $('dm-access-form').reset();
+    $('dm-access-id').value = entry?._id || '';
+    $('dm-access-phone').value = entry?.phone || '';
+    $('dm-access-phone').disabled = Boolean(entry?._id);
+    $('dm-access-name').value = entry?.name || '';
+    $('dm-access-email').value = entry?.email || '';
+    $('dm-access-status').value = entry?.status || 'APPROVED';
+    $('dm-access-all-profiles').checked = entry ? entry.showAllCandidates !== false : true;
+    state.dmAssignedIds = Array.isArray(entry?.assignedCandidateIds) ? [...entry.assignedCandidateIds] : [];
+    populateSpokespersonSelect(
+      $('dm-access-spokesperson'),
+      state.spokespeople,
+      entry?.spokespersonId || '',
+      'Use DM default',
+    );
+    updateDmScopePickerUi();
+    $('dm-access-form').classList.remove('hidden');
+  }
+
+  async function refreshDmSettings() {
+    const tbody = $('dm-access-tbody');
+    const emptyMsg = $('dm-access-empty');
+    const statusFilter = $('dm-access-filter').value;
+    const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
+
+    let data;
+    try {
+      data = await api(`/api/dm-settings${qs}`);
+    } catch (err) {
+      tbody.textContent = '';
+      emptyMsg.textContent = err.message;
+      emptyMsg.classList.remove('hidden');
+      return;
+    }
+
+    state.dmSettings = data.settings || { dmEnabled: false, dmSpokespersonId: '', dmNotifyEmail: '' };
+    state.spokespeople = data.spokespeople || state.spokespeople || [];
+    state.dmAccessList = data.accessList || [];
+
+    $('dm-enabled-toggle').checked = Boolean(state.dmSettings.dmEnabled);
+    $('dm-notify-email').value = state.dmSettings.dmNotifyEmail || '';
+    populateSpokespersonSelect(
+      $('dm-spokesperson-select'),
+      state.spokespeople,
+      state.dmSettings.dmSpokespersonId || '',
+      'None (use contact email / representative)',
+    );
+    setPill(
+      $('dm-mode-pill'),
+      state.dmSettings.dmEnabled ? 'Open DM Access' : 'Restricted (Approval Required)',
+      state.dmSettings.dmEnabled ? 'pill-ok' : 'pill-warn',
+    );
+
+    tbody.textContent = '';
+    if (state.dmAccessList.length === 0) {
+      emptyMsg.textContent = 'No DM access requests or allowed numbers yet.';
+      emptyMsg.classList.remove('hidden');
+      return;
+    }
+    emptyMsg.classList.add('hidden');
+
+    for (const entry of state.dmAccessList) {
+      const tr = document.createElement('tr');
+      const whoTd = document.createElement('td');
+      whoTd.appendChild(el('div', '', entry.phone || '—'));
+      if (entry.name) whoTd.appendChild(el('div', 'muted', entry.name));
+      if (entry.email) whoTd.appendChild(el('div', 'muted', entry.email));
+      tr.appendChild(whoTd);
+
+      const statusTd = document.createElement('td');
+      const pillClass =
+        entry.status === 'APPROVED'
+          ? 'pill-ok'
+          : entry.status === 'BLOCKED'
+            ? 'pill-err'
+            : 'pill-warn';
+      statusTd.appendChild(el('span', `pill ${pillClass}`, entry.status));
+      tr.appendChild(statusTd);
+
+      tr.appendChild(el('td', 'muted', entry.lastQuery || '—'));
+
+      const scopeText =
+        entry.showAllCandidates === false
+          ? `Selected (${(entry.assignedCandidateIds || []).length})${entry.spokespersonName ? ` • ${entry.spokespersonName}` : ''}`
+          : `All Profiles${entry.spokespersonName ? ` • ${entry.spokespersonName}` : ''}`;
+      tr.appendChild(el('td', '', scopeText));
+
+      const actTd = document.createElement('td');
+      const wrap = el('div', 'actions-row');
+      if (entry.status !== 'APPROVED') {
+        const approveBtn = el('button', 'btn btn-primary btn-sm', 'Approve');
+        approveBtn.type = 'button';
+        approveBtn.addEventListener('click', async () => {
+          try {
+            await api(`/api/dm-settings/access/${encodeURIComponent(entry._id)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: 'APPROVED' }),
+            });
+            showToast(`Approved DM access for ${entry.phone}`);
+            await refreshDmSettings();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        wrap.appendChild(approveBtn);
+      }
+      if (entry.status !== 'BLOCKED') {
+        const blockBtn = el('button', 'btn btn-danger btn-sm', 'Block');
+        blockBtn.type = 'button';
+        blockBtn.addEventListener('click', async () => {
+          try {
+            await api(`/api/dm-settings/access/${encodeURIComponent(entry._id)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: 'BLOCKED' }),
+            });
+            showToast(`Blocked DM access for ${entry.phone}`);
+            await refreshDmSettings();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        wrap.appendChild(blockBtn);
+      }
+      const editBtn = el('button', 'btn btn-ghost btn-sm', 'Edit');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => openDmAccessForm(entry));
+      wrap.appendChild(editBtn);
+
+      const delBtn = el('button', 'btn btn-ghost btn-sm', 'Delete');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`Remove ${entry.phone} from DM access list?`)) return;
+        try {
+          await api(`/api/dm-settings/access/${encodeURIComponent(entry._id)}`, { method: 'DELETE' });
+          showToast('Removed DM access entry');
+          await refreshDmSettings();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+      wrap.appendChild(delBtn);
+
+      actTd.appendChild(wrap);
+      tr.appendChild(actTd);
+      tbody.appendChild(tr);
+    }
+  }
+
   function wireEvents() {
     $('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -2289,6 +2466,7 @@
           panel.classList.toggle('hidden', panel.id !== `tab-${target}`);
         }
         if (target === 'candidates') refreshCandidates().catch(() => {});
+        if (target === 'dm-settings') refreshDmSettings().catch(() => {});
         if (target === 'groups') refreshGroups({ force: false }).catch(() => {});
         if (target === 'clients') refreshClients().catch(() => {});
         if (target === 'leads') refreshLeads().catch(() => {});
@@ -2705,6 +2883,92 @@
     });
     $('lead-filter-type').addEventListener('change', () => refreshLeads().catch(() => {}));
     $('btn-refresh-leads').addEventListener('click', () => refreshLeads().catch(() => {}));
+
+    $('btn-refresh-dm-settings').addEventListener('click', () => refreshDmSettings().catch(() => {}));
+    $('dm-access-filter').addEventListener('change', () => refreshDmSettings().catch(() => {}));
+    $('dm-settings-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('dm-settings-error').classList.add('hidden');
+      const btn = $('btn-save-dm-settings');
+      btn.disabled = true;
+      try {
+        await api('/api/dm-settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dmEnabled: $('dm-enabled-toggle').checked,
+            dmSpokespersonId: $('dm-spokesperson-select').value || null,
+            dmNotifyEmail: $('dm-notify-email').value.trim(),
+          }),
+        });
+        showToast('DM settings saved');
+        await refreshDmSettings();
+      } catch (err) {
+        $('dm-settings-error').textContent = err.message;
+        $('dm-settings-error').classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('btn-new-dm-access').addEventListener('click', () => openDmAccessForm(null));
+    $('btn-cancel-dm-access').addEventListener('click', () => $('dm-access-form').classList.add('hidden'));
+    $('dm-access-all-profiles').addEventListener('change', updateDmScopePickerUi);
+    $('btn-dm-pick-profiles').addEventListener('click', () => {
+      openEmployeePicker({
+        groupName: $('dm-access-phone').value.trim() || 'DM User',
+        initialIds: state.dmAssignedIds,
+        onApply: (ids) => {
+          state.dmAssignedIds = ids;
+          updateDmScopePickerUi();
+        },
+      });
+    });
+    $('dm-access-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('dm-access-form-error').classList.add('hidden');
+      const btn = $('btn-save-dm-access');
+      btn.disabled = true;
+      try {
+        const entryId = $('dm-access-id').value.trim();
+        const showAll = $('dm-access-all-profiles').checked;
+        if (!showAll && state.dmAssignedIds.length === 0) {
+          throw new Error('Select at least 1 profile, or check "Allow all active profiles".');
+        }
+        const payload = {
+          name: $('dm-access-name').value.trim(),
+          email: $('dm-access-email').value.trim(),
+          status: $('dm-access-status').value,
+          showAllCandidates: showAll,
+          assignedCandidateIds: showAll ? [] : state.dmAssignedIds,
+          spokespersonId: $('dm-access-spokesperson').value || null,
+        };
+        if (entryId) {
+          await api(`/api/dm-settings/access/${encodeURIComponent(entryId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          showToast('DM access updated');
+        } else {
+          await api('/api/dm-settings/access', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...payload,
+              phone: $('dm-access-phone').value.trim(),
+            }),
+          });
+          showToast('DM number saved');
+        }
+        $('dm-access-form').classList.add('hidden');
+        await refreshDmSettings();
+      } catch (err) {
+        $('dm-access-form-error').textContent = err.message;
+        $('dm-access-form-error').classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    });
   }
 
   async function init() {
