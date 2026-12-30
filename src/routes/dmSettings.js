@@ -115,7 +115,6 @@ export function createDmSettingsRouter() {
     try {
       const dmSpokespersonId = await resolveOptionalSpokespersonId(parsed.data.dmSpokespersonId);
       const saved = await saveDmSettings({
-        dmEnabled: parsed.data.dmEnabled,
         dmSpokespersonId,
         dmNotifyEmail: parsed.data.dmNotifyEmail,
       });

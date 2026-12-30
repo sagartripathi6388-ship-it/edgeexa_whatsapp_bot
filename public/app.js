@@ -19,9 +19,19 @@
     },
     recentlyCreatedIds: new Set(),
     candidates: [],
+    cvViewMode: 'all', // 'all' | 'internal' | 'market'
+    marketMaskPolicy: {
+      nameMode: 'FIRST_INITIAL',
+      hideContactInfo: true,
+      hideLocation: false,
+      hideWorkShift: false,
+      hideClientLocation: true,
+      hideSalaryRange: true,
+      hideOriginalFilename: true,
+    },
     groups: [],
     spokespeople: [],
-    dmSettings: { dmEnabled: false, dmSpokespersonId: '', dmNotifyEmail: '' },
+    dmSettings: { dmSpokespersonId: '', dmNotifyEmail: '' },
     dmAccessList: [],
     dmAssignedIds: [],
     currentRep: null,
@@ -344,11 +354,15 @@
       $('cand-location').value = candidate.location || '';
       $('cand-shift').value = candidate.workShift || '';
       $('cand-salary-range').value = candidate.salaryRange || '';
+      $('cand-contact-phone').value = candidate.contactPhone || '';
+      $('cand-contact-email').value = candidate.contactEmail || '';
+      $('cand-linkedin-url').value = candidate.linkedinUrl || '';
       $('cand-certs').value = (candidate.certifications || []).join(', ');
       $('cand-role-tags').value = (candidate.roleTags || []).join(', ');
       $('cand-summary').value = candidate.summary || '';
       $('cand-image-url').value = candidate.cvImageUrl || '';
       $('cand-pdf-url').value = candidate.cvPdfUrl || '';
+      $('cand-masked-pdf-url').value = candidate.maskedCvPdfUrl || '';
       $('cand-active').checked = candidate.active !== false;
       $('cand-cv-hash').value = candidate.cvFileHash || '';
       $('cand-review-status').value = candidate.reviewStatus || 'APPROVED';
@@ -361,10 +375,17 @@
 
       if (candidate.cvPdfUrl) {
         const fmt = isDocxCandidate(candidate) ? 'DOCX' : 'PDF';
-        $('cand-pdf-note').textContent = `Current ${fmt} CV: ${candidate.cvPdfFilename || candidate.cvPdfUrl}`;
+        $('cand-pdf-note').textContent = `Current Internal ${fmt} CV: ${candidate.cvPdfFilename || candidate.cvPdfUrl}`;
         $('cand-pdf-note').classList.remove('hidden');
       } else {
         $('cand-pdf-note').classList.add('hidden');
+      }
+      if (candidate.maskedCvPdfUrl) {
+        $('cand-masked-pdf-note').textContent = `Current Custom Masked CV: ${candidate.maskedCvPdfFilename || candidate.maskedCvPdfUrl}`;
+        $('cand-masked-pdf-note').classList.remove('hidden');
+      } else {
+        $('cand-masked-pdf-note').textContent = 'No custom Masked CV uploaded — bot auto-generates a branded zero-PII PDF for Market clients.';
+        $('cand-masked-pdf-note').classList.remove('hidden');
       }
 
       if (candidate.cvImageUrl) {
@@ -383,6 +404,7 @@
       $('cand-active').checked = true;
       $('cand-preview-wrap').classList.add('hidden');
       $('cand-pdf-note').classList.add('hidden');
+      $('cand-masked-pdf-note').classList.add('hidden');
       api('/api/candidates/next-id')
         .then((d) => {
           if (!$('cand-db-id').value && !$('cand-id').value && d.nextCandidateId) {
@@ -1088,11 +1110,46 @@
     }
   }
 
+  function syncMaskPolicyForm(policy) {
+    const p = policy || state.marketMaskPolicy || {};
+    $('mask-name-mode').value = p.nameMode || 'FIRST_INITIAL';
+    $('mask-hide-contact').checked = p.hideContactInfo !== false;
+    $('mask-hide-location').checked = Boolean(p.hideLocation);
+    $('mask-hide-shift').checked = Boolean(p.hideWorkShift);
+    $('mask-hide-client-loc').checked = p.hideClientLocation !== false;
+    $('mask-hide-salary').checked = p.hideSalaryRange !== false;
+    $('mask-hide-filename').checked = p.hideOriginalFilename !== false;
+  }
+
+  function updateCvViewButtons() {
+    const mode = state.cvViewMode || 'all';
+    const setActive = (id, active) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.className = `btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}`;
+    };
+    setActive('btn-cv-view-all', mode === 'all');
+    setActive('btn-cv-view-internal', mode === 'internal');
+    setActive('btn-cv-view-market', mode === 'market');
+    const hint = $('cv-view-hint');
+    if (hint) {
+      hint.textContent =
+        mode === 'market'
+          ? 'Showing exact Market (masked) view sent to WhatsApp & email clients. Internal contacts & raw CVs are hidden.'
+          : mode === 'internal'
+            ? 'Showing full Internal HR view (unmasked name, internal contact info, salary, and original uploaded CV).'
+            : 'Every employee has both an Internal full profile and a Market masked profile (sent to WhatsApp & email clients).';
+    }
+  }
+
   async function refreshCandidates() {
     const container = $('candidates-list');
+    updateCvViewButtons();
+    const isMarketView = state.cvViewMode === 'market';
+    const qs = isMarketView ? '?view=market' : '';
     let data;
     try {
-      data = await api('/api/candidates');
+      data = await api(`/api/candidates${qs}`);
     } catch (err) {
       container.textContent = '';
       container.appendChild(el('p', 'muted', err.message));
@@ -1101,6 +1158,10 @@
 
     state.candidates = data.candidates || [];
     state.aiExtractionConfigured = Boolean(data.aiExtractionConfigured);
+    if (data.marketMaskPolicy) {
+      state.marketMaskPolicy = data.marketMaskPolicy;
+      syncMaskPolicyForm(data.marketMaskPolicy);
+    }
     updateAiModeBadge();
     container.textContent = '';
 
@@ -1111,6 +1172,7 @@
       return;
     }
 
+    const snapVersion = Date.now();
     for (const c of state.candidates) {
       const card = el(
         'article',
@@ -1120,13 +1182,18 @@
       );
       const thumbWrap = el('div', 'cand-thumb-wrap');
       const img = el('img', 'cand-thumb');
-      if (c.cvImageUrl) {
+      if (isMarketView) {
+        img.src = `/api/candidates/${encodeURIComponent(c._id)}/snapshot.png?view=market&t=${snapVersion}`;
+        img.alt = `${c.candidateId} masked market snapshot`;
+        thumbWrap.appendChild(img);
+        thumbWrap.appendChild(el('span', 'cand-snap-badge auto', 'Market Masked'));
+      } else if (c.cvImageUrl) {
         img.src = c.cvImageUrl;
         img.alt = `${c.candidateId} uploaded snapshot`;
         thumbWrap.appendChild(img);
-        thumbWrap.appendChild(el('span', 'cand-snap-badge', 'Uploaded Snapshot'));
+        thumbWrap.appendChild(el('span', 'cand-snap-badge', 'Internal Snapshot'));
       } else {
-        img.src = `/api/candidates/${encodeURIComponent(c._id)}/snapshot.png`;
+        img.src = `/api/candidates/${encodeURIComponent(c._id)}/snapshot.png?t=${snapVersion}`;
         img.alt = `${c.candidateId} auto-generated snapshot`;
         thumbWrap.appendChild(img);
         thumbWrap.appendChild(el('span', 'cand-snap-badge auto', 'Auto Snapshot'));
@@ -1134,10 +1201,12 @@
       thumbWrap.style.cursor = 'pointer';
       thumbWrap.addEventListener('click', () => {
         openSnapshotPreviewModal({
-          title: `${c.candidateId} — ${c.name}`,
-          subtitle: c.cvImageUrl
-            ? 'Uploaded snapshot image (sent on WhatsApp).'
-            : 'Auto-generated fallback snapshot PNG (sent on WhatsApp when no image is uploaded).',
+          title: `${c.candidateId} — ${c.name}${isMarketView ? ' (Market Masked)' : ''}`,
+          subtitle: isMarketView
+            ? 'Exact Market-masked snapshot PNG sent to WhatsApp clients.'
+            : c.cvImageUrl
+              ? 'Uploaded internal snapshot image (never sent directly to Market clients).'
+              : 'Auto-generated snapshot PNG.',
           imageUrl: img.src,
         });
       });
@@ -1148,6 +1217,13 @@
       top.appendChild(el('strong', '', `${c.candidateId} — ${c.name}`));
       const pillGroup = el('div', 'actions-row');
       pillGroup.style.gap = '4px';
+      pillGroup.appendChild(
+        el(
+          'span',
+          `pill ${isMarketView ? 'pill-warn' : 'pill-muted'}`,
+          isMarketView ? 'Market' : state.cvViewMode === 'internal' ? 'Internal' : 'Internal + Market',
+        ),
+      );
       if (c.reviewStatus === 'PENDING_REVIEW') {
         pillGroup.appendChild(el('span', 'pill pill-warn', 'Draft'));
       }
@@ -1168,18 +1244,30 @@
       if (c.certifications?.length) {
         body.appendChild(el('div', 'muted', `Certs: ${c.certifications.join(', ')}`));
       }
-      if (c.salaryRange) {
-        body.appendChild(el('div', 'muted', `Salary (Email only): ${c.salaryRange}`));
+      if (!isMarketView && (c.contactPhone || c.contactEmail || c.linkedinUrl)) {
+        const contacts = [c.contactPhone, c.contactEmail, c.linkedinUrl ? 'LinkedIn' : ''].filter(Boolean).join(' • ');
+        body.appendChild(el('div', 'muted', `Internal Contact: ${contacts}`));
       }
-      if (c.cvPdfUrl) {
+      if (c.salaryRange) {
+        body.appendChild(
+          el('div', 'muted', `Salary${isMarketView ? ' (policy allows)' : ' (Internal)'}: ${c.salaryRange}`),
+        );
+      }
+      if (!isMarketView && c.cvPdfUrl) {
         const fmt = isDocxCandidate(c) ? 'DOCX' : 'PDF';
-        body.appendChild(el('div', '', `Email CV ${fmt}: ${c.cvPdfFilename || `Attached ${fmt}`}`));
+        body.appendChild(el('div', '', `Internal CV (${fmt}): ${c.cvPdfFilename || `Attached ${fmt}`}`));
+      }
+      if (isMarketView || state.cvViewMode === 'all') {
+        const maskedLabel = c.hasCustomMaskedCv || c.maskedCvPdfUrl
+          ? `Market CV: Custom Masked (${c.cvPdfFilename || c.maskedCvPdfFilename || 'uploaded'})`
+          : 'Market CV: Auto-generated zero-PII PDF';
+        body.appendChild(el('div', 'muted', maskedLabel));
       }
       card.appendChild(body);
 
       const actions = el('div', 'cand-actions');
       actions.style.flexWrap = 'wrap';
-      if (c.reviewStatus === 'PENDING_REVIEW' || c.active === false) {
+      if (!isMarketView && (c.reviewStatus === 'PENDING_REVIEW' || c.active === false)) {
         const approveBtn = el('button', 'btn btn-primary btn-sm', 'Approve');
         approveBtn.type = 'button';
         approveBtn.addEventListener('click', async () => {
@@ -1194,9 +1282,44 @@
         actions.appendChild(approveBtn);
       }
 
+      const maskedPdfLink = el('a', 'btn btn-ghost btn-sm', 'Masked PDF');
+      maskedPdfLink.href = `/api/candidates/${encodeURIComponent(c._id)}/masked-cv.pdf?t=${snapVersion}`;
+      maskedPdfLink.target = '_blank';
+      maskedPdfLink.rel = 'noopener noreferrer';
+      actions.appendChild(maskedPdfLink);
+
+      if (state.cvViewMode === 'all') {
+        const marketSnapBtn = el('button', 'btn btn-ghost btn-sm', 'Market Preview');
+        marketSnapBtn.type = 'button';
+        marketSnapBtn.addEventListener('click', () => {
+          openSnapshotPreviewModal({
+            title: `${c.candidateId} — Market Masked Preview`,
+            subtitle: 'Exact Market-masked snapshot PNG sent to WhatsApp clients.',
+            imageUrl: `/api/candidates/${encodeURIComponent(c._id)}/snapshot.png?view=market&t=${Date.now()}`,
+          });
+        });
+        actions.appendChild(marketSnapBtn);
+      }
+
       const editBtn = el('button', 'btn btn-ghost btn-sm', 'Edit');
       editBtn.type = 'button';
-      editBtn.addEventListener('click', () => openCandidateForm(c));
+      editBtn.addEventListener('click', async () => {
+        if (isMarketView) {
+          // Always open Edit modal with full Internal record (never overwrite DB with masked fields!).
+          try {
+            const full = await api('/api/candidates?view=internal');
+            const realDoc = (full.candidates || []).find((x) => x._id === c._id);
+            if (realDoc) {
+              openCandidateForm(realDoc);
+              return;
+            }
+          } catch (err) {
+            showToast(err.message, true);
+            return;
+          }
+        }
+        openCandidateForm(c);
+      });
 
       const delBtn = el('button', 'btn btn-danger btn-sm', 'Delete');
       delBtn.type = 'button';
@@ -2316,25 +2439,19 @@
       return;
     }
 
-    state.dmSettings = data.settings || { dmEnabled: false, dmSpokespersonId: '', dmNotifyEmail: '' };
+    state.dmSettings = data.settings || { dmSpokespersonId: '', dmNotifyEmail: '' };
     state.spokespeople = data.spokespeople || state.spokespeople || [];
     state.dmAccessList = data.accessList || [];
     const todayKey = data.todayKey || '';
     const maxChecks = Number(data.maxStatusChecksPerWindow) || 3;
     const windowMs = Number(data.statusCheckWindowMs) || 5 * 60 * 1000;
 
-    $('dm-enabled-toggle').checked = Boolean(state.dmSettings.dmEnabled);
     $('dm-notify-email').value = state.dmSettings.dmNotifyEmail || '';
     populateSpokespersonSelect(
       $('dm-spokesperson-select'),
       state.spokespeople,
       state.dmSettings.dmSpokespersonId || '',
       'None (use contact email / representative)',
-    );
-    setPill(
-      $('dm-mode-pill'),
-      state.dmSettings.dmEnabled ? 'Open DM Access' : 'Restricted (Approval Required)',
-      state.dmSettings.dmEnabled ? 'pill-ok' : 'pill-warn',
     );
 
     tbody.textContent = '';
@@ -2370,7 +2487,7 @@
           el('div', 'muted', `Auto approved via WhatsApp group: ${groupLabel}`),
         );
       } else if (entry.status === 'APPROVED' && entry.approvalSource === 'OPEN_DM') {
-        statusTd.appendChild(el('div', 'muted', 'Allowed via Open DM'));
+        statusTd.appendChild(el('div', 'muted', 'Legacy Open DM'));
       }
       if (
         (entry.status === 'PENDING' || entry.status === 'BLOCKED') &&
@@ -2639,7 +2756,65 @@
       }
     });
     $('btn-preview-form-snapshot').addEventListener('click', () => {
-      previewSnapshotFromPayload(readCandidateFormPayload(), 'Auto-Generated Snapshot Preview');
+      previewSnapshotFromPayload(
+        { ...readCandidateFormPayload(), view: 'internal' },
+        'Internal Snapshot Preview (Full)',
+      );
+    });
+    $('btn-preview-form-masked').addEventListener('click', () => {
+      previewSnapshotFromPayload(
+        { ...readCandidateFormPayload(), salaryRange: $('cand-salary-range').value.trim(), view: 'market' },
+        'Market Snapshot Preview (Masked)',
+      );
+    });
+    $('btn-cv-view-all').addEventListener('click', () => {
+      state.cvViewMode = 'all';
+      refreshCandidates().catch(() => {});
+    });
+    $('btn-cv-view-internal').addEventListener('click', () => {
+      state.cvViewMode = 'internal';
+      refreshCandidates().catch(() => {});
+    });
+    $('btn-cv-view-market').addEventListener('click', () => {
+      state.cvViewMode = 'market';
+      refreshCandidates().catch(() => {});
+    });
+    $('btn-toggle-mask-policy').addEventListener('click', () => {
+      syncMaskPolicyForm(state.marketMaskPolicy);
+      $('mask-policy-error').classList.add('hidden');
+      $('market-mask-card').classList.toggle('hidden');
+    });
+    $('btn-close-mask-policy').addEventListener('click', () => {
+      $('market-mask-card').classList.add('hidden');
+    });
+    $('market-mask-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('mask-policy-error').classList.add('hidden');
+      const btn = $('btn-save-mask-policy');
+      btn.disabled = true;
+      try {
+        const res = await api('/api/candidates/mask-policy', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            nameMode: $('mask-name-mode').value,
+            hideContactInfo: $('mask-hide-contact').checked,
+            hideLocation: $('mask-hide-location').checked,
+            hideWorkShift: $('mask-hide-shift').checked,
+            hideClientLocation: $('mask-hide-client-loc').checked,
+            hideSalaryRange: $('mask-hide-salary').checked,
+            hideOriginalFilename: $('mask-hide-filename').checked,
+          }),
+        });
+        state.marketMaskPolicy = res.marketMaskPolicy || state.marketMaskPolicy;
+        showToast('Market CV masking rules saved');
+        await refreshCandidates();
+      } catch (err) {
+        $('mask-policy-error').textContent = err.message;
+        $('mask-policy-error').classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     $('btn-snap-close').addEventListener('click', closeSnapshotPreviewModal);
@@ -2680,6 +2855,9 @@
         formData.append('location', $('cand-location').value.trim());
         formData.append('workShift', $('cand-shift').value.trim());
         formData.append('salaryRange', $('cand-salary-range').value.trim());
+        formData.append('contactPhone', $('cand-contact-phone').value.trim());
+        formData.append('contactEmail', $('cand-contact-email').value.trim());
+        formData.append('linkedinUrl', $('cand-linkedin-url').value.trim());
         formData.append('certifications', $('cand-certs').value.trim());
         formData.append('roleTags', $('cand-role-tags').value.trim());
         formData.append('summary', $('cand-summary').value.trim());
@@ -2709,6 +2887,13 @@
           formData.append('cvPdf', pdfFile);
         } else {
           formData.append('cvPdfUrl', $('cand-pdf-url').value.trim());
+        }
+
+        const maskedPdfFile = $('cand-masked-pdf').files?.[0];
+        if (maskedPdfFile) {
+          formData.append('maskedCvPdf', maskedPdfFile);
+        } else {
+          formData.append('maskedCvPdfUrl', $('cand-masked-pdf-url').value.trim());
         }
 
         const url = dbId ? `/api/candidates/${encodeURIComponent(dbId)}` : '/api/candidates';
@@ -2934,7 +3119,6 @@
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            dmEnabled: $('dm-enabled-toggle').checked,
             dmSpokespersonId: $('dm-spokesperson-select').value || null,
             dmNotifyEmail: $('dm-notify-email').value.trim(),
           }),

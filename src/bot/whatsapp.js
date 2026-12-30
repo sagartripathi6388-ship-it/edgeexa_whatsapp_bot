@@ -15,7 +15,12 @@ import QRCode from 'qrcode';
 import { getDbStatus } from '../config/db.js';
 import { logger, waLogger } from '../config/logger.js';
 import { formatPhoneDisplay, normalizePhoneDigits } from '../config/phone.js';
-import { getDmSettings, getGroupMenuMessage, getRepresentativeContact } from '../config/settings.js';
+import {
+  getDmSettings,
+  getGroupMenuMessage,
+  getMarketMaskPolicy,
+  getRepresentativeContact,
+} from '../config/settings.js';
 import { Candidate } from '../models/Candidate.js';
 import { Client } from '../models/Client.js';
 import { DmAccess } from '../models/DmAccess.js';
@@ -25,6 +30,7 @@ import { Session } from '../models/Session.js';
 import { Settings } from '../models/Settings.js';
 import { Spokesperson } from '../models/Spokesperson.js';
 import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
+import { maskCandidateForMarket } from '../services/candidateMasker.js';
 import { renderCandidateListPng, SNAPSHOT_PAGE_SIZE } from '../services/listImage.js';
 import { renderCandidateSnapshotPng } from '../services/snapshotImage.js';
 import { formatDuplicateMessage } from '../services/cvDedupe.js';
@@ -2466,7 +2472,6 @@ export class WhatsAppBotManager {
             ? await this.findEnabledClientGroupsForPhone(phoneDigits, ownerPhone)
             : [];
           const access = resolveDmAccess({
-            dmEnabled: dmSettings.dmEnabled,
             dmAccessDoc,
             matchingGroups,
           });
@@ -2588,36 +2593,11 @@ export class WhatsAppBotManager {
               spokespersonId: access.dmAccessDoc.spokespersonId || dmDefaultSpokespersonId,
               ccEmails: access.dmAccessDoc.ccEmails || [],
             };
-          } else if (access.mode === 'open' && phoneDigits) {
-            // Log every DM number in Admin Panel even when global open DM is enabled.
-            if (!dmAccessDoc || dmAccessDoc.status === 'PENDING') {
-              try {
-                await DmAccess.findOneAndUpdate(
-                  { phoneDigits, status: { $ne: 'BLOCKED' } },
-                  {
-                    $set: {
-                      phoneDigits,
-                      phone: formatPhoneDisplay(phoneDigits),
-                      ...(pushName && !dmAccessDoc?.name ? { name: pushName } : {}),
-                      status: 'APPROVED',
-                      approvalSource: 'OPEN_DM',
-                      sourceGroupNames: [],
-                      sourceGroupJids: [],
-                      statusCheckCount: 0,
-                      statusCheckDate: '',
-                      statusCheckTimestamps: [],
-                    },
-                  },
-                  { upsert: true },
-                );
-              } catch (err) {
-                if (err?.code !== 11000) throw err;
-              }
-            }
           }
         } else if (
           dmAccessDoc?.status === 'APPROVED' &&
-          dmAccessDoc.approvalSource !== 'GROUP_AUTO'
+          dmAccessDoc.approvalSource !== 'GROUP_AUTO' &&
+          dmAccessDoc.approvalSource !== 'OPEN_DM'
         ) {
           dmScopeOverride = {
             showAllCandidates: dmAccessDoc.showAllCandidates !== false,
@@ -2628,14 +2608,18 @@ export class WhatsAppBotManager {
         }
       }
 
-      const [candidates, rep, groupMenuMessage, savedClient] = await Promise.all([
+      const [candidates, rep, groupMenuMessage, savedClient, marketMaskPolicy] = await Promise.all([
         getScopedCandidates(effectiveGroupConfig || dmScopeOverride),
         getRepresentativeContact(this.config.rep),
         effectiveGroupConfig ? getGroupMenuMessage() : Promise.resolve(''),
         phoneDigits
           ? Client.findOne({ phoneDigits }).select('email').lean()
           : Promise.resolve(null),
+        getMarketMaskPolicy(),
       ]);
+
+      // All client-facing WhatsApp messages & generated snapshots strictly use Market-masked views.
+      const clientCandidates = candidates.map((c) => maskCandidateForMarket(c, marketMaskPolicy));
 
       const {
         ignore,
@@ -2648,7 +2632,7 @@ export class WhatsAppBotManager {
       } = handleBotMessage({
         session: effectiveActiveSession,
         text: effectiveInputText,
-        candidates,
+        candidates: clientCandidates,
         config: {
           rep,
           wakeWords: this.config.wakeWords,
@@ -2958,6 +2942,7 @@ export class WhatsAppBotManager {
             preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
             wantsCalendarInvite: emailAction.wantsCalendarInvite,
             specificInstructions,
+            marketMaskPolicy,
           });
 
           const displayTo = emailResult.toEmails?.[0] || spokesperson?.email || emailAction.to;
@@ -3046,7 +3031,7 @@ export class WhatsAppBotManager {
             fromGroup && replyMode === 'group' && senderJid.endsWith('@s.whatsapp.net')
               ? senderJid
               : null,
-          candidates,
+          candidates: clientCandidates,
           sessionSignal: replyController.signal,
         });
       } finally {

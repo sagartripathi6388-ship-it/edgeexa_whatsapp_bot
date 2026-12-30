@@ -143,9 +143,78 @@
               <p class="muted">Upload CVs (PDF/DOCX) singly or in bulk to auto-populate fields. If no manual snapshot image is uploaded, the bot auto-generates an EdgeExa Profile Snapshot PNG automatically.</p>
             </div>
             <div class="actions-row">
+              <button id="btn-toggle-mask-policy" class="btn btn-ghost" type="button">Masking Rules</button>
               <button id="btn-bulk-cv" class="btn btn-ghost" type="button">Bulk Upload CVs</button>
               <button id="btn-new-candidate" class="btn btn-primary" type="button">+ Add Employee</button>
             </div>
+          </div>
+
+          <div class="card" style="margin-bottom: 14px; padding: 12px 16px">
+            <div class="actions-row" style="justify-content: space-between; flex-wrap: wrap; gap: 10px">
+              <div class="actions-row" style="gap: 8px; align-items: center">
+                <strong style="font-size: 13px">CV View:</strong>
+                <button id="btn-cv-view-all" class="btn btn-primary btn-sm" type="button">All (Both)</button>
+                <button id="btn-cv-view-internal" class="btn btn-ghost btn-sm" type="button">Internal CV (Full)</button>
+                <button id="btn-cv-view-market" class="btn btn-ghost btn-sm" type="button">Market CV (Masked)</button>
+              </div>
+              <span id="cv-view-hint" class="muted" style="font-size: 12px">
+                Every employee has both an Internal full profile and a Market masked profile (sent to WhatsApp &amp; email clients).
+              </span>
+            </div>
+          </div>
+
+          <div id="market-mask-card" class="card hidden" style="margin-bottom: 14px">
+            <div class="card-header">
+              <div>
+                <h3 style="margin: 0">Global Market CV Masking Rules</h3>
+                <p class="muted" style="margin: 4px 0 0">
+                  Applies globally to every Market CV shown on WhatsApp, Profile Snapshots, Masked PDFs, and outbound emails. Original CVs and internal contacts are never sent to clients.
+                </p>
+              </div>
+              <button id="btn-close-mask-policy" class="btn btn-ghost btn-sm" type="button">Close</button>
+            </div>
+            <form id="market-mask-form" novalidate>
+              <div class="form-grid" style="margin-bottom: 10px">
+                <label>
+                  Market Name Display
+                  <select id="mask-name-mode" class="select">
+                    <option value="FIRST_INITIAL">First Name + Last Initial (e.g. Aarav S.)</option>
+                    <option value="FIRST_ONLY">First Name Only (e.g. Aarav)</option>
+                    <option value="ID_ONLY">Profile ID Only (e.g. EMP-101)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-grid" style="margin-bottom: 12px">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="mask-hide-contact" checked />
+                  Hide Contact Info (phone, email, LinkedIn, URLs)
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="mask-hide-location" />
+                  Hide Location (show "Available on request")
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="mask-hide-shift" />
+                  Hide Work Shift
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="mask-hide-client-loc" checked />
+                  Hide Client Location in Key Project
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="mask-hide-salary" checked />
+                  Hide Salary Range in Market CV &amp; Email
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="mask-hide-filename" checked />
+                  Hide Original Filename (rename to EMP-XXX-EdgeExa-Profile.pdf)
+                </label>
+              </div>
+              <div id="mask-policy-error" class="alert alert-error hidden" style="margin-bottom: 8px"></div>
+              <div class="actions-row">
+                <button type="submit" id="btn-save-mask-policy" class="btn btn-primary btn-sm">Save Masking Rules</button>
+              </div>
+            </form>
           </div>
 
           <div id="candidates-import-banner" class="alert alert-ok banner-row hidden" role="status">
@@ -174,7 +243,8 @@
                   style="max-width: 360px"
                 />
                 <button id="btn-parse-single-cv" class="btn btn-ghost btn-sm" type="button">Auto-Fill Form</button>
-                <button id="btn-preview-form-snapshot" class="btn btn-ghost btn-sm" type="button">Preview Auto Snapshot</button>
+                <button id="btn-preview-form-snapshot" class="btn btn-ghost btn-sm" type="button">Preview Internal Snapshot</button>
+                <button id="btn-preview-form-masked" class="btn btn-ghost btn-sm" type="button">Preview Market Snapshot</button>
               </div>
               <div id="single-cv-status" class="alert hidden" style="margin-top: 8px; margin-bottom: 0"></div>
             </div>
@@ -234,8 +304,20 @@
                   <input type="text" id="cand-shift" placeholder="European/IST Business Hours" />
                 </label>
                 <label>
-                  Salary Range (Email Only — hidden on WhatsApp)
+                  Salary Range (Internal / optional Market email)
                   <input type="text" id="cand-salary-range" maxlength="100" placeholder="e.g. ₹18–24 LPA or $45–55/hr" />
+                </label>
+                <label>
+                  Contact Phone (Internal Only)
+                  <input type="text" id="cand-contact-phone" maxlength="40" placeholder="+91 9876543210" />
+                </label>
+                <label>
+                  Contact Email (Internal Only)
+                  <input type="email" id="cand-contact-email" maxlength="160" placeholder="aarav@domain.com" />
+                </label>
+                <label>
+                  LinkedIn URL (Internal Only)
+                  <input type="url" id="cand-linkedin-url" maxlength="240" placeholder="https://linkedin.com/in/..." />
                 </label>
                 <label>
                   Certifications (comma-separated)
@@ -262,7 +344,7 @@
                   <input type="url" id="cand-image-url" placeholder="https://res.cloudinary.com/..." />
                 </label>
                 <label>
-                  Upload Full CV PDF or DOCX (Email Only, max 10 MB)
+                  Upload Original CV PDF/DOCX (Internal Only, max 10 MB)
                   <input
                     type="file"
                     id="cand-pdf"
@@ -270,11 +352,24 @@
                   />
                 </label>
                 <label>
-                  Or Direct HTTPS Full CV URL (fallback to image if blank)
+                  Or Direct HTTPS Original CV URL (Internal Only)
                   <input type="url" id="cand-pdf-url" placeholder="https://res.cloudinary.com/.../cv.pdf" />
+                </label>
+                <label>
+                  Upload Custom Masked CV PDF/DOCX (Market — optional; auto-generated if blank)
+                  <input
+                    type="file"
+                    id="cand-masked-pdf"
+                    accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  />
+                </label>
+                <label>
+                  Or Direct HTTPS Masked CV URL (Market — optional)
+                  <input type="url" id="cand-masked-pdf-url" placeholder="https://res.cloudinary.com/.../masked-cv.pdf" />
                 </label>
               </div>
               <p id="cand-pdf-note" class="muted hidden" style="margin: -4px 0 8px"></p>
+              <p id="cand-masked-pdf-note" class="muted hidden" style="margin: -4px 0 8px"></p>
 
               <div id="cand-preview-wrap" class="preview-wrap hidden">
                 <img id="cand-preview-img" class="preview-img" alt="CV preview" />
@@ -313,18 +408,14 @@
           <div class="card" style="margin-bottom: 16px">
             <div class="card-header">
               <div>
-                <h3 style="margin: 0">Global DM Access</h3>
+                <h3 style="margin: 0">DM Notification Settings</h3>
                 <p class="muted" style="margin: 4px 0 0">
-                  When OFF, unknown DM numbers never see menus or profiles — their query is emailed to the configured spokesperson / contact email until you approve them below.
+                  Unknown DM numbers always submit their Full Name, Professional Email ID, and Query before accessing profiles — requests are emailed below and listed for approval. WhatsApp client group members are auto-approved with their group scope.
                 </p>
               </div>
-              <span id="dm-mode-pill" class="pill pill-warn">Restricted (Approval Required)</span>
+              <span class="pill pill-ok">Approval Flow Active</span>
             </div>
             <form id="dm-settings-form" novalidate>
-              <label class="checkbox-row" style="margin-bottom: 12px">
-                <input type="checkbox" id="dm-enabled-toggle" />
-                <strong>Turn ON open DM access</strong> (allow any unknown number straight to the menu)
-              </label>
               <div class="form-grid">
                 <label>
                   Default Spokesperson (TO for DM requests &amp; emails)

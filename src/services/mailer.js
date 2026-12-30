@@ -1,7 +1,13 @@
 import nodemailer from 'nodemailer';
 import { isSafeHttpsUrl } from '../bot/flow.js';
 import { logger } from '../config/logger.js';
+import {
+  DEFAULT_MASK_POLICY,
+  getSafeMaskedFilename,
+  maskCandidateForMarket,
+} from './candidateMasker.js';
 import { DOCX_MIME_TYPE, PDF_MIME_TYPE, isDocxBuffer, isPdfBuffer } from './cvExtractor.js';
+import { renderCandidateMaskedPdfBuffer } from './maskedCvPdf.js';
 
 const MAX_CV_FETCH_BYTES = 10 * 1024 * 1024;
 const MAX_FETCH_REDIRECTS = 3;
@@ -160,11 +166,15 @@ function isDocxCandidate(candidate) {
 }
 
 /**
- * Fetches the email CV attachment following strict priority:
- * - If cvPdfUrl exists -> fetch full CV (PDF or DOCX) ONLY (never also attach image).
- * - Fallback -> fetch cvImageUrl image.
+ * Fetches the email CV attachment following strict privacy-first priority:
+ * - If candidate is Market-masked (`_isMasked === true`):
+ *   1) If an explicit custom `maskedCvPdfUrl` exists -> fetch it with a safe masked filename.
+ *   2) Otherwise -> auto-generate a fresh zero-PII EdgeExa-branded Masked PDF (never leaks raw CV or image).
+ * - Otherwise (internal/direct caller):
+ *   1) If cvPdfUrl exists -> fetch full CV (PDF or DOCX) ONLY.
+ *   2) Fallback -> fetch cvImageUrl image.
  */
-async function fetchCvAttachment(candidate, cid) {
+async function fetchCvAttachment(candidate, cid, { policy = DEFAULT_MASK_POLICY } = {}) {
   const safeId = String(candidate.candidateId || 'cv').replace(/[^A-Za-z0-9_-]/g, '');
 
   if (isSafeHttpsUrl(candidate.cvPdfUrl)) {
@@ -177,11 +187,15 @@ async function fetchCvAttachment(candidate, cid) {
         if (looksPdf || looksDocx) {
           const ext = looksDocx ? '.docx' : '.pdf';
           const contentType = looksDocx ? DOCX_MIME_TYPE : PDF_MIME_TYPE;
-          const rawName = String(candidate.cvPdfFilename || '').trim();
-          const filename =
-            rawName && (rawName.toLowerCase().endsWith('.pdf') || rawName.toLowerCase().endsWith('.docx'))
-              ? rawName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
-              : `${safeId}-CV${ext}`;
+          const filename = candidate._isMasked
+            ? getSafeMaskedFilename(candidate, policy, ext)
+            : (() => {
+                const rawName = String(candidate.cvPdfFilename || '').trim();
+                return rawName &&
+                  (rawName.toLowerCase().endsWith('.pdf') || rawName.toLowerCase().endsWith('.docx'))
+                  ? rawName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
+                  : `${safeId}-CV${ext}`;
+              })();
           return {
             kind: looksDocx ? 'docx' : 'pdf',
             filename,
@@ -194,8 +208,26 @@ async function fetchCvAttachment(candidate, cid) {
     } catch (err) {
       logger.warn({ err: err.message, candidateId: candidate.candidateId }, 'Could not fetch full CV');
     }
-    // Strict rule: when a full CV URL is configured, do not also attach the snapshot image.
+    // Strict rule: when a full CV URL is configured, do not also attach the raw snapshot image.
     return null;
+  }
+
+  if (candidate._isMasked) {
+    try {
+      const pdfBuffer = await renderCandidateMaskedPdfBuffer(candidate, { policy });
+      return {
+        kind: 'pdf',
+        filename: getSafeMaskedFilename(candidate, policy, '.pdf'),
+        content: pdfBuffer,
+        contentType: PDF_MIME_TYPE,
+      };
+    } catch (err) {
+      logger.error(
+        { err: err.message, candidateId: candidate.candidateId },
+        'Failed to generate masked profile PDF attachment',
+      );
+      return null;
+    }
   }
 
   if (!isSafeHttpsUrl(candidate.cvImageUrl)) return null;
@@ -271,9 +303,11 @@ export function buildCandidateEmailContent({
       c.summary ? `Summary: ${c.summary}` : '',
       hasPdf
         ? `Full CV (${cvFormatLabel}): ${c.cvPdfUrl}`
-        : c.cvImageUrl
-          ? `CV Link: ${c.cvImageUrl}`
-          : 'CV: Our representative will share the file shortly.',
+        : c._isMasked
+          ? `Masked Profile PDF: Attached (${c.cvPdfFilename || `${c.candidateId}-EdgeExa-Profile.pdf`})`
+          : c.cvImageUrl
+            ? `CV Link: ${c.cvImageUrl}`
+            : 'CV: Our representative will share the file shortly.',
       '',
     );
   }
@@ -307,7 +341,9 @@ export function buildCandidateEmailContent({
           ? `<div style="margin-top:14px;"><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(c.candidateId)} CV" style="max-width:100%;height:auto;border:1px solid #e2e2dc;border-radius:8px;display:block;" /></div>`
           : isSafeHttpsUrl(c.cvImageUrl)
             ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvImageUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">View Full CV &rarr;</a></div>`
-            : '<p style="margin:12px 0 0;color:#616161;font-size:13px;">Our representative will share the CV file shortly.</p>';
+            : c._isMasked
+              ? `<p style="margin:12px 0 0;color:#475569;font-size:13px;"><strong>Attached:</strong> ${escapeHtml(c.cvPdfFilename || `${c.candidateId}-EdgeExa-Profile.pdf`)} (Masked EdgeExa Profile)</p>`
+              : '<p style="margin:12px 0 0;color:#616161;font-size:13px;">Our representative will share the CV file shortly.</p>';
 
       return `
         <div style="border:1px solid #e2e2dc;border-radius:10px;padding:18px;margin:16px 0;background:#ffffff;">
@@ -654,8 +690,9 @@ export async function sendRequirementEmail({
 }
 
 /**
- * Sends candidate details, PDF CV (or image fallback), preferred interview slots,
- * and calendar invite preference using Spokesperson TO / Client CC routing.
+ * Sends Market-masked candidate details, masked PDF CV (custom upload or auto-generated
+ * zero-PII EdgeExa PDF), preferred interview slots, and calendar invite preference
+ * using Spokesperson TO / Client CC routing.
  */
 export async function sendCandidateProfileEmail({
   to,
@@ -667,6 +704,7 @@ export async function sendCandidateProfileEmail({
   preferredInterviewSlot = '',
   wantsCalendarInvite = null,
   specificInstructions = '',
+  marketMaskPolicy = null,
 }) {
   if (!isMailerConfigured()) {
     return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
@@ -686,12 +724,17 @@ export async function sendCandidateProfileEmail({
     logger.warn({ to: routed.to }, 'No active spokesperson assigned; falling back to clientEmail in TO');
   }
 
+  const policy = marketMaskPolicy || DEFAULT_MASK_POLICY;
+  const maskedCandidates = (Array.isArray(candidates) ? candidates : []).map((c) =>
+    c?._isMasked ? c : maskCandidateForMarket(c, policy),
+  );
+
   const attachments = [];
   const attachmentCids = new Map();
   const failedPdfIds = [];
-  for (const c of candidates) {
+  for (const c of maskedCandidates) {
     const cid = `${String(c.candidateId || 'cv').toLowerCase().replace(/[^a-z0-9]/g, '')}@edgeexa`;
-    const att = await fetchCvAttachment(c, cid);
+    const att = await fetchCvAttachment(c, cid, { policy });
     if (att) {
       attachments.push(att);
       if (att.kind === 'image' && !bridgeConfig) {
@@ -703,7 +746,7 @@ export async function sendCandidateProfileEmail({
   }
 
   const { subject, text, html } = buildCandidateEmailContent({
-    candidates,
+    candidates: maskedCandidates,
     includeInterviewSlots,
     preferredInterviewSlot,
     wantsCalendarInvite,

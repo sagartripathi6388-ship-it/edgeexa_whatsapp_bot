@@ -42,8 +42,12 @@ const candidateSchema = new mongoose.Schema(
     availability: { type: String, default: '', trim: true },
     location: { type: String, default: '', trim: true },
     workShift: { type: String, default: '', trim: true },
-    // Confidential commercial field: included ONLY in outbound email content, never on WhatsApp.
+    // Confidential commercial field: included ONLY in internal view / email when policy allows, never on WhatsApp.
     salaryRange: { type: String, default: '', trim: true, maxlength: 100 },
+    // Strictly internal HR contact details — NEVER shown in Market view, WhatsApp, or outbound emails.
+    contactPhone: { type: String, default: '', trim: true, maxlength: 40 },
+    contactEmail: { type: String, default: '', trim: true, lowercase: true, maxlength: 160 },
+    linkedinUrl: { type: String, default: '', trim: true, maxlength: 240 },
     certifications: { type: [String], default: [] },
     keyProject: { type: keyProjectSchema, default: () => ({}) },
     businessOutcomes: { type: [businessOutcomeSchema], default: [] },
@@ -51,11 +55,16 @@ const candidateSchema = new mongoose.Schema(
     cvImageUrl: { type: String, default: null, trim: true },
     cvImagePublicId: { type: String, default: null, trim: true },
     cvMediaType: { type: String, default: 'image/jpeg', trim: true },
-    // Optional full CV file (PDF or DOCX) used EXCLUSIVELY in outbound emails (falls back to cvImageUrl when absent).
+    // Optional ORIGINAL full CV file (PDF or DOCX) — strictly INTERNAL; never sent to Market clients.
     cvPdfUrl: { type: String, default: null, trim: true },
     cvPdfPublicId: { type: String, default: null, trim: true },
     cvPdfFilename: { type: String, default: null, trim: true, maxlength: 160 },
     cvMimeType: { type: String, default: null, trim: true },
+    // Optional custom MASKED CV file (PDF or DOCX) for Market clients. If absent, bot auto-generates a branded zero-PII PDF.
+    maskedCvPdfUrl: { type: String, default: null, trim: true },
+    maskedCvPdfPublicId: { type: String, default: null, trim: true },
+    maskedCvPdfFilename: { type: String, default: null, trim: true, maxlength: 160 },
+    maskedCvMimeType: { type: String, default: null, trim: true },
     cvFileHash: { type: String, default: null, trim: true, index: true },
     reviewStatus: {
       type: String,

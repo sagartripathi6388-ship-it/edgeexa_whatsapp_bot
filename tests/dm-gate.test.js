@@ -27,13 +27,13 @@ describe('DM access gating & edge cases', () => {
   const groupA = { jid: '111@g.us', name: 'Alpha Client Corp', enabled: true };
   const groupB = { jid: '222@g.us', name: 'Beta Systems Ltd', enabled: true };
 
-  it('routes unknown numbers to query_gate when DM is restricted, and prevents duplicate pending emails', () => {
+  it('routes unknown numbers to query_gate and prevents duplicate pending emails', () => {
     assert.deepEqual(
-      resolveDmAccess({ dmEnabled: false, dmAccessDoc: null, matchingGroups: [] }),
+      resolveDmAccess({ dmAccessDoc: null, matchingGroups: [] }),
       { mode: 'query_gate', alreadyPending: false },
     );
     assert.deepEqual(
-      resolveDmAccess({ dmEnabled: false, dmAccessDoc: { status: 'PENDING' }, matchingGroups: [] }),
+      resolveDmAccess({ dmAccessDoc: { status: 'PENDING' }, matchingGroups: [] }),
       { mode: 'query_gate', alreadyPending: true },
     );
     const freshPrompt = buildDmAccessQueryPromptReply({ alreadyPending: false });
@@ -51,11 +51,11 @@ describe('DM access gating & edge cases', () => {
 
   it('auto-allows single-group members strictly scoped to that group, and prompts multi-group members to choose', () => {
     assert.deepEqual(
-      resolveDmAccess({ dmEnabled: false, dmAccessDoc: null, matchingGroups: [groupA] }),
+      resolveDmAccess({ dmAccessDoc: null, matchingGroups: [groupA] }),
       { mode: 'group_scoped', groupConfig: groupA },
     );
     assert.deepEqual(
-      resolveDmAccess({ dmEnabled: false, dmAccessDoc: null, matchingGroups: [groupA, groupB] }),
+      resolveDmAccess({ dmAccessDoc: null, matchingGroups: [groupA, groupB] }),
       { mode: 'group_select', groups: [groupA, groupB] },
     );
 
@@ -71,10 +71,9 @@ describe('DM access gating & edge cases', () => {
     assert.equal(pickDmGroupOption('99', [groupA, groupB]), null);
   });
 
-  it('respects BLOCKED override, custom-scoped APPROVED override, and open DM toggle', () => {
+  it('respects BLOCKED override, custom-scoped APPROVED override, and prevents stale auto-approvals', () => {
     assert.deepEqual(
       resolveDmAccess({
-        dmEnabled: true,
         dmAccessDoc: { status: 'BLOCKED' },
         matchingGroups: [groupA],
       }),
@@ -87,21 +86,15 @@ describe('DM access gating & edge cases', () => {
     const customApproved = { status: 'APPROVED', showAllCandidates: false, assignedCandidateIds: ['EMP-101'] };
     assert.deepEqual(
       resolveDmAccess({
-        dmEnabled: false,
         dmAccessDoc: customApproved,
         matchingGroups: [groupA, groupB],
       }),
       { mode: 'approved', dmAccessDoc: customApproved },
     );
-    assert.deepEqual(
-      resolveDmAccess({ dmEnabled: true, dmAccessDoc: null, matchingGroups: [] }),
-      { mode: 'open' },
-    );
 
     // Auto-approved via group must NOT keep access after removal from all enabled groups.
     assert.deepEqual(
       resolveDmAccess({
-        dmEnabled: false,
         dmAccessDoc: { status: 'APPROVED', approvalSource: 'GROUP_AUTO', sourceGroupNames: ['Alpha'] },
         matchingGroups: [],
       }),
@@ -109,27 +102,25 @@ describe('DM access gating & edge cases', () => {
     );
     assert.deepEqual(
       resolveDmAccess({
-        dmEnabled: false,
         dmAccessDoc: { status: 'APPROVED', approvalSource: 'GROUP_AUTO', sourceGroupNames: ['Alpha'] },
         matchingGroups: [groupA],
       }),
       { mode: 'group_scoped', groupConfig: groupA },
     );
 
-    // Auto-allowed via Open DM must NOT keep access after Global DM is turned OFF.
+    // Legacy OPEN_DM records must NOT bypass the approval flow now that the toggle is removed.
     assert.deepEqual(
       resolveDmAccess({
-        dmEnabled: false,
         dmAccessDoc: { status: 'APPROVED', approvalSource: 'OPEN_DM' },
         matchingGroups: [],
       }),
       { mode: 'query_gate', alreadyPending: false },
     );
 
-    // Explicit manual approval survives Global DM OFF.
+    // Explicit manual approval still grants access.
     const manualApproved = { status: 'APPROVED', approvalSource: 'MANUAL', showAllCandidates: true };
     assert.deepEqual(
-      resolveDmAccess({ dmEnabled: false, dmAccessDoc: manualApproved, matchingGroups: [] }),
+      resolveDmAccess({ dmAccessDoc: manualApproved, matchingGroups: [] }),
       { mode: 'approved', dmAccessDoc: manualApproved },
     );
   });
@@ -151,8 +142,8 @@ describe('DM access gating & edge cases', () => {
       }),
       { to: 'notify@edgeexa.com', ccEmails: [] },
     );
-    assert.equal(dmSettingsSchema.parse({ dmEnabled: true, dmNotifyEmail: '' }).dmEnabled, true);
-    assert.throws(() => dmSettingsSchema.parse({ dmEnabled: false, dmNotifyEmail: 'not-an-email' }));
+    assert.equal(dmSettingsSchema.parse({ dmNotifyEmail: '' }).dmNotifyEmail, '');
+    assert.throws(() => dmSettingsSchema.parse({ dmNotifyEmail: 'not-an-email' }));
 
     const email = buildDmAccessRequestEmailContent({
       requesterPhone: '+919876543210',

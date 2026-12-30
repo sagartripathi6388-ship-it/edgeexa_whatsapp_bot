@@ -365,8 +365,7 @@ export function truncateButtonLabel(label, maxLen = 20) {
  * - Membership in 1 enabled client group -> auto-allow scoped to that group.
  * - Membership in 2+ enabled client groups -> ask user which group they mean.
  * - Explicit APPROVED (all profiles) -> allow in DM.
- * - Global dmEnabled === true -> allow in DM.
- * - Otherwise -> query_gate (do NOT show menu or profiles).
+ * - Otherwise -> query_gate (do NOT show menu or profiles until Admin approves).
  */
 function isManualApprovedDoc(dmAccessDoc) {
   if (dmAccessDoc?.status !== 'APPROVED') return false;
@@ -375,7 +374,7 @@ function isManualApprovedDoc(dmAccessDoc) {
   return src !== 'GROUP_AUTO' && src !== 'OPEN_DM';
 }
 
-export function resolveDmAccess({ dmEnabled = false, dmAccessDoc = null, matchingGroups = [] } = {}) {
+export function resolveDmAccess({ dmAccessDoc = null, matchingGroups = [] } = {}) {
   const groups = Array.isArray(matchingGroups) ? matchingGroups : [];
   if (dmAccessDoc?.status === 'BLOCKED') {
     return { mode: 'blocked' };
@@ -391,9 +390,6 @@ export function resolveDmAccess({ dmEnabled = false, dmAccessDoc = null, matchin
   }
   if (isManualApprovedDoc(dmAccessDoc)) {
     return { mode: 'approved', dmAccessDoc };
-  }
-  if (dmEnabled) {
-    return { mode: 'open' };
   }
   return {
     mode: 'query_gate',

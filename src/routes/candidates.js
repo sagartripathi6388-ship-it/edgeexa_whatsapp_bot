@@ -10,10 +10,16 @@ import {
 } from '../config/cloudinary.js';
 import { getDbStatus } from '../config/db.js';
 import { logger } from '../config/logger.js';
+import {
+  getMarketMaskPolicy,
+  marketMaskPolicySchema,
+  saveMarketMaskPolicy,
+} from '../config/settings.js';
 import { isSafeHttpsUrl } from '../bot/flow.js';
 import { Candidate } from '../models/Candidate.js';
 import { allocateNextCandidateId, peekNextCandidateId } from '../models/Counter.js';
 import { GroupConfig } from '../models/GroupConfig.js';
+import { getSafeMaskedFilename, maskCandidateForMarket } from '../services/candidateMasker.js';
 import { findDuplicateCandidate, formatDuplicateMessage } from '../services/cvDedupe.js';
 import {
   DOCX_MIME_TYPE,
@@ -25,6 +31,7 @@ import {
   isPdfBuffer,
   sanitizeCvFilename,
 } from '../services/cvExtractor.js';
+import { renderCandidateMaskedPdfBuffer } from '../services/maskedCvPdf.js';
 import { renderCandidateSnapshotPng } from '../services/snapshotImage.js';
 
 export { isPdfBuffer };
@@ -39,7 +46,7 @@ const ALLOWED_CV_MIME_TYPES = new Set([
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_CV_BYTES, files: 2 },
+  limits: { fileSize: MAX_CV_BYTES, files: 3 },
   fileFilter: (req, file, cb) => {
     if (file.fieldname === 'image') {
       if (!ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype)) {
@@ -47,7 +54,7 @@ const upload = multer({
       }
       return cb(null, true);
     }
-    if (file.fieldname === 'cvPdf' || file.fieldname === 'cv') {
+    if (file.fieldname === 'cvPdf' || file.fieldname === 'maskedCvPdf' || file.fieldname === 'cv') {
       const lower = String(file.originalname || '').toLowerCase();
       if (
         !ALLOWED_CV_MIME_TYPES.has(file.mimetype) &&
@@ -158,6 +165,17 @@ const candidateBaseSchema = z.object({
   location: z.string().trim().max(100).default(''),
   workShift: z.string().trim().max(100).default(''),
   salaryRange: z.string().trim().max(100).default(''),
+  contactPhone: z.string().trim().max(40).default(''),
+  contactEmail: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(160)
+    .default('')
+    .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), {
+      message: 'Contact email must be a valid email address',
+    }),
+  linkedinUrl: z.string().trim().max(240).default(''),
   certifications: z.array(z.string().trim().max(100)).default([]),
   keyProject: keyProjectSchema.optional(),
   businessOutcomes: z.array(businessOutcomeSchema).max(4).optional(),
@@ -166,6 +184,9 @@ const candidateBaseSchema = z.object({
   cvPdfUrl: z.string().trim().nullable().optional(),
   cvPdfFilename: z.string().trim().max(160).nullable().optional(),
   cvMimeType: z.string().trim().max(120).nullable().optional(),
+  maskedCvPdfUrl: z.string().trim().nullable().optional(),
+  maskedCvPdfFilename: z.string().trim().max(160).nullable().optional(),
+  maskedCvMimeType: z.string().trim().max(120).nullable().optional(),
   cvFileHash: z
     .string()
     .trim()
@@ -209,6 +230,8 @@ const snapshotPreviewSchema = z.object({
   keyProject: keyProjectSchema.optional(),
   businessOutcomes: z.array(businessOutcomeSchema).max(4).optional(),
   summary: z.string().trim().max(1000).default(''),
+  salaryRange: z.string().trim().max(100).default(''),
+  view: z.enum(['internal', 'market']).default('internal'),
 });
 
 function normalizeBody(raw) {
@@ -251,6 +274,15 @@ function normalizeBody(raw) {
   if ('cvMimeType' in obj && obj.cvMimeType === '') {
     obj.cvMimeType = null;
   }
+  if ('maskedCvPdfUrl' in obj && obj.maskedCvPdfUrl === '') {
+    obj.maskedCvPdfUrl = null;
+    obj.maskedCvPdfPublicId = null;
+    obj.maskedCvPdfFilename = null;
+    obj.maskedCvMimeType = null;
+  }
+  if ('maskedCvMimeType' in obj && obj.maskedCvMimeType === '') {
+    obj.maskedCvMimeType = null;
+  }
   return obj;
 }
 
@@ -258,6 +290,7 @@ function handleUpload(req, res, next) {
   upload.fields([
     { name: 'image', maxCount: 1 },
     { name: 'cvPdf', maxCount: 1 },
+    { name: 'maskedCvPdf', maxCount: 1 },
   ])(req, res, (err) => {
     if (!err) return next();
     if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
@@ -289,7 +322,7 @@ export function createCandidatesRouter(config = {}) {
   const geminiConfig = config?.gemini || {};
 
   // Unsaved preview PNG works even if DB is read-only/offline (still auth-gated in server.js).
-  router.post('/preview-snapshot', (req, res) => {
+  router.post('/preview-snapshot', async (req, res) => {
     const normalized = normalizeBody(req.body || {});
     const parsed = snapshotPreviewSchema.safeParse(normalized);
     if (!parsed.success) {
@@ -299,7 +332,11 @@ export function createCandidatesRouter(config = {}) {
       });
     }
     try {
-      const pngBuffer = renderCandidateSnapshotPng(parsed.data);
+      const target =
+        parsed.data.view === 'market'
+          ? maskCandidateForMarket(parsed.data, await getMarketMaskPolicy())
+          : parsed.data;
+      const pngBuffer = renderCandidateSnapshotPng(target);
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'no-store');
       return res.send(pngBuffer);
@@ -311,10 +348,42 @@ export function createCandidatesRouter(config = {}) {
 
   router.use(ensureDb);
 
+  router.get('/mask-policy', async (req, res) => {
+    const marketMaskPolicy = await getMarketMaskPolicy();
+    res.json({ marketMaskPolicy });
+  });
+
+  router.put('/mask-policy', async (req, res) => {
+    const parsed = marketMaskPolicySchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'Validation failed',
+        details: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+      });
+    }
+    try {
+      const marketMaskPolicy = await saveMarketMaskPolicy(parsed.data);
+      return res.json({ marketMaskPolicy });
+    } catch (err) {
+      logger.error({ err: err.message }, 'Failed to save market masking policy');
+      return res.status(500).json({ error: 'Failed to save masking policy.' });
+    }
+  });
+
   router.get('/', async (req, res) => {
-    const candidates = await Candidate.find().sort({ candidateId: 1 }).lean();
+    const view = req.query.view === 'market' ? 'market' : 'internal';
+    const [candidates, marketMaskPolicy] = await Promise.all([
+      Candidate.find().sort({ candidateId: 1 }).lean(),
+      getMarketMaskPolicy(),
+    ]);
+    const list =
+      view === 'market'
+        ? candidates.map((c) => maskCandidateForMarket(c, marketMaskPolicy))
+        : candidates;
     res.json({
-      candidates,
+      view,
+      candidates: list,
+      marketMaskPolicy,
       cloudinaryConfigured: isCloudinaryConfigured(),
       aiExtractionConfigured: Boolean(geminiConfig.apiKey),
     });
@@ -375,13 +444,42 @@ export function createCandidatesRouter(config = {}) {
       return res.status(404).json({ error: 'Candidate not found.' });
     }
     try {
-      const pngBuffer = renderCandidateSnapshotPng(candidate);
+      const view = req.query.view === 'market' ? 'market' : 'internal';
+      const target =
+        view === 'market'
+          ? maskCandidateForMarket(candidate, await getMarketMaskPolicy())
+          : candidate;
+      const pngBuffer = renderCandidateSnapshotPng(target);
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'no-store');
       return res.send(pngBuffer);
     } catch (err) {
       logger.error({ err: err.message, candidateId: candidate.candidateId }, 'Failed to render candidate snapshot PNG');
       return res.status(500).json({ error: 'Failed to render snapshot.' });
+    }
+  });
+
+  router.get('/:id/masked-cv.pdf', async (req, res) => {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ error: 'Invalid candidate record ID.' });
+    }
+    const candidate = await Candidate.findById(id).lean();
+    if (!candidate) {
+      return res.status(404).json({ error: 'Candidate not found.' });
+    }
+    try {
+      const policy = await getMarketMaskPolicy();
+      const masked = maskCandidateForMarket(candidate, policy);
+      const pdfBuffer = await renderCandidateMaskedPdfBuffer(masked, { policy });
+      const filename = getSafeMaskedFilename(candidate, policy, '.pdf');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(pdfBuffer);
+    } catch (err) {
+      logger.error({ err: err.message, candidateId: candidate.candidateId }, 'Failed to render masked CV PDF');
+      return res.status(500).json({ error: 'Failed to generate masked CV PDF.' });
     }
   });
 
@@ -418,12 +516,20 @@ export function createCandidatesRouter(config = {}) {
     if (data.cvPdfUrl && !isSafeHttpsUrl(data.cvPdfUrl)) {
       return res.status(400).json({ error: 'cvPdfUrl must be a public https:// URL.' });
     }
+    if (data.maskedCvPdfUrl && !isSafeHttpsUrl(data.maskedCvPdfUrl)) {
+      return res.status(400).json({ error: 'maskedCvPdfUrl must be a public https:// URL.' });
+    }
+    if (data.linkedinUrl && !isSafeHttpsUrl(data.linkedinUrl)) {
+      return res.status(400).json({ error: 'linkedinUrl must be a public https:// URL.' });
+    }
 
     const imageFile = req.files?.image?.[0] || null;
     const cvFile = req.files?.cvPdf?.[0] || null;
+    const maskedCvFile = req.files?.maskedCvPdf?.[0] || null;
 
     // Validate CV magic bytes and check 2-layer duplicates BEFORE uploading anything to Cloudinary.
     let detectedCv = null;
+    let detectedMaskedCv = null;
     let computedCvHash = data.cvFileHash || null;
     if (cvFile) {
       detectedCv = detectCvFileType(cvFile.buffer, cvFile.originalname);
@@ -432,6 +538,12 @@ export function createCandidatesRouter(config = {}) {
       }
       computedCvHash = computeFileHash(cvFile.buffer);
       data.cvFileHash = computedCvHash;
+    }
+    if (maskedCvFile) {
+      detectedMaskedCv = detectCvFileType(maskedCvFile.buffer, maskedCvFile.originalname);
+      if (!detectedMaskedCv || detectedMaskedCv.kind === 'unsupported_doc') {
+        return res.status(400).json({ error: 'Uploaded Masked CV file must be a valid PDF or DOCX.' });
+      }
     }
 
     const duplicate = await findDuplicateCandidate({
@@ -500,6 +612,34 @@ export function createCandidatesRouter(config = {}) {
       }
     }
 
+    let uploadedMaskedCv = null;
+    if (maskedCvFile && detectedMaskedCv) {
+      if (!isCloudinaryConfigured()) {
+        if (uploaded?.publicId) await deleteImage(uploaded.publicId);
+        if (uploadedCv?.publicId) await deleteImage(uploadedCv.publicId, { resourceType: 'raw' });
+        return res.status(503).json({ error: 'CLOUDINARY_URL is not configured on the server.' });
+      }
+      try {
+        const ext = detectedMaskedCv.kind === 'docx' ? 'docx' : 'pdf';
+        uploadedMaskedCv = await uploadRawBuffer(maskedCvFile.buffer, {
+          publicId: `${data.candidateId.toLowerCase()}-masked-cv.${ext}`,
+        });
+        data.maskedCvPdfUrl = uploadedMaskedCv.secureUrl;
+        data.maskedCvPdfPublicId = uploadedMaskedCv.publicId;
+        data.maskedCvPdfFilename = sanitizeCvFilename(
+          maskedCvFile.originalname,
+          `${data.candidateId}-masked`,
+          detectedMaskedCv.kind,
+        );
+        data.maskedCvMimeType = detectedMaskedCv.mimeType;
+      } catch (err) {
+        if (uploaded?.publicId) await deleteImage(uploaded.publicId);
+        if (uploadedCv?.publicId) await deleteImage(uploadedCv.publicId, { resourceType: 'raw' });
+        logger.error({ err: err.message }, 'Cloudinary Masked CV upload failed');
+        return res.status(502).json({ error: 'Masked CV upload to Cloudinary failed.' });
+      }
+    }
+
     if (!data.serviceNowExperience) {
       data.serviceNowExperience = `${data.experienceYearsMin}+ Years`;
     }
@@ -519,6 +659,9 @@ export function createCandidatesRouter(config = {}) {
       }
       if (uploadedCv?.publicId) {
         await deleteImage(uploadedCv.publicId, { resourceType: 'raw' });
+      }
+      if (uploadedMaskedCv?.publicId) {
+        await deleteImage(uploadedMaskedCv.publicId, { resourceType: 'raw' });
       }
       if (err?.code === 11000) {
         return res.status(409).json({ error: `Candidate ID ${data.candidateId} already exists.` });
@@ -555,15 +698,25 @@ export function createCandidatesRouter(config = {}) {
     if (data.cvPdfUrl && !isSafeHttpsUrl(data.cvPdfUrl)) {
       return res.status(400).json({ error: 'cvPdfUrl must be a public https:// URL.' });
     }
+    if (data.maskedCvPdfUrl && !isSafeHttpsUrl(data.maskedCvPdfUrl)) {
+      return res.status(400).json({ error: 'maskedCvPdfUrl must be a public https:// URL.' });
+    }
+    if (data.linkedinUrl && !isSafeHttpsUrl(data.linkedinUrl)) {
+      return res.status(400).json({ error: 'linkedinUrl must be a public https:// URL.' });
+    }
 
     const imageFile = req.files?.image?.[0] || null;
     const cvFile = req.files?.cvPdf?.[0] || null;
+    const maskedCvFile = req.files?.maskedCvPdf?.[0] || null;
     let uploaded = null;
     let uploadedCv = null;
+    let uploadedMaskedCv = null;
     const oldPublicId = existing.cvImagePublicId;
     const oldPdfPublicId = existing.cvPdfPublicId;
+    const oldMaskedPdfPublicId = existing.maskedCvPdfPublicId;
     const oldImageUrl = existing.cvImageUrl;
     const oldPdfUrl = existing.cvPdfUrl;
+    const oldMaskedPdfUrl = existing.maskedCvPdfUrl;
 
     if (imageFile) {
       if (imageFile.size > MAX_IMAGE_BYTES) {
@@ -632,6 +785,56 @@ export function createCandidatesRouter(config = {}) {
       }
     }
 
+    if (maskedCvFile) {
+      const detectedMaskedCv = detectCvFileType(maskedCvFile.buffer, maskedCvFile.originalname);
+      if (!detectedMaskedCv || detectedMaskedCv.kind === 'unsupported_doc') {
+        if (uploaded?.publicId && uploaded.publicId !== oldPublicId) {
+          await deleteImage(uploaded.publicId);
+        }
+        if (uploadedCv?.publicId && uploadedCv.publicId !== oldPdfPublicId) {
+          await deleteImage(uploadedCv.publicId, { resourceType: 'raw' });
+        }
+        return res.status(400).json({ error: 'Uploaded Masked CV file must be a valid PDF or DOCX.' });
+      }
+      if (!isCloudinaryConfigured()) {
+        if (uploaded?.publicId && uploaded.publicId !== oldPublicId) {
+          await deleteImage(uploaded.publicId);
+        }
+        if (uploadedCv?.publicId && uploadedCv.publicId !== oldPdfPublicId) {
+          await deleteImage(uploadedCv.publicId, { resourceType: 'raw' });
+        }
+        return res.status(503).json({ error: 'CLOUDINARY_URL is not configured on the server.' });
+      }
+      try {
+        const ext = detectedMaskedCv.kind === 'docx' ? 'docx' : 'pdf';
+        const maskedId = `${(data.candidateId || existing.candidateId).toLowerCase()}-masked-cv.${ext}`;
+        uploadedMaskedCv = await uploadRawBuffer(maskedCvFile.buffer, { publicId: maskedId });
+        data.maskedCvPdfUrl = uploadedMaskedCv.secureUrl;
+        data.maskedCvPdfPublicId = uploadedMaskedCv.publicId;
+        data.maskedCvPdfFilename = sanitizeCvFilename(
+          maskedCvFile.originalname,
+          `${data.candidateId || existing.candidateId}-masked`,
+          detectedMaskedCv.kind,
+        );
+        data.maskedCvMimeType = detectedMaskedCv.mimeType;
+      } catch (err) {
+        if (uploaded?.publicId && uploaded.publicId !== oldPublicId) {
+          await deleteImage(uploaded.publicId);
+        }
+        if (uploadedCv?.publicId && uploadedCv.publicId !== oldPdfPublicId) {
+          await deleteImage(uploadedCv.publicId, { resourceType: 'raw' });
+        }
+        logger.error({ err: err.message }, 'Cloudinary Masked CV upload failed on update');
+        return res.status(502).json({ error: 'Masked CV upload to Cloudinary failed.' });
+      }
+    } else if ('maskedCvPdfUrl' in data && data.maskedCvPdfUrl !== existing.maskedCvPdfUrl) {
+      data.maskedCvPdfPublicId = null;
+      data.maskedCvMimeType = null;
+      if (!data.maskedCvPdfFilename) {
+        data.maskedCvPdfFilename = null;
+      }
+    }
+
     Object.assign(existing, data);
     try {
       await existing.save();
@@ -641,6 +844,9 @@ export function createCandidatesRouter(config = {}) {
       }
       if (uploadedCv?.publicId && uploadedCv.publicId !== oldPdfPublicId) {
         await deleteImage(uploadedCv.publicId, { resourceType: 'raw' });
+      }
+      if (uploadedMaskedCv?.publicId && uploadedMaskedCv.publicId !== oldMaskedPdfPublicId) {
+        await deleteImage(uploadedMaskedCv.publicId, { resourceType: 'raw' });
       }
       if (err?.code === 11000) {
         return res.status(409).json({ error: 'Candidate ID already exists.' });
@@ -657,11 +863,18 @@ export function createCandidatesRouter(config = {}) {
       oldPdfPublicId &&
       ((uploadedCv?.publicId && oldPdfPublicId !== uploadedCv.publicId) ||
         (!uploadedCv && 'cvPdfUrl' in data && data.cvPdfUrl !== oldPdfUrl));
+    const replacedMaskedPdf =
+      oldMaskedPdfPublicId &&
+      ((uploadedMaskedCv?.publicId && oldMaskedPdfPublicId !== uploadedMaskedCv.publicId) ||
+        (!uploadedMaskedCv && 'maskedCvPdfUrl' in data && data.maskedCvPdfUrl !== oldMaskedPdfUrl));
     if (replacedImage) {
       await deleteImage(oldPublicId);
     }
     if (replacedPdf) {
       await deleteImage(oldPdfPublicId, { resourceType: 'raw' });
+    }
+    if (replacedMaskedPdf) {
+      await deleteImage(oldMaskedPdfPublicId, { resourceType: 'raw' });
     }
 
     return res.json({ candidate: existing });
@@ -683,6 +896,9 @@ export function createCandidatesRouter(config = {}) {
     }
     if (deleted.cvPdfPublicId) {
       await deleteImage(deleted.cvPdfPublicId, { resourceType: 'raw' });
+    }
+    if (deleted.maskedCvPdfPublicId) {
+      await deleteImage(deleted.maskedCvPdfPublicId, { resourceType: 'raw' });
     }
 
     await GroupConfig.updateMany(
