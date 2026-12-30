@@ -13,6 +13,7 @@ import {
   parseInterviewSlots,
   parseRequirementInput,
   stripMentionIds,
+  validateInterviewSlots,
 } from '../src/bot/parser.js';
 import {
   buildGroupMention,
@@ -448,11 +449,12 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.match(onlyOneSlot.replies[0].text, /at least \*2 preferred interview slots\*/i);
 
     // Ensure mentioning an employee ID inside 2 slots does not hijack the state
+    // (use deterministic nowMs before 26 Dec so this test never rots with the calendar)
     const enteredSlots = handleBotMessage({
       session: pickedSlots.nextSession,
       text: '1. EMP-102 tomorrow 3:00 PM IST\n2. 26 Dec, 11:00 AM IST',
       candidates,
-      config: groupConfig,
+      config: { ...groupConfig, nowMs: Date.parse('2026-12-24T06:00:00Z') },
     });
     assert.equal(enteredSlots.nextSession.state, 'AWAITING_CALENDAR_INVITE');
     assert.match(enteredSlots.nextSession.preferredInterviewSlot, /EMP-102 tomorrow 3:00 PM IST/);
@@ -1503,6 +1505,80 @@ describe('P0/P1/P2 audit regression tests', () => {
       parseInterviewSlots('Today EST 8 AM .. tomorrow IST 10 AM'),
       ['Today EST 8 AM', 'tomorrow IST 10 AM'],
     );
+    // Space-separated slots without comma/and/newline must split cleanly.
+    assert.deepEqual(
+      parseInterviewSlots('Tomorrow 3 PM tomorrow 5 PM'),
+      ['Tomorrow 3 PM', 'tomorrow 5 PM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Tomorrow 3 PM today 3 PM'),
+      ['Tomorrow 3 PM', 'today 3 PM'],
+    );
+    assert.deepEqual(
+      parseInterviewSlots('Tomorrow 3 PM - 5 PM'),
+      ['Tomorrow 3 PM - 5 PM'],
+    );
+
+    // Past-slot validation defaults to IST and respects explicit slot timezones (e.g. EST).
+    const now7PmIst = Date.parse('2026-12-30T13:39:00Z'); // 7:09 PM IST = 8:39 AM EST
+    const resIstPast = validateInterviewSlots(
+      parseInterviewSlots('Tomorrow 3 PM today 3 PM'),
+      { nowMs: now7PmIst },
+    );
+    assert.deepEqual(resIstPast.validSlots, ['Tomorrow 3 PM']);
+    assert.equal(resIstPast.pastSlots.length, 1);
+    assert.equal(resIstPast.pastSlots[0].slot, 'today 3 PM');
+    assert.match(resIstPast.pastSlots[0].currentTimeText, /7:09 PM IST/);
+
+    // At 7:09 PM IST, it is 8:39 AM EST -> "today 3 PM EST" is future and accepted!
+    const resEstFuture = validateInterviewSlots(
+      parseInterviewSlots('Tomorrow 3 PM today 3 PM EST'),
+      { nowMs: now7PmIst },
+    );
+    assert.deepEqual(resEstFuture.pastSlots, []);
+    assert.deepEqual(resEstFuture.validSlots, ['Tomorrow 3 PM', 'today 3 PM EST']);
+
+    // At 8:39 AM EST, "today 6 AM EST" is in the past and rejected with EST clock!
+    const resEstPast = validateInterviewSlots(
+      parseInterviewSlots('Tomorrow 3 PM today 6 AM EST'),
+      { nowMs: now7PmIst },
+    );
+    assert.equal(resEstPast.pastSlots.length, 1);
+    assert.match(resEstPast.pastSlots[0].currentTimeText, /8:39 AM EST/);
+
+    // End-to-end flow check: rejects "Tomorrow 3 PM today 3 PM" at 7:09 PM IST with clear reason,
+    // and accepts "Tomorrow 3 PM tomorrow 5 PM".
+    const slotSession = {
+      state: 'AWAITING_INTERVIEW_SLOT',
+      matchedCandidateIds: ['EMP-101'],
+      selectedCandidateIds: ['EMP-101'],
+      emailTargetIds: ['EMP-101'],
+      includeInterviewSlots: true,
+      navHistory: [],
+    };
+    const rejectedFlow = handleBotMessage({
+      session: slotSession,
+      text: 'Tomorrow 3 PM today 3 PM',
+      candidates: [
+        { candidateId: 'EMP-101', name: 'Aarav', platform: 'ServiceNow', modules: ['ITSM'], experienceYearsMin: 5, active: true },
+      ],
+      config: { isGroupSession: true, nowMs: now7PmIst },
+    });
+    assert.equal(rejectedFlow.nextSession.state, 'AWAITING_INTERVIEW_SLOT');
+    assert.match(rejectedFlow.replies[0].body, /already passed/i);
+    assert.match(rejectedFlow.replies[0].body, /7:09 PM IST/);
+    assert.match(rejectedFlow.replies[0].body, /Valid future slot/i);
+
+    const acceptedFlow = handleBotMessage({
+      session: slotSession,
+      text: 'Tomorrow 3 PM tomorrow 5 PM',
+      candidates: [
+        { candidateId: 'EMP-101', name: 'Aarav', platform: 'ServiceNow', modules: ['ITSM'], experienceYearsMin: 5, active: true },
+      ],
+      config: { isGroupSession: true, nowMs: now7PmIst },
+    });
+    assert.equal(acceptedFlow.nextSession.state, 'AWAITING_CALENDAR_INVITE');
+    assert.equal(acceptedFlow.nextSession.preferredInterviewSlot, 'Tomorrow 3 PM\ntomorrow 5 PM');
     assert.deepEqual(
       parseInterviewSlots('Today 8 AM... Tomorrow 10 AM… Fri 2 PM'),
       ['Today 8 AM', 'Tomorrow 10 AM', 'Fri 2 PM'],
@@ -1539,7 +1615,8 @@ describe('P0/P1/P2 audit regression tests', () => {
       },
       text: 'Today EST 8 AM .. tomorrow IST 10 AM',
       candidates,
-      config: groupConfig,
+      // 12:00 UTC = 7:00 AM EST -> "Today EST 8 AM" is 1 hour in the future
+      config: { ...groupConfig, nowMs: Date.parse('2026-12-30T12:00:00Z') },
     });
     assert.equal(slotStep.nextSession.state, 'AWAITING_CALENDAR_INVITE');
     assert.equal(slotStep.nextSession.preferredInterviewSlot, 'Today EST 8 AM\ntomorrow IST 10 AM');

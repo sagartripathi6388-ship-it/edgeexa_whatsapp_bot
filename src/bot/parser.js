@@ -619,6 +619,87 @@ function looksLikeCompleteSlot(part) {
   );
 }
 
+const DAY_STARTER_BOUNDARY_RE =
+  /\s+(?=(?:today|tomorrow|tmrw|tom|day\s+after\s+tomorrow|next\s+(?:mon|tue|wed|thu|fri|sat|sun)\w*|(?:mon|tue|wed|thu|fri|sat|sun)(?:day|sday|nesday|rsday)?\b|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\w*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\w*\s+\d{1,2}\b|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b))/gi;
+
+const SLOT_TIMEZONE_OFFSETS = {
+  IST: 330,
+  UTC: 0,
+  GMT: 0,
+  EST: -300,
+  EDT: -240,
+  CST: -360,
+  CDT: -300,
+  MST: -420,
+  MDT: -360,
+  PST: -480,
+  PDT: -420,
+  BST: 60,
+  CET: 60,
+  CEST: 120,
+  GST: 240,
+  SGT: 480,
+  AEST: 600,
+  AEDT: 660,
+};
+
+const SLOT_TZ_RE =
+  /(?<![a-z])(ist|utc|gmt|est|edt|cst|cdt|mst|mdt|pst|pdt|bst|cet|cest|gst|sgt|aest|aedt)(?![a-z])/i;
+
+const MONTH_INDEX = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  sept: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+const WEEKDAY_INDEX = {
+  sun: 0,
+  sunday: 0,
+  mon: 1,
+  monday: 1,
+  tue: 2,
+  tues: 2,
+  tuesday: 2,
+  wed: 3,
+  wednesday: 3,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  thursday: 4,
+  fri: 5,
+  friday: 5,
+  sat: 6,
+  saturday: 6,
+};
+
+function splitSpaceSeparatedSlots(trimmed, depth) {
+  if (depth > 3) return [trimmed];
+  DAY_STARTER_BOUNDARY_RE.lastIndex = 0;
+  let match;
+  while ((match = DAY_STARTER_BOUNDARY_RE.exec(trimmed)) !== null) {
+    if (match.index === 0) continue;
+    const left = trimmed.slice(0, match.index).trim();
+    const right = trimmed.slice(match.index).trim();
+    if (looksLikeCompleteSlot(left) && looksLikeCompleteSlot(right)) {
+      return [
+        ...splitSecondarySlotSeparators(left, depth + 1),
+        ...splitSecondarySlotSeparators(right, depth + 1),
+      ];
+    }
+  }
+  return [trimmed];
+}
+
 function splitSecondarySlotSeparators(chunk, depth = 0) {
   const trimmed = chunk.trim();
   if (!trimmed || depth > 3) return trimmed ? [trimmed] : [];
@@ -670,7 +751,215 @@ function splitSecondarySlotSeparators(chunk, depth = 0) {
     return periodParts.flatMap((p) => splitSecondarySlotSeparators(p, depth + 1));
   }
 
-  return [trimmed];
+  // Space-separated complete slots (e.g. "Tomorrow 3 PM tomorrow 5 PM", "Tomorrow 3 PM today 3 PM")
+  return splitSpaceSeparatedSlots(trimmed, depth);
+}
+
+function getLocalPartsAtOffset(utcMs, offsetMinutes) {
+  const shifted = new Date(utcMs + offsetMinutes * 60_000);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth(),
+    day: shifted.getUTCDate(),
+    dow: shifted.getUTCDay(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+  };
+}
+
+function formatClockInTz(utcMs, offsetMinutes, tzLabel) {
+  const p = getLocalPartsAtOffset(utcMs, offsetMinutes);
+  const period = p.hour >= 12 ? 'PM' : 'AM';
+  const h12 = p.hour % 12 === 0 ? 12 : p.hour % 12;
+  const min = String(p.minute).padStart(2, '0');
+  return `${h12}:${min} ${period} ${tzLabel}`;
+}
+
+function localToUtcMs({ year, month, day, hour, minute }, offsetMinutes) {
+  return Date.UTC(year, month, day, hour, minute) - offsetMinutes * 60_000;
+}
+
+function parseSlotTimePart(slotText) {
+  const m12 = slotText.match(/\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)(?![a-z])/i);
+  if (m12) {
+    let hour = Number(m12[1]);
+    const minute = m12[2] ? Number(m12[2]) : 0;
+    const isPm = m12[3].toLowerCase().startsWith('p');
+    if (isPm && hour < 12) hour += 12;
+    if (!isPm && hour === 12) hour = 0;
+    return { hour, minute };
+  }
+  const m24 = slotText.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  if (m24) {
+    return { hour: Number(m24[1]), minute: Number(m24[2]) };
+  }
+  if (/\bnoon\b/i.test(slotText)) return { hour: 12, minute: 0 };
+  if (/\bmidnight\b/i.test(slotText)) return { hour: 0, minute: 0 };
+  // For coarse time-of-day labels, check against the end of that window.
+  if (/\bmorning\b/i.test(slotText)) return { hour: 11, minute: 59 };
+  if (/\bafternoon\b/i.test(slotText)) return { hour: 16, minute: 59 };
+  if (/\bevening\b/i.test(slotText)) return { hour: 20, minute: 59 };
+  if (/\bnight\b/i.test(slotText)) return { hour: 23, minute: 59 };
+  return null;
+}
+
+function shiftDateParts(base, deltaDays) {
+  const d = new Date(Date.UTC(base.year, base.month, base.day + deltaDays));
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth(),
+    day: d.getUTCDate(),
+  };
+}
+
+function parseSlotDatePart(slotText, nowLocal) {
+  if (/\bday\s+after\s+tomorrow\b/i.test(slotText)) {
+    return { ...shiftDateParts(nowLocal, 2), isWeekdayOnly: false, explicit: true };
+  }
+  if (/\b(?:tomorrow|tmrw|tom)\b/i.test(slotText)) {
+    return { ...shiftDateParts(nowLocal, 1), isWeekdayOnly: false, explicit: true };
+  }
+  if (/\btoday\b/i.test(slotText)) {
+    return { year: nowLocal.year, month: nowLocal.month, day: nowLocal.day, isWeekdayOnly: false, explicit: true };
+  }
+
+  const dmyWord = slotText.match(
+    /\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:\s+(\d{2,4}))?\b/i,
+  );
+  if (dmyWord) {
+    const day = Number(dmyWord[1]);
+    const month = MONTH_INDEX[dmyWord[2].toLowerCase()];
+    const rawYear = dmyWord[3] ? Number(dmyWord[3]) : null;
+    const year =
+      rawYear !== null
+        ? rawYear < 100
+          ? 2000 + rawYear
+          : rawYear
+        : month < nowLocal.month - 6
+          ? nowLocal.year + 1
+          : nowLocal.year;
+    if (day >= 1 && day <= 31 && month !== undefined) {
+      return { year, month, day, isWeekdayOnly: false, explicit: true };
+    }
+  }
+
+  const mdyWord = slotText.match(
+    /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:,?\s+(\d{2,4}))?\b/i,
+  );
+  if (mdyWord) {
+    const month = MONTH_INDEX[mdyWord[1].toLowerCase()];
+    const day = Number(mdyWord[2]);
+    const rawYear = mdyWord[3] ? Number(mdyWord[3]) : null;
+    const year =
+      rawYear !== null
+        ? rawYear < 100
+          ? 2000 + rawYear
+          : rawYear
+        : month < nowLocal.month - 6
+          ? nowLocal.year + 1
+          : nowLocal.year;
+    if (day >= 1 && day <= 31 && month !== undefined) {
+      return { year, month, day, isWeekdayOnly: false, explicit: true };
+    }
+  }
+
+  const numericDate = slotText.match(/\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b/);
+  if (numericDate) {
+    const day = Number(numericDate[1]);
+    const month = Number(numericDate[2]) - 1;
+    const rawYear = numericDate[3] ? Number(numericDate[3]) : null;
+    const year =
+      rawYear !== null
+        ? rawYear < 100
+          ? 2000 + rawYear
+          : rawYear
+        : month < nowLocal.month - 6
+          ? nowLocal.year + 1
+          : nowLocal.year;
+    if (day >= 1 && day <= 31 && month >= 0 && month <= 11) {
+      return { year, month, day, isWeekdayOnly: false, explicit: true };
+    }
+  }
+
+  const wdMatch = slotText.match(
+    /\b(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)\b/i,
+  );
+  if (wdMatch) {
+    const targetDow = WEEKDAY_INDEX[wdMatch[1].toLowerCase()];
+    const delta = (targetDow - nowLocal.dow + 7) % 7;
+    return { ...shiftDateParts(nowLocal, delta), isWeekdayOnly: true, explicit: true };
+  }
+
+  return { year: nowLocal.year, month: nowLocal.month, day: nowLocal.day, isWeekdayOnly: false, explicit: false };
+}
+
+/**
+ * Validates parsed interview slots against the current time.
+ * Defaults to IST (UTC+05:30) unless the slot specifies its own timezone (e.g. EST, UTC, PST).
+ * Unparseable free-text slots are allowed through so human coordinators can review them.
+ */
+export function validateInterviewSlots(slots, { nowMs = Date.now(), defaultTz = 'IST' } = {}) {
+  const list = Array.isArray(slots) ? slots : [];
+  const validSlots = [];
+  const pastSlots = [];
+  let prevExplicitTz = '';
+
+  for (const slot of list) {
+    const cleanSlot = String(slot || '').trim();
+    if (!cleanSlot) continue;
+
+    const tzMatch = cleanSlot.match(SLOT_TZ_RE);
+    const hasExplicitTz = Boolean(tzMatch);
+    const timePart = parseSlotTimePart(cleanSlot);
+    const probeOffset = hasExplicitTz
+      ? SLOT_TIMEZONE_OFFSETS[tzMatch[1].toUpperCase()]
+      : SLOT_TIMEZONE_OFFSETS[defaultTz] ?? 330;
+    const probeNowLocal = getLocalPartsAtOffset(nowMs, probeOffset);
+    const dateCheck = parseSlotDatePart(cleanSlot, probeNowLocal);
+
+    // If a follow-up slot is just a bare time (e.g. "Today EST 8 AM or 10 AM"), inherit previous explicit TZ.
+    const tzLabel = hasExplicitTz
+      ? tzMatch[1].toUpperCase()
+      : !dateCheck.explicit && prevExplicitTz
+        ? prevExplicitTz
+        : defaultTz;
+    if (hasExplicitTz) prevExplicitTz = tzLabel;
+
+    const offsetMinutes = SLOT_TIMEZONE_OFFSETS[tzLabel] ?? SLOT_TIMEZONE_OFFSETS.IST;
+    const nowLocal = getLocalPartsAtOffset(nowMs, offsetMinutes);
+    const datePart = parseSlotDatePart(cleanSlot, nowLocal);
+
+    if (!timePart && !datePart.explicit) {
+      validSlots.push(cleanSlot);
+      continue;
+    }
+
+    const slotHour = timePart ? timePart.hour : 23;
+    const slotMinute = timePart ? timePart.minute : 59;
+    const candidateMs = localToUtcMs(
+      { year: datePart.year, month: datePart.month, day: datePart.day, hour: slotHour, minute: slotMinute },
+      offsetMinutes,
+    );
+
+    // Bare weekday matching today after the hour passed refers to next week's occurrence.
+    if (datePart.isWeekdayOnly && candidateMs <= nowMs) {
+      validSlots.push(cleanSlot);
+      continue;
+    }
+
+    if (candidateMs <= nowMs) {
+      pastSlots.push({
+        slot: cleanSlot,
+        tzLabel,
+        currentTimeText: formatClockInTz(nowMs, offsetMinutes, tzLabel),
+        reason: `has already passed (current time is *${formatClockInTz(nowMs, offsetMinutes, tzLabel)}*)`,
+      });
+    } else {
+      validSlots.push(cleanSlot);
+    }
+  }
+
+  return { validSlots, pastSlots };
 }
 
 /**

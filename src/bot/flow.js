@@ -9,6 +9,7 @@ import {
   parseInterviewSlots,
   parseRequirementInput,
   stripWakePhrase,
+  validateInterviewSlots,
 } from './parser.js';
 import { matchCandidates } from './matcher.js';
 import { computeSnapshotPageInfo, SNAPSHOT_PAGE_SIZE } from '../services/listImage.js';
@@ -2458,13 +2459,42 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
 
     const slots = parseInterviewSlots(text);
-    if (slots.length < 2) {
+    const { validSlots, pastSlots } = validateInterviewSlots(slots, { nowMs });
+
+    if (pastSlots.length > 0) {
+      const lines = [
+        "⚠️ I can't accept past interview slot(s):",
+        ...pastSlots.map((p) => `• *${p.slot}* — ${p.reason}`),
+      ];
+      if (validSlots.length > 0) {
+        lines.push('', '✅ Valid future slot(s) noted:', ...validSlots.map((s) => `• ${s}`));
+      }
+      lines.push(
+        '',
+        'Please share at least *2 future interview slots* (e.g. *Tomorrow 3 PM* and *Tomorrow 5 PM*, or include a timezone like *Today 3 PM EST*).',
+      );
+      const pastBody = lines.join('\n');
+      return {
+        nextSession: current,
+        replies: [
+          makePromptReply({
+            body: pastBody,
+            text: withNav(pastBody),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
+        ],
+        lead: null,
+      };
+    }
+
+    if (validSlots.length < 2) {
       const slotRetryBody = [
         '⚠️ Please share at least *2 preferred interview slots* so we can coordinate smoothly.',
         '',
         '*Example:*',
-        '1. Tomorrow, 3:00 PM IST',
-        '2. 26 Dec, 11:00 AM – 1:00 PM IST',
+        '1. Tomorrow 3:00 PM IST',
+        '2. Tomorrow 5:00 PM IST',
       ].join('\n');
       return {
         nextSession: current,
@@ -2480,7 +2510,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
     }
 
-    const combinedSlots = slots.join('\n').slice(0, 500);
+    const combinedSlots = validSlots.join('\n').slice(0, 500);
     return {
       nextSession: {
         ...current,
