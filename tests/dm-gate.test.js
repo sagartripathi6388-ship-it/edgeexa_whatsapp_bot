@@ -97,6 +97,41 @@ describe('DM access gating & edge cases', () => {
       resolveDmAccess({ dmEnabled: true, dmAccessDoc: null, matchingGroups: [] }),
       { mode: 'open' },
     );
+
+    // Auto-approved via group must NOT keep access after removal from all enabled groups.
+    assert.deepEqual(
+      resolveDmAccess({
+        dmEnabled: false,
+        dmAccessDoc: { status: 'APPROVED', approvalSource: 'GROUP_AUTO', sourceGroupNames: ['Alpha'] },
+        matchingGroups: [],
+      }),
+      { mode: 'query_gate', alreadyPending: false },
+    );
+    assert.deepEqual(
+      resolveDmAccess({
+        dmEnabled: false,
+        dmAccessDoc: { status: 'APPROVED', approvalSource: 'GROUP_AUTO', sourceGroupNames: ['Alpha'] },
+        matchingGroups: [groupA],
+      }),
+      { mode: 'group_scoped', groupConfig: groupA },
+    );
+
+    // Auto-allowed via Open DM must NOT keep access after Global DM is turned OFF.
+    assert.deepEqual(
+      resolveDmAccess({
+        dmEnabled: false,
+        dmAccessDoc: { status: 'APPROVED', approvalSource: 'OPEN_DM' },
+        matchingGroups: [],
+      }),
+      { mode: 'query_gate', alreadyPending: false },
+    );
+
+    // Explicit manual approval survives Global DM OFF.
+    const manualApproved = { status: 'APPROVED', approvalSource: 'MANUAL', showAllCandidates: true };
+    assert.deepEqual(
+      resolveDmAccess({ dmEnabled: false, dmAccessDoc: manualApproved, matchingGroups: [] }),
+      { mode: 'approved', dmAccessDoc: manualApproved },
+    );
   });
 
   it('resolves notification recipients, validates DM settings schema, and escapes email HTML', () => {

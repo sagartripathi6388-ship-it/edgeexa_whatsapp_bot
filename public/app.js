@@ -2361,6 +2361,17 @@
             ? 'pill-err'
             : 'pill-warn';
       statusTd.appendChild(el('span', `pill ${pillClass}`, entry.status));
+      if (entry.status === 'APPROVED' && entry.approvalSource === 'GROUP_AUTO') {
+        const groupLabel =
+          Array.isArray(entry.sourceGroupNames) && entry.sourceGroupNames.length > 0
+            ? entry.sourceGroupNames.join(', ')
+            : 'WhatsApp Group';
+        statusTd.appendChild(
+          el('div', 'muted', `Auto approved via WhatsApp group: ${groupLabel}`),
+        );
+      } else if (entry.status === 'APPROVED' && entry.approvalSource === 'OPEN_DM') {
+        statusTd.appendChild(el('div', 'muted', 'Allowed via Open DM'));
+      }
       if (
         (entry.status === 'PENDING' || entry.status === 'BLOCKED') &&
         todayKey &&
@@ -2384,9 +2395,15 @@
       tr.appendChild(el('td', 'muted', entry.lastQuery || '—'));
 
       const scopeText =
-        entry.showAllCandidates === false
-          ? `Selected (${(entry.assignedCandidateIds || []).length})${entry.spokespersonName ? ` • ${entry.spokespersonName}` : ''}`
-          : `All Profiles${entry.spokespersonName ? ` • ${entry.spokespersonName}` : ''}`;
+        entry.approvalSource === 'GROUP_AUTO'
+          ? `Group scope: ${
+              Array.isArray(entry.sourceGroupNames) && entry.sourceGroupNames.length > 0
+                ? entry.sourceGroupNames.join(', ')
+                : 'WhatsApp Group'
+            }`
+          : entry.showAllCandidates === false
+            ? `Selected (${(entry.assignedCandidateIds || []).length})${entry.spokespersonName ? ` • ${entry.spokespersonName}` : ''}`
+            : `All Profiles${entry.spokespersonName ? ` • ${entry.spokespersonName}` : ''}`;
       tr.appendChild(el('td', '', scopeText));
 
       const actTd = document.createElement('td');

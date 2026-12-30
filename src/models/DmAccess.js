@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 
 export const DM_ACCESS_STATUSES = ['PENDING', 'APPROVED', 'BLOCKED'];
+export const DM_APPROVAL_SOURCES = ['MANUAL', 'REQUEST', 'GROUP_AUTO', 'OPEN_DM'];
 
 const dmAccessSchema = new mongoose.Schema(
   {
@@ -14,6 +15,13 @@ const dmAccessSchema = new mongoose.Schema(
       default: 'PENDING',
       index: true,
     },
+    approvalSource: {
+      type: String,
+      enum: DM_APPROVAL_SOURCES,
+      default: 'MANUAL',
+    },
+    sourceGroupNames: { type: [String], default: [] },
+    sourceGroupJids: { type: [String], default: [] },
     lastQuery: { type: String, default: '', trim: true, maxlength: 1000 },
     statusCheckCount: { type: Number, default: 0, min: 0 },
     statusCheckDate: { type: String, default: '', trim: true },

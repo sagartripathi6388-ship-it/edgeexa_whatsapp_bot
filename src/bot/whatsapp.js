@@ -2327,6 +2327,9 @@ export class WhatsAppBotManager {
                   name: reqName,
                   email: reqEmail,
                   lastQuery: cleanQuery,
+                  approvalSource: 'REQUEST',
+                  sourceGroupNames: [],
+                  sourceGroupJids: [],
                 },
                 $setOnInsert: {
                   status: 'PENDING',
@@ -2504,7 +2507,48 @@ export class WhatsAppBotManager {
             });
             return;
           }
+          const upsertGroupAutoAccess = async (groupConfigs) => {
+            if (!phoneDigits || !Array.isArray(groupConfigs) || groupConfigs.length === 0) return;
+            // Never overwrite an explicit manual approval/block override.
+            if (
+              dmAccessDoc?.status === 'BLOCKED' ||
+              (dmAccessDoc?.status === 'APPROVED' &&
+                dmAccessDoc.approvalSource !== 'GROUP_AUTO' &&
+                dmAccessDoc.approvalSource !== 'OPEN_DM')
+            ) {
+              return;
+            }
+            const groupNames = [
+              ...new Set(groupConfigs.map((g) => String(g.name || 'Unnamed Group').trim()).filter(Boolean)),
+            ];
+            const groupJids = [...new Set(groupConfigs.map((g) => String(g.jid || '').trim()).filter(Boolean))];
+            try {
+              await DmAccess.findOneAndUpdate(
+                { phoneDigits, status: { $ne: 'BLOCKED' } },
+                {
+                  $set: {
+                    phoneDigits,
+                    phone: formatPhoneDisplay(phoneDigits),
+                    ...(pushName && !dmAccessDoc?.name ? { name: pushName } : {}),
+                    status: 'APPROVED',
+                    approvalSource: 'GROUP_AUTO',
+                    sourceGroupNames: groupNames,
+                    sourceGroupJids: groupJids,
+                    statusCheckCount: 0,
+                    statusCheckDate: '',
+                    statusCheckTimestamps: [],
+                  },
+                },
+                { upsert: true },
+              );
+            } catch (err) {
+              // Ignore E11000 race if Admin blocked the same phone concurrently.
+              if (err?.code !== 11000) throw err;
+            }
+          };
+
           if (access.mode === 'group_select') {
+            await upsertGroupAutoAccess(access.groups);
             await Session.findOneAndUpdate(
               { jid: sessionKey },
               {
@@ -2514,6 +2558,7 @@ export class WhatsAppBotManager {
                   mentionJid: '',
                   sourceGroupJid: '',
                   dmGroupOptionJids: access.groups.slice(0, 9).map((g) => g.jid),
+                  dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
                   replyMode: 'dm',
                   warnedAt: null,
                   expiresAt: new Date(now + timeoutMs),
@@ -2533,6 +2578,7 @@ export class WhatsAppBotManager {
             return;
           }
           if (access.mode === 'group_scoped') {
+            await upsertGroupAutoAccess([access.groupConfig]);
             effectiveGroupConfig = access.groupConfig;
             dmGroupEntryTrigger = true;
           } else if (access.mode === 'approved') {
@@ -2542,8 +2588,37 @@ export class WhatsAppBotManager {
               spokespersonId: access.dmAccessDoc.spokespersonId || dmDefaultSpokespersonId,
               ccEmails: access.dmAccessDoc.ccEmails || [],
             };
+          } else if (access.mode === 'open' && phoneDigits) {
+            // Log every DM number in Admin Panel even when global open DM is enabled.
+            if (!dmAccessDoc || dmAccessDoc.status === 'PENDING') {
+              try {
+                await DmAccess.findOneAndUpdate(
+                  { phoneDigits, status: { $ne: 'BLOCKED' } },
+                  {
+                    $set: {
+                      phoneDigits,
+                      phone: formatPhoneDisplay(phoneDigits),
+                      ...(pushName && !dmAccessDoc?.name ? { name: pushName } : {}),
+                      status: 'APPROVED',
+                      approvalSource: 'OPEN_DM',
+                      sourceGroupNames: [],
+                      sourceGroupJids: [],
+                      statusCheckCount: 0,
+                      statusCheckDate: '',
+                      statusCheckTimestamps: [],
+                    },
+                  },
+                  { upsert: true },
+                );
+              } catch (err) {
+                if (err?.code !== 11000) throw err;
+              }
+            }
           }
-        } else if (dmAccessDoc?.status === 'APPROVED') {
+        } else if (
+          dmAccessDoc?.status === 'APPROVED' &&
+          dmAccessDoc.approvalSource !== 'GROUP_AUTO'
+        ) {
           dmScopeOverride = {
             showAllCandidates: dmAccessDoc.showAllCandidates !== false,
             assignedCandidateIds: dmAccessDoc.assignedCandidateIds || [],

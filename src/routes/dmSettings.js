@@ -159,6 +159,9 @@ export function createDmSettingsRouter() {
             name: parsed.data.name,
             email: parsed.data.email,
             status: parsed.data.status,
+            approvalSource: 'MANUAL',
+            sourceGroupNames: [],
+            sourceGroupJids: [],
             statusCheckCount: 0,
             statusCheckDate: '',
             statusCheckTimestamps: [],
@@ -214,6 +217,17 @@ export function createDmSettingsRouter() {
     try {
       if (parsed.data.spokespersonId !== undefined) {
         updates.spokespersonId = await resolveOptionalSpokespersonId(parsed.data.spokespersonId);
+      }
+      const touchesAccessPolicy =
+        parsed.data.status !== undefined ||
+        parsed.data.showAllCandidates !== undefined ||
+        parsed.data.assignedCandidateIds !== undefined ||
+        parsed.data.spokespersonId !== undefined ||
+        parsed.data.ccEmails !== undefined;
+      if (touchesAccessPolicy) {
+        updates.approvalSource = 'MANUAL';
+        updates.sourceGroupNames = [];
+        updates.sourceGroupJids = [];
       }
       if (parsed.data.status !== undefined) {
         const existing = await DmAccess.findById(id).select('status').lean();

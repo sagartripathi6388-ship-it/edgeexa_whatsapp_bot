@@ -368,12 +368,19 @@ export function truncateButtonLabel(label, maxLen = 20) {
  * - Global dmEnabled === true -> allow in DM.
  * - Otherwise -> query_gate (do NOT show menu or profiles).
  */
+function isManualApprovedDoc(dmAccessDoc) {
+  if (dmAccessDoc?.status !== 'APPROVED') return false;
+  const src = dmAccessDoc.approvalSource;
+  // Legacy records without approvalSource are treated as explicit manual approvals.
+  return src !== 'GROUP_AUTO' && src !== 'OPEN_DM';
+}
+
 export function resolveDmAccess({ dmEnabled = false, dmAccessDoc = null, matchingGroups = [] } = {}) {
   const groups = Array.isArray(matchingGroups) ? matchingGroups : [];
   if (dmAccessDoc?.status === 'BLOCKED') {
     return { mode: 'blocked' };
   }
-  if (dmAccessDoc?.status === 'APPROVED' && dmAccessDoc.showAllCandidates === false) {
+  if (isManualApprovedDoc(dmAccessDoc) && dmAccessDoc.showAllCandidates === false) {
     return { mode: 'approved', dmAccessDoc };
   }
   if (groups.length === 1) {
@@ -382,7 +389,7 @@ export function resolveDmAccess({ dmEnabled = false, dmAccessDoc = null, matchin
   if (groups.length >= 2) {
     return { mode: 'group_select', groups };
   }
-  if (dmAccessDoc?.status === 'APPROVED') {
+  if (isManualApprovedDoc(dmAccessDoc)) {
     return { mode: 'approved', dmAccessDoc };
   }
   if (dmEnabled) {
