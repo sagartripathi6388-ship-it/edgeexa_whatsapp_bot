@@ -30,6 +30,11 @@ const sessionSchema = new mongoose.Schema(
     mentionJid: { type: String, default: '', trim: true },
     sourceGroupJid: { type: String, default: '', trim: true },
     dmGroupOptionJids: { type: [String], default: [] },
+    dmAccessDraft: {
+      name: { type: String, default: '', trim: true, maxlength: 120 },
+      email: { type: String, default: '', trim: true, lowercase: true, maxlength: 160 },
+      query: { type: String, default: '', trim: true, maxlength: 1000 },
+    },
     replyMode: { type: String, enum: ['dm', 'group'], default: 'dm' },
     state: { type: String, enum: SESSION_STATES, default: 'NEW' },
     requirement: {

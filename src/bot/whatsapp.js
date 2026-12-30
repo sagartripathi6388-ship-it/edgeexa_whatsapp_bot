@@ -36,10 +36,15 @@ import {
   sendRequirementEmail,
 } from '../services/mailer.js';
 import {
+  EMPTY_DM_ACCESS_DRAFT,
+  buildDmAccessMissingDetailsReply,
   buildDmAccessQueryPromptReply,
-  buildDmBlockedReply,
   buildDmGroupChoiceReply,
   buildDmQuerySubmittedReply,
+  buildDmQueueReply,
+  buildDmStatusLimitBlockedReply,
+  evaluateDmStatusCheck,
+  parseDmAccessRequestInput,
   pickDmGroupOption,
   resolveDmAccess,
   resolveDmNotifyRecipients,
@@ -1003,6 +1008,7 @@ export class WhatsAppBotManager {
                 mentionJid: '',
                 sourceGroupJid: '',
                 dmGroupOptionJids: [],
+                dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
                 replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
@@ -2156,6 +2162,41 @@ export class WhatsAppBotManager {
         ]);
         dmDefaultSpokespersonId = dmSettings.dmSpokespersonId || null;
 
+        // Shared rate-limited queue reply for both PENDING and BLOCKED (identical wording + 5-min burst limit).
+        const sendRateLimitedQueueReply = async () => {
+          const check = evaluateDmStatusCheck({
+            dmAccessDoc,
+            now: new Date(now),
+          });
+          if (check.shouldPersist && phoneDigits) {
+            await DmAccess.findOneAndUpdate(
+              { phoneDigits, status: { $in: ['PENDING', 'BLOCKED'] } },
+              {
+                $set: {
+                  statusCheckDate: check.dateKey,
+                  statusCheckCount: check.nextCount,
+                  statusCheckTimestamps: check.timestamps,
+                },
+              },
+            );
+          }
+          if (check.action === 'silent') {
+            return;
+          }
+          const queueReply =
+            check.action === 'limit_reached'
+              ? buildDmStatusLimitBlockedReply()
+              : buildDmQueueReply();
+          await this._sendReplies({
+            sock,
+            targetJid: targetReplyJid,
+            replies: [queueReply],
+            quotedMsg: null,
+            mentionJid: null,
+            candidates: [],
+          });
+        };
+
         // Explicit admin block always takes effect immediately, even mid-session.
         if (dmAccessDoc?.status === 'BLOCKED') {
           if (existingSession) {
@@ -2168,6 +2209,7 @@ export class WhatsAppBotManager {
                   mentionJid: '',
                   sourceGroupJid: '',
                   dmGroupOptionJids: [],
+                  dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
                   replyMode: 'dm',
                   requirement: EMPTY_REQUIREMENT,
                   matchedCandidateIds: [],
@@ -2188,39 +2230,33 @@ export class WhatsAppBotManager {
             );
           }
           if (activeSession || matchesWakeWord(text, this.config.wakeWords)) {
-            await this._sendReplies({
-              sock,
-              targetJid: targetReplyJid,
-              replies: [buildDmBlockedReply()],
-              quotedMsg: null,
-              mentionJid: null,
-              candidates: [],
-            });
+            await sendRateLimitedQueueReply();
           }
           return;
         }
 
-        // Edge Case 1 continuation: unknown DM user replying with their access query.
+        // Edge Case 1 continuation: unknown DM user must provide Name, Professional Email ID, and Query (all mandatory).
         if (activeSession?.state === 'AWAITING_DM_ACCESS_QUERY') {
           const isAbort =
             parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose: true })
               ?.action === 'close';
-          await Session.findOneAndUpdate(
-            { jid: sessionKey },
-            {
-              $set: {
-                state: 'NEW',
-                targetJid: '',
-                mentionJid: '',
-                sourceGroupJid: '',
-                dmGroupOptionJids: [],
-                warnedAt: null,
-                expiresAt: new Date(now),
-                cleanupAt: new Date(now + cleanupMs),
-              },
-            },
-          );
           if (isAbort) {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: 'NEW',
+                  targetJid: '',
+                  mentionJid: '',
+                  sourceGroupJid: '',
+                  dmGroupOptionJids: [],
+                  dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
+                  warnedAt: null,
+                  expiresAt: new Date(now),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
             await this._sendReplies({
               sock,
               targetJid: targetReplyJid,
@@ -2237,7 +2273,50 @@ export class WhatsAppBotManager {
             return;
           }
 
-          const cleanQuery = String(text || '').trim().slice(0, 1000);
+          const parsedAccess = parseDmAccessRequestInput(text, activeSession.dmAccessDraft, {
+            wakeWords: this.config.wakeWords,
+          });
+          if (!parsedAccess.complete) {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  dmAccessDraft: parsedAccess.draft,
+                  warnedAt: null,
+                  expiresAt: new Date(now + timeoutMs),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [buildDmAccessMissingDetailsReply(parsedAccess)],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          const { name: reqName, email: reqEmail, query: cleanQuery } = parsedAccess.draft;
+          await Session.findOneAndUpdate(
+            { jid: sessionKey },
+            {
+              $set: {
+                state: 'NEW',
+                targetJid: '',
+                mentionJid: '',
+                sourceGroupJid: '',
+                dmGroupOptionJids: [],
+                dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
+                warnedAt: null,
+                expiresAt: new Date(now),
+                cleanupAt: new Date(now + cleanupMs),
+              },
+            },
+          );
+
           if (phoneDigits) {
             await DmAccess.findOneAndUpdate(
               { phoneDigits },
@@ -2245,8 +2324,9 @@ export class WhatsAppBotManager {
                 $set: {
                   phoneDigits,
                   phone: formatPhoneDisplay(phoneDigits),
+                  name: reqName,
+                  email: reqEmail,
                   lastQuery: cleanQuery,
-                  ...(pushName && !dmAccessDoc?.name ? { name: pushName } : {}),
                 },
                 $setOnInsert: {
                   status: 'PENDING',
@@ -2269,15 +2349,16 @@ export class WhatsAppBotManager {
             to: notify.to,
             ccEmails: notify.ccEmails,
             requesterPhone: phone,
-            requesterName: pushName,
+            requesterName: reqName,
+            requesterEmail: reqEmail,
             queryText: cleanQuery,
           });
           await Lead.create({
             type: 'DM_ACCESS_REQUEST',
             phone,
             jid: senderJid,
-            pushName,
-            email: '',
+            pushName: reqName || pushName,
+            email: reqEmail,
             toEmails: mailResult.toEmails || (notify.to ? [notify.to] : []),
             ccEmails: mailResult.ccEmails || notify.ccEmails,
             spokespersonId: spDoc?._id || null,
@@ -2387,40 +2468,36 @@ export class WhatsAppBotManager {
             matchingGroups,
           });
           if (access.mode === 'blocked') {
-            await this._sendReplies({
-              sock,
-              targetJid: targetReplyJid,
-              replies: [buildDmBlockedReply()],
-              quotedMsg: null,
-              mentionJid: null,
-              candidates: [],
-            });
+            await sendRateLimitedQueueReply();
             return;
           }
           if (access.mode === 'query_gate') {
-            if (!access.alreadyPending) {
-              await Session.findOneAndUpdate(
-                { jid: sessionKey },
-                {
-                  $set: {
-                    state: 'AWAITING_DM_ACCESS_QUERY',
-                    targetJid: targetReplyJid,
-                    mentionJid: '',
-                    sourceGroupJid: '',
-                    dmGroupOptionJids: [],
-                    replyMode: 'dm',
-                    warnedAt: null,
-                    expiresAt: new Date(now + timeoutMs),
-                    cleanupAt: new Date(now + cleanupMs),
-                  },
-                },
-                { upsert: true },
-              );
+            if (access.alreadyPending) {
+              await sendRateLimitedQueueReply();
+              return;
             }
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: 'AWAITING_DM_ACCESS_QUERY',
+                  targetJid: targetReplyJid,
+                  mentionJid: '',
+                  sourceGroupJid: '',
+                  dmGroupOptionJids: [],
+                  dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
+                  replyMode: 'dm',
+                  warnedAt: null,
+                  expiresAt: new Date(now + timeoutMs),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+              { upsert: true },
+            );
             await this._sendReplies({
               sock,
               targetJid: targetReplyJid,
-              replies: [buildDmAccessQueryPromptReply({ alreadyPending: access.alreadyPending })],
+              replies: [buildDmAccessQueryPromptReply({ alreadyPending: false })],
               quotedMsg: null,
               mentionJid: null,
               candidates: [],
@@ -2562,6 +2639,7 @@ export class WhatsAppBotManager {
                 mentionJid: '',
                 sourceGroupJid: '',
                 dmGroupOptionJids: [],
+                dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
                 replyMode: 'dm',
                 requirement: EMPTY_REQUIREMENT,
                 matchedCandidateIds: [],
@@ -2591,6 +2669,7 @@ export class WhatsAppBotManager {
               mentionJid: activeMentionJid,
               sourceGroupJid,
               dmGroupOptionJids: [],
+              dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
               replyMode: finalReplyMode,
               requirement: nextSession.requirement,
               matchedCandidateIds: nextSession.matchedCandidateIds,

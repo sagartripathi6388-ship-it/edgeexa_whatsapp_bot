@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
+import {
+  getIstDateKey,
+  MAX_STATUS_CHECKS_PER_WINDOW,
+  STATUS_CHECK_WINDOW_MS,
+} from '../bot/dmGate.js';
 import { getDbStatus } from '../config/db.js';
 import { logger } from '../config/logger.js';
 import { formatPhoneDisplay, normalizePhoneDigits } from '../config/phone.js';
@@ -84,6 +89,9 @@ export function createDmSettingsRouter() {
       settings,
       spokespeople,
       mailerConfigured: isMailerConfigured(),
+      todayKey: getIstDateKey(),
+      maxStatusChecksPerWindow: MAX_STATUS_CHECKS_PER_WINDOW,
+      statusCheckWindowMs: STATUS_CHECK_WINDOW_MS,
       accessList: accessList.map((doc) => {
         const spId = doc.spokespersonId ? String(doc.spokespersonId) : '';
         const sp = spId ? spMap.get(spId) : null;
@@ -151,6 +159,9 @@ export function createDmSettingsRouter() {
             name: parsed.data.name,
             email: parsed.data.email,
             status: parsed.data.status,
+            statusCheckCount: 0,
+            statusCheckDate: '',
+            statusCheckTimestamps: [],
             showAllCandidates: parsed.data.showAllCandidates,
             assignedCandidateIds: cleanAssigned,
             spokespersonId,
@@ -203,6 +214,17 @@ export function createDmSettingsRouter() {
     try {
       if (parsed.data.spokespersonId !== undefined) {
         updates.spokespersonId = await resolveOptionalSpokespersonId(parsed.data.spokespersonId);
+      }
+      if (parsed.data.status !== undefined) {
+        const existing = await DmAccess.findById(id).select('status').lean();
+        if (!existing) {
+          return res.status(404).json({ error: 'DM access entry not found.' });
+        }
+        if (existing.status !== parsed.data.status) {
+          updates.statusCheckCount = 0;
+          updates.statusCheckDate = '';
+          updates.statusCheckTimestamps = [];
+        }
       }
       const updated = await DmAccess.findByIdAndUpdate(
         id,

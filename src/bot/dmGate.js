@@ -1,6 +1,352 @@
 /**
  * Pure DM access gating & multi-group selection helpers (zero DB / socket I/O).
  */
+import { isValidEmail } from '../services/mailer.js';
+import { extractEmails, matchesWakeWord } from './parser.js';
+
+export const EMPTY_DM_ACCESS_DRAFT = Object.freeze({ name: '', email: '', query: '' });
+
+const PERSONAL_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.co.in',
+  'yahoo.in',
+  'yahoo.co.uk',
+  'ymail.com',
+  'hotmail.com',
+  'hotmail.co.in',
+  'hotmail.co.uk',
+  'outlook.com',
+  'outlook.in',
+  'live.com',
+  'live.in',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'rediffmail.com',
+  'proton.me',
+  'protonmail.com',
+  'aol.com',
+  'gmx.com',
+  'mail.com',
+]);
+
+const REQUIREMENT_HINT_RE =
+  /\b(?:need|needs|looking|require|required|requirement|want|hire|hiring|developer|developers|dev|engineer|consultant|architect|admin|servicenow|ivanti|itsm|itom|itam|cmdb|hrsd|csm|secops|grc|spm|bench|profile|profiles|resource|resources|immediate|experience|years?|yrs?|access|support|project|inquiry|enquiry)\b/i;
+
+const PURE_GREETING_RE = /^(?:hi+|hello+|hey+|hlo+|hy+|namaste|ok+|okay|yes|no|test|edgeexa|edgexa|bot|sir|madam|bro|ji|please|plz|thanks|thank\s+you)[\s!.,?]*$/i;
+
+export function isWorkEmail(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!isValidEmail(clean)) return false;
+  const domain = clean.split('@')[1] || '';
+  if (!domain || !domain.includes('.')) return false;
+  return !PERSONAL_EMAIL_DOMAINS.has(domain);
+}
+
+function isPureGreetingOrWake(value, wakeWords = ['edgeexa', 'edgexa']) {
+  const clean = String(value || '').trim();
+  if (!clean) return true;
+  if (PURE_GREETING_RE.test(clean)) return true;
+  if (matchesWakeWord(clean, wakeWords)) {
+    const stripped = wakeWords.reduce(
+      (acc, w) => acc.replace(new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ''),
+      clean,
+    );
+    const leftover = stripped.replace(/[\s!.,?@]+/g, ' ').trim();
+    if (!leftover || PURE_GREETING_RE.test(leftover)) return true;
+  }
+  return false;
+}
+
+function cleanNameValue(raw) {
+  return String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+function isValidPersonName(value, wakeWords = ['edgeexa', 'edgexa']) {
+  const clean = cleanNameValue(value);
+  if (clean.length < 2 || clean.length > 120) return false;
+  if (clean.includes('@')) return false;
+  if (!/[\p{L}]/u.test(clean)) return false;
+  if (isPureGreetingOrWake(clean, wakeWords)) return false;
+  return true;
+}
+
+function looksLikePersonName(value, wakeWords = ['edgeexa', 'edgexa']) {
+  const clean = cleanNameValue(value);
+  if (!isValidPersonName(clean, wakeWords)) return false;
+  if (clean.length > 60) return false;
+  if (/\d/.test(clean)) return false;
+  const words = clean.split(/\s+/);
+  if (words.length > 5) return false;
+  if (REQUIREMENT_HINT_RE.test(clean)) return false;
+  return true;
+}
+
+function isValidQueryValue(value, wakeWords = ['edgeexa', 'edgexa']) {
+  const clean = String(value || '').trim();
+  if (clean.length < 4 || clean.length > 1000) return false;
+  if (isPureGreetingOrWake(clean, wakeWords)) return false;
+  return true;
+}
+
+/**
+ * Parses Name, Professional Email ID, and Query from a single structured message
+ * OR sequential replies while preserving already-collected draft fields.
+ * All 3 fields are mandatory before a DM access request is submitted.
+ */
+export function parseDmAccessRequestInput(
+  text,
+  existing = EMPTY_DM_ACCESS_DRAFT,
+  { wakeWords = ['edgeexa', 'edgexa'] } = {},
+) {
+  const draft = {
+    name: cleanNameValue(existing?.name || ''),
+    email: String(existing?.email || '').trim().toLowerCase().slice(0, 160),
+    query: String(existing?.query || '').trim().slice(0, 1000),
+  };
+
+  let rejectedPersonalEmail = '';
+  let invalidEmail = '';
+  let ignoredWakeWord = false;
+
+  const normalizedInput = String(text || '')
+    .replace(/\r\n/g, '\n')
+    .replace(
+      /[,;|]\s*(?=(?:(?:full\s+)?name|(?:(?:work|professional|business|official|company)\s+)?e-?mail(?:\s+id|\s+address)?|query|requirement|req|message|need|details?)\s*[:\-])/gi,
+      '\n',
+    );
+  const rawLines = normalizedInput
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (rawLines.length === 0) {
+    return {
+      draft,
+      missing: getMissingDmAccessFields(draft),
+      complete: false,
+      rejectedPersonalEmail,
+      invalidEmail,
+      ignoredWakeWord,
+    };
+  }
+
+  const labelNameRe = /^(?:full\s+)?name\s*[:\-]\s*(.+)$/i;
+  const labelEmailRe =
+    /^(?:(?:work|professional|business|official|company)\s+)?e-?mail(?:\s+id|\s+address)?\s*[:\-]\s*(.+)$/i;
+  const labelQueryRe = /^(?:query|requirement|req|message|need|details?)\s*[:\-]\s*(.+)$/i;
+
+  const validateAndApplyEmail = (rawCandidate) => {
+    const extracted = extractEmails(rawCandidate);
+    if (extracted.length > 0) {
+      const candidate = extracted[0].toLowerCase();
+      if (isWorkEmail(candidate)) {
+        draft.email = candidate;
+        return true;
+      }
+      rejectedPersonalEmail = candidate;
+      return false;
+    }
+    const token = String(rawCandidate || '').trim().split(/\s+/)[0] || '';
+    if (token.includes('@')) {
+      invalidEmail = token.slice(0, 120);
+    }
+    return false;
+  };
+
+  const unlabeledLines = [];
+  let inQueryBlock = false;
+  let labeledQueryLines = [];
+  let sawAnyLabel = false;
+
+  for (const line of rawLines) {
+    const nameMatch = line.match(labelNameRe);
+    if (nameMatch) {
+      sawAnyLabel = true;
+      inQueryBlock = false;
+      const val = cleanNameValue(nameMatch[1]);
+      if (isValidPersonName(val, wakeWords)) {
+        draft.name = val;
+      }
+      continue;
+    }
+
+    const emailMatch = line.match(labelEmailRe);
+    if (emailMatch) {
+      sawAnyLabel = true;
+      inQueryBlock = false;
+      validateAndApplyEmail(emailMatch[1]);
+      continue;
+    }
+
+    const queryMatch = line.match(labelQueryRe);
+    if (queryMatch) {
+      sawAnyLabel = true;
+      inQueryBlock = true;
+      labeledQueryLines.push(queryMatch[1].trim());
+      continue;
+    }
+
+    if (inQueryBlock) {
+      labeledQueryLines.push(line);
+      continue;
+    }
+
+    unlabeledLines.push(line);
+  }
+
+  if (labeledQueryLines.length > 0) {
+    const combinedQuery = labeledQueryLines.join('\n').trim().slice(0, 1000);
+    if (isValidQueryValue(combinedQuery, wakeWords)) {
+      draft.query = combinedQuery;
+    }
+  }
+
+  // Handle unlabeled email(s) anywhere in remaining lines.
+  const remainingLines = [];
+  for (const line of unlabeledLines) {
+    const foundEmails = extractEmails(line);
+    if (foundEmails.length > 0) {
+      if (!draft.email) {
+        validateAndApplyEmail(line);
+      }
+      let stripped = line;
+      for (const em of foundEmails) {
+        stripped = stripped.replace(em, ' ');
+      }
+      stripped = stripped.replace(/^[\s,;:\-|]+|[\s,;:\-|]+$/g, '').trim();
+      if (stripped) {
+        remainingLines.push(stripped);
+      }
+      continue;
+    }
+    if (!draft.email && line.includes('@') && /^\S+@\S*$/.test(line)) {
+      invalidEmail = line.slice(0, 120);
+      continue;
+    }
+    remainingLines.push(line);
+  }
+
+  // Assign unlabeled text smartly based on what is still missing.
+  if (remainingLines.length > 0) {
+    const joined = remainingLines.join('\n').trim();
+    if (!sawAnyLabel && isPureGreetingOrWake(joined, wakeWords)) {
+      ignoredWakeWord = true;
+    } else if (remainingLines.length >= 2) {
+      let queryStartIdx = 0;
+      if (!draft.name && looksLikePersonName(remainingLines[0], wakeWords)) {
+        draft.name = cleanNameValue(remainingLines[0]);
+        queryStartIdx = 1;
+      }
+      const queryPart = remainingLines.slice(queryStartIdx).join('\n').trim().slice(0, 1000);
+      if (!draft.query && isValidQueryValue(queryPart, wakeWords)) {
+        draft.query = queryPart;
+      }
+    } else {
+      const onlyLine = remainingLines[0];
+      const missingBefore = getMissingDmAccessFields(draft);
+      if (missingBefore.length === 1 && missingBefore[0] === 'name') {
+        if (isValidPersonName(onlyLine, wakeWords)) {
+          draft.name = cleanNameValue(onlyLine);
+        }
+      } else if (missingBefore.length === 1 && missingBefore[0] === 'query') {
+        if (isValidQueryValue(onlyLine, wakeWords)) {
+          draft.query = onlyLine.slice(0, 1000);
+        }
+      } else if (!draft.name && looksLikePersonName(onlyLine, wakeWords)) {
+        draft.name = cleanNameValue(onlyLine);
+      } else if (!draft.query && isValidQueryValue(onlyLine, wakeWords)) {
+        // Avoid accidentally turning a single short word like "rahul" into a query when email is still missing.
+        if (draft.name || REQUIREMENT_HINT_RE.test(onlyLine) || onlyLine.split(/\s+/).length >= 4 || /\d/.test(onlyLine)) {
+          draft.query = onlyLine.slice(0, 1000);
+        }
+      }
+    }
+  }
+
+  const missing = getMissingDmAccessFields(draft);
+  return {
+    draft,
+    missing,
+    complete: missing.length === 0,
+    rejectedPersonalEmail,
+    invalidEmail,
+    ignoredWakeWord,
+  };
+}
+
+export function getMissingDmAccessFields(draft = EMPTY_DM_ACCESS_DRAFT) {
+  const missing = [];
+  if (!String(draft?.name || '').trim()) missing.push('name');
+  if (!String(draft?.email || '').trim()) missing.push('email');
+  if (!String(draft?.query || '').trim()) missing.push('query');
+  return missing;
+}
+
+const DM_FIELD_LABELS = {
+  name: '*Full Name*',
+  email: '*Professional Email ID* (work email)',
+  query: '*Your Requirement / Query*',
+};
+
+export function buildDmAccessMissingDetailsReply({
+  draft = EMPTY_DM_ACCESS_DRAFT,
+  missing = [],
+  rejectedPersonalEmail = '',
+  invalidEmail = '',
+  ignoredWakeWord = false,
+} = {}) {
+  const lines = [];
+  if (rejectedPersonalEmail) {
+    lines.push(
+      `⚠️ Please share your *professional / work email ID* — personal email addresses (like *${rejectedPersonalEmail}*) aren't accepted.`,
+    );
+  } else if (invalidEmail) {
+    lines.push(`⚠️ *${invalidEmail}* doesn't look like a valid email address. Please enter a valid work email (e.g. *name@company.com*).`);
+  } else if (ignoredWakeWord) {
+    lines.push('ℹ️ All 3 details are required to submit your access request.');
+  }
+
+  const captured = [];
+  if (draft?.name) captured.push(`Name: *${draft.name}*`);
+  if (draft?.email) captured.push(`Email: *${draft.email}*`);
+  if (draft?.query) captured.push('Query: *Saved*');
+  if (captured.length > 0) {
+    lines.push(`✅ Received — ${captured.join(' · ')}`);
+  }
+
+  if (missing.length === 3) {
+    lines.push(
+      '',
+      'Please share all 3 required details:',
+      '• *Full Name*',
+      '• *Professional Email ID* (work email)',
+      '• *Your Requirement / Query*',
+      '',
+      '_Example:_',
+      'Name: Rahul Sharma',
+      'Email: rahul@company.com',
+      'Query: Need 2 ServiceNow ITSM developers',
+    );
+  } else if (missing.length === 1) {
+    lines.push('', `Please share your ${DM_FIELD_LABELS[missing[0]]} to complete your request.`);
+  } else if (missing.length === 2) {
+    lines.push(
+      '',
+      'Please share the remaining required details:',
+      ...missing.map((k) => `• ${DM_FIELD_LABELS[k]}`),
+    );
+  }
+
+  lines.push('', '_Reply *end* anytime to cancel._');
+  return {
+    type: 'text',
+    text: lines.join('\n').trim(),
+  };
+}
 
 export function truncateButtonLabel(label, maxLen = 20) {
   const clean = String(label || '').trim().replace(/\s+/g, ' ');
@@ -48,28 +394,131 @@ export function resolveDmAccess({ dmEnabled = false, dmAccessDoc = null, matchin
   };
 }
 
+export const MAX_STATUS_CHECKS_PER_WINDOW = 3;
+export const STATUS_CHECK_WINDOW_MS = 5 * 60 * 1000;
+export const DM_STATUS_DAY_TIMEZONE = 'Asia/Kolkata';
+
+const istDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: DM_STATUS_DAY_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/**
+ * Returns the YYYY-MM-DD calendar date key in IST so daily pauses reset at midnight IST
+ * regardless of server UTC timezone.
+ */
+export function getIstDateKey(now = new Date()) {
+  const date = now instanceof Date ? now : new Date(now);
+  return istDateFormatter.format(date);
+}
+
+/**
+ * Evaluates a DM status-check attempt for BOTH PENDING and BLOCKED numbers identically:
+ * - Up to `maxChecks` checks within a rolling `windowMs` (5 min): send the exact same queue reply.
+ * - Exceeding `maxChecks` within `windowMs`: send the day-pause reply once (`limit_reached`).
+ * - Further attempts on the same IST day while paused: stay silent (`silent`, no DB write).
+ * - Pause lifts automatically at 12:00 AM IST the next day without changing `status`.
+ */
+export function evaluateDmStatusCheck({
+  dmAccessDoc = null,
+  now = new Date(),
+  maxChecks = MAX_STATUS_CHECKS_PER_WINDOW,
+  windowMs = STATUS_CHECK_WINDOW_MS,
+} = {}) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
+  const dateKey = getIstDateKey(nowDate);
+  const isSameDay = dmAccessDoc?.statusCheckDate === dateKey;
+  const prevCount = isSameDay ? Math.max(0, Number(dmAccessDoc?.statusCheckCount) || 0) : 0;
+
+  if (isSameDay && prevCount > maxChecks) {
+    return {
+      action: 'silent',
+      nextCount: prevCount,
+      dateKey,
+      timestamps: [],
+      shouldPersist: false,
+    };
+  }
+
+  const cutoffMs = nowMs - windowMs;
+  const priorTimestamps =
+    isSameDay && Array.isArray(dmAccessDoc?.statusCheckTimestamps)
+      ? dmAccessDoc.statusCheckTimestamps
+          .map((t) => (t instanceof Date ? t.getTime() : new Date(t).getTime()))
+          .filter((ms) => Number.isFinite(ms) && ms >= cutoffMs)
+      : [];
+
+  const updatedTimestamps = [...priorTimestamps, nowMs]
+    .slice(-(maxChecks + 1))
+    .map((ms) => new Date(ms));
+
+  if (updatedTimestamps.length > maxChecks) {
+    return {
+      action: 'limit_reached',
+      nextCount: updatedTimestamps.length,
+      dateKey,
+      timestamps: updatedTimestamps,
+      shouldPersist: true,
+    };
+  }
+
+  return {
+    action: 'allow',
+    nextCount: updatedTimestamps.length,
+    dateKey,
+    timestamps: updatedTimestamps,
+    shouldPersist: true,
+  };
+}
+
+/**
+ * Single identical reply used for BOTH PENDING and BLOCKED (rejected) DM numbers so they
+ * remain completely indistinguishable to the sender.
+ */
+export function buildDmQueueReply() {
+  return {
+    type: 'text',
+    text: "🙏 Your request is currently in our queue. You'll be notified as soon as it's approved.",
+  };
+}
+
 export function buildDmAccessQueryPromptReply({ alreadyPending = false } = {}) {
   if (alreadyPending) {
-    return {
-      type: 'text',
-      text: "ℹ️ Thank you — we've already received your request and shared it with our team. You'll be able to access profiles here as soon as it's approved.",
-    };
+    return buildDmQueueReply();
   }
   return {
     type: 'text',
     text: [
       '👋 Welcome to *EdgeExa*! Direct message access is enabled on approval.',
       '',
-      'Please share your requirement or query below — our team will review it and enable your access shortly.',
+      'To request access, please share all 3 required details:',
+      '• *Full Name*',
+      '• *Professional Email ID* (work email)',
+      '• *Your Requirement / Query*',
+      '',
+      '_Example:_',
+      'Name: Rahul Sharma',
+      'Email: rahul@company.com',
+      'Query: Need 2 ServiceNow ITSM developers',
     ].join('\n'),
   };
 }
 
-export function buildDmBlockedReply() {
+export function buildDmStatusLimitBlockedReply({
+  maxChecks = MAX_STATUS_CHECKS_PER_WINDOW,
+  windowMinutes = Math.round(STATUS_CHECK_WINDOW_MS / 60000),
+} = {}) {
   return {
     type: 'text',
-    text: "🙏 Direct message access isn't available for this number right now. Please contact our team if you need assistance.",
+    text: `⛔ You've reached the maximum limit of ${maxChecks} status checks within ${windowMinutes} minutes. Access is temporarily paused for the rest of the day — please check again tomorrow, or we'll notify you as soon as your request is approved.`,
   };
+}
+
+export function buildDmBlockedReply() {
+  return buildDmQueueReply();
 }
 
 export function buildDmQuerySubmittedReply() {

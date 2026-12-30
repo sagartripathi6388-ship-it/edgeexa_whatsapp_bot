@@ -2319,6 +2319,9 @@
     state.dmSettings = data.settings || { dmEnabled: false, dmSpokespersonId: '', dmNotifyEmail: '' };
     state.spokespeople = data.spokespeople || state.spokespeople || [];
     state.dmAccessList = data.accessList || [];
+    const todayKey = data.todayKey || '';
+    const maxChecks = Number(data.maxStatusChecksPerWindow) || 3;
+    const windowMs = Number(data.statusCheckWindowMs) || 5 * 60 * 1000;
 
     $('dm-enabled-toggle').checked = Boolean(state.dmSettings.dmEnabled);
     $('dm-notify-email').value = state.dmSettings.dmNotifyEmail || '';
@@ -2358,6 +2361,24 @@
             ? 'pill-err'
             : 'pill-warn';
       statusTd.appendChild(el('span', `pill ${pillClass}`, entry.status));
+      if (
+        (entry.status === 'PENDING' || entry.status === 'BLOCKED') &&
+        todayKey &&
+        entry.statusCheckDate === todayKey
+      ) {
+        const used = Number(entry.statusCheckCount) || 0;
+        if (used > maxChecks) {
+          statusTd.appendChild(el('div', 'muted', 'Paused today (5-min limit reached)'));
+        } else {
+          const cutoff = Date.now() - windowMs;
+          const recentCount = (Array.isArray(entry.statusCheckTimestamps) ? entry.statusCheckTimestamps : [])
+            .map((t) => new Date(t).getTime())
+            .filter((ms) => Number.isFinite(ms) && ms >= cutoff).length;
+          if (recentCount > 0) {
+            statusTd.appendChild(el('div', 'muted', `Recent checks: ${recentCount}/${maxChecks} (5 min)`));
+          }
+        }
+      }
       tr.appendChild(statusTd);
 
       tr.appendChild(el('td', 'muted', entry.lastQuery || '—'));

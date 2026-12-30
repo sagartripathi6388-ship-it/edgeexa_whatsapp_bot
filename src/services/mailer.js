@@ -729,11 +729,13 @@ export async function sendCandidateProfileEmail({
 export function buildDmAccessRequestEmailContent({
   requesterPhone = '',
   requesterName = '',
+  requesterEmail = '',
   queryText = '',
   logoUrl = EDGEEXA_LOGO_URL,
 }) {
   const cleanPhone = String(requesterPhone || '').trim();
   const cleanName = String(requesterName || '').trim();
+  const cleanEmail = String(requesterEmail || '').trim().toLowerCase();
   const cleanQuery = String(queryText || '').trim();
   const subjectSuffix = sanitizeHeaderValue(cleanName || cleanPhone || 'Unknown User', 80);
   const subject = `EdgeExa DM Access Request: ${subjectSuffix}`;
@@ -749,6 +751,7 @@ export function buildDmAccessRequestEmailContent({
     '--- Requester Details ---',
     `WhatsApp: ${cleanPhone || 'Unknown'}`,
     ...(cleanName ? [`Name: ${cleanName}`] : []),
+    ...(cleanEmail ? [`Email: ${cleanEmail}`] : []),
     '',
     '--- Query / Message ---',
     cleanQuery || '(No message provided)',
@@ -783,6 +786,7 @@ export function buildDmAccessRequestEmailContent({
           <div style="border:1px solid #e2e2dc;border-radius:10px;padding:14px 18px;margin:14px 0;background:#fafaf8;">
             <p style="margin:4px 0;font-size:13px;color:#333333;"><strong>WhatsApp:</strong> ${escapeHtml(cleanPhone || 'Unknown')}</p>
             ${cleanName ? `<p style="margin:4px 0;font-size:13px;color:#333333;"><strong>Name:</strong> ${escapeHtml(cleanName)}</p>` : ''}
+            ${cleanEmail ? `<p style="margin:4px 0;font-size:13px;color:#333333;"><strong>Email:</strong> ${escapeHtml(cleanEmail)}</p>` : ''}
           </div>
           <div style="border-left:4px solid #ffe320;background:#fff8cc;padding:12px 16px;border-radius:6px;margin:16px 0;">
             <h3 style="margin:0 0 6px;color:#212121;font-size:14px;">Query / Message</h3>
@@ -805,6 +809,7 @@ export async function sendDmAccessRequestEmail({
   ccEmails = [],
   requesterPhone = '',
   requesterName = '',
+  requesterEmail = '',
   queryText = '',
 }) {
   if (!isMailerConfigured()) {
@@ -821,6 +826,7 @@ export async function sendDmAccessRequestEmail({
   const { subject, text, html } = buildDmAccessRequestEmailContent({
     requesterPhone,
     requesterName,
+    requesterEmail,
     queryText,
   });
   return sendPreparedEmail({

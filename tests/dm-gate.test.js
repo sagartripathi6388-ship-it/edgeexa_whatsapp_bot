@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  MAX_STATUS_CHECKS_PER_WINDOW,
+  STATUS_CHECK_WINDOW_MS,
+  buildDmAccessMissingDetailsReply,
   buildDmAccessQueryPromptReply,
+  buildDmBlockedReply,
   buildDmGroupChoiceReply,
+  buildDmQueueReply,
+  buildDmStatusLimitBlockedReply,
+  evaluateDmStatusCheck,
+  getIstDateKey,
+  isWorkEmail,
+  parseDmAccessRequestInput,
   pickDmGroupOption,
   resolveDmAccess,
   resolveDmNotifyRecipients,
@@ -27,11 +37,16 @@ describe('DM access gating & edge cases', () => {
       { mode: 'query_gate', alreadyPending: true },
     );
     const freshPrompt = buildDmAccessQueryPromptReply({ alreadyPending: false });
-    assert.match(freshPrompt.text, /share your requirement or query/i);
+    assert.match(freshPrompt.text, /Full Name/i);
+    assert.match(freshPrompt.text, /Professional Email ID/i);
+    assert.match(freshPrompt.text, /Requirement \/ Query/i);
     assert.doesNotMatch(freshPrompt.text, /Explore Bench Profiles/i);
 
     const pendingPrompt = buildDmAccessQueryPromptReply({ alreadyPending: true });
-    assert.match(pendingPrompt.text, /already received your request/i);
+    assert.equal(pendingPrompt.text, buildDmQueueReply().text);
+    assert.equal(pendingPrompt.text, buildDmBlockedReply().text);
+    assert.match(pendingPrompt.text, /in our queue/i);
+    assert.match(pendingPrompt.text, /notified/i);
   });
 
   it('auto-allows single-group members strictly scoped to that group, and prompts multi-group members to choose', () => {
@@ -65,6 +80,10 @@ describe('DM access gating & edge cases', () => {
       }),
       { mode: 'blocked' },
     );
+    const blockedText = buildDmBlockedReply().text;
+    assert.match(blockedText, /queue/i);
+    assert.match(blockedText, /notified/i);
+    assert.doesNotMatch(blockedText, /reject|block|isn't available/i);
     const customApproved = { status: 'APPROVED', showAllCandidates: false, assignedCandidateIds: ['EMP-101'] };
     assert.deepEqual(
       resolveDmAccess({
@@ -103,15 +122,154 @@ describe('DM access gating & edge cases', () => {
     const email = buildDmAccessRequestEmailContent({
       requesterPhone: '+919876543210',
       requesterName: 'Test <User>',
+      requesterEmail: 'rahul@acme.com',
       queryText: 'Need <script>alert(1)</script> ITSM',
     });
     assert.doesNotMatch(email.html, /<script>/);
     assert.match(email.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(email.html, /rahul@acme\.com/);
+    assert.match(email.text, /Email: rahul@acme\.com/);
     assert.match(email.html, /DM settings/);
 
     assert.ok(SESSION_STATES.includes('AWAITING_DM_ACCESS_QUERY'));
     assert.ok(SESSION_STATES.includes('AWAITING_DM_GROUP_CHOICE'));
     assert.ok(Lead.schema.path('type').enumValues.includes('DM_ACCESS_REQUEST'));
     assert.ok(DmAccess.schema.path('phoneDigits'));
+    assert.ok(DmAccess.schema.path('statusCheckCount'));
+    assert.ok(DmAccess.schema.path('statusCheckDate'));
+    assert.ok(DmAccess.schema.path('statusCheckTimestamps'));
+  });
+
+  it('enforces 3 status checks within a rolling 5-min window for both PENDING and BLOCKED, pauses for the IST day on 4th, silences 5th+, and resets next day', () => {
+    const t0 = new Date('2026-12-29T19:00:00Z'); // 2026-12-30 00:30 IST
+    const t1 = new Date(t0.getTime() + 60 * 1000); // +1 min
+    const t2 = new Date(t0.getTime() + 2 * 60 * 1000); // +2 min
+    const t3 = new Date(t0.getTime() + 3 * 60 * 1000); // +3 min (4th in 5 min -> pause today)
+    const t4 = new Date(t0.getTime() + 4 * 60 * 1000); // +4 min (5th -> silent)
+    const tAfterWindow = new Date(t0.getTime() + STATUS_CHECK_WINDOW_MS + 1000); // +5m1s
+    const nextDay = new Date('2026-12-30T19:00:00Z'); // 2026-12-31 00:30 IST
+
+    assert.equal(getIstDateKey(t0), '2026-12-30');
+    assert.equal(getIstDateKey(nextDay), '2026-12-31');
+    assert.equal(MAX_STATUS_CHECKS_PER_WINDOW, 3);
+
+    // Identical check flow works on both PENDING and BLOCKED docs.
+    for (const status of ['PENDING', 'BLOCKED']) {
+      let doc = { status, statusCheckCount: 0, statusCheckDate: '', statusCheckTimestamps: [] };
+
+      const c1 = evaluateDmStatusCheck({ dmAccessDoc: doc, now: t0 });
+      assert.equal(c1.action, 'allow');
+      assert.equal(c1.nextCount, 1);
+      assert.equal(c1.shouldPersist, true);
+      doc = { ...doc, statusCheckCount: c1.nextCount, statusCheckDate: c1.dateKey, statusCheckTimestamps: c1.timestamps };
+
+      const c2 = evaluateDmStatusCheck({ dmAccessDoc: doc, now: t1 });
+      assert.equal(c2.action, 'allow');
+      assert.equal(c2.nextCount, 2);
+      doc = { ...doc, statusCheckCount: c2.nextCount, statusCheckDate: c2.dateKey, statusCheckTimestamps: c2.timestamps };
+
+      const c3 = evaluateDmStatusCheck({ dmAccessDoc: doc, now: t2 });
+      assert.equal(c3.action, 'allow');
+      assert.equal(c3.nextCount, 3);
+      doc = { ...doc, statusCheckCount: c3.nextCount, statusCheckDate: c3.dateKey, statusCheckTimestamps: c3.timestamps };
+
+      // Waiting beyond 5 min slides the window cleanly (does NOT trigger pause).
+      const spaced = evaluateDmStatusCheck({ dmAccessDoc: doc, now: tAfterWindow });
+      assert.equal(spaced.action, 'allow');
+      assert.equal(spaced.nextCount, 3);
+
+      // Sending 4th within 5 min pauses for the rest of the IST day.
+      const c4 = evaluateDmStatusCheck({ dmAccessDoc: doc, now: t3 });
+      assert.equal(c4.action, 'limit_reached');
+      assert.equal(c4.nextCount, 4);
+      assert.equal(c4.shouldPersist, true);
+      const limitReply = buildDmStatusLimitBlockedReply();
+      assert.match(limitReply.text, /3 status checks within 5 minutes/i);
+      assert.match(limitReply.text, /rest of the day/i);
+      assert.match(limitReply.text, /tomorrow/i);
+      assert.match(limitReply.text, /notify you/i);
+      doc = { ...doc, statusCheckCount: c4.nextCount, statusCheckDate: c4.dateKey, statusCheckTimestamps: c4.timestamps };
+
+      // 5th+ on the same IST day stays silent with zero DB write.
+      const c5 = evaluateDmStatusCheck({ dmAccessDoc: doc, now: t4 });
+      assert.deepEqual(c5, {
+        action: 'silent',
+        nextCount: 4,
+        dateKey: '2026-12-30',
+        timestamps: [],
+        shouldPersist: false,
+      });
+
+      // Next IST day resets cleanly.
+      const reset = evaluateDmStatusCheck({ dmAccessDoc: doc, now: nextDay });
+      assert.equal(reset.action, 'allow');
+      assert.equal(reset.nextCount, 1);
+      assert.equal(reset.dateKey, '2026-12-31');
+      assert.equal(reset.shouldPersist, true);
+    }
+  });
+
+  it('requires mandatory Name, Professional Email ID, and Query in single or sequential DM replies', () => {
+    assert.equal(isWorkEmail('rahul@acme.com'), true);
+    assert.equal(isWorkEmail('rahul@gmail.com'), false);
+    assert.equal(isWorkEmail('rahul@outlook.com'), false);
+    assert.equal(isWorkEmail('not-an-email'), false);
+
+    // 1. Labeled single message
+    const fullLabeled = parseDmAccessRequestInput(
+      'Name: Rahul Sharma\nEmail: rahul@acme.com\nQuery: Need 2 ServiceNow ITSM developers\nImmediate joiners',
+    );
+    assert.equal(fullLabeled.complete, true);
+    assert.deepEqual(fullLabeled.draft, {
+      name: 'Rahul Sharma',
+      email: 'rahul@acme.com',
+      query: 'Need 2 ServiceNow ITSM developers\nImmediate joiners',
+    });
+
+    // 2. Comma-separated labeled single line
+    const commaLabeled = parseDmAccessRequestInput(
+      'Name: Priya Nair, Email: priya@techcorp.in, Query: Need ITOM consultant',
+    );
+    assert.equal(commaLabeled.complete, true);
+    assert.equal(commaLabeled.draft.name, 'Priya Nair');
+    assert.equal(commaLabeled.draft.email, 'priya@techcorp.in');
+    assert.equal(commaLabeled.draft.query, 'Need ITOM consultant');
+
+    // 3. Unlabeled multi-line
+    const unlabeled = parseDmAccessRequestInput('Amit Verma\namit@infotech.co\nLooking for 3 HRSD devs');
+    assert.equal(unlabeled.complete, true);
+    assert.equal(unlabeled.draft.name, 'Amit Verma');
+    assert.equal(unlabeled.draft.email, 'amit@infotech.co');
+    assert.equal(unlabeled.draft.query, 'Looking for 3 HRSD devs');
+
+    // 4. Rejects personal Gmail while preserving valid name & query
+    const personal = parseDmAccessRequestInput(
+      'Name: Rahul Sharma\nEmail: rahul@gmail.com\nQuery: Need ITSM dev',
+    );
+    assert.equal(personal.complete, false);
+    assert.deepEqual(personal.missing, ['email']);
+    assert.equal(personal.rejectedPersonalEmail, 'rahul@gmail.com');
+    const personalReply = buildDmAccessMissingDetailsReply(personal);
+    assert.match(personalReply.text, /professional \/ work email ID/i);
+    assert.match(personalReply.text, /rahul@gmail\.com/);
+
+    // 5. Ignores repeated wake-word greeting instead of saving as name/query
+    const wake = parseDmAccessRequestInput('hi edgeexa');
+    assert.equal(wake.complete, false);
+    assert.deepEqual(wake.missing, ['name', 'email', 'query']);
+    assert.equal(wake.ignoredWakeWord, true);
+
+    // 6. Sequential 3-step replies
+    const step1 = parseDmAccessRequestInput('Rahul Sharma');
+    assert.equal(step1.complete, false);
+    assert.deepEqual(step1.missing, ['email', 'query']);
+
+    const step2 = parseDmAccessRequestInput('rahul@acme.com', step1.draft);
+    assert.equal(step2.complete, false);
+    assert.deepEqual(step2.missing, ['query']);
+
+    const step3 = parseDmAccessRequestInput('Need 2 ServiceNow ITSM devs', step2.draft);
+    assert.equal(step3.complete, true);
+    assert.deepEqual(step3.missing, []);
   });
 });

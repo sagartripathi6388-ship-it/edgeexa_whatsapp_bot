@@ -15,6 +15,9 @@ const dmAccessSchema = new mongoose.Schema(
       index: true,
     },
     lastQuery: { type: String, default: '', trim: true, maxlength: 1000 },
+    statusCheckCount: { type: Number, default: 0, min: 0 },
+    statusCheckDate: { type: String, default: '', trim: true },
+    statusCheckTimestamps: { type: [Date], default: [] },
     // Per-user profile scoping when approved for DM access outside a client group.
     showAllCandidates: { type: Boolean, default: true },
     assignedCandidateIds: { type: [String], default: [] },
