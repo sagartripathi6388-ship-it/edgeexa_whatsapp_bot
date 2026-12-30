@@ -31,6 +31,7 @@ import { Settings } from '../models/Settings.js';
 import { Spokesperson } from '../models/Spokesperson.js';
 import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
 import { maskCandidateForMarket } from '../services/candidateMasker.js';
+import { prepareWhatsAppImage } from '../services/imagePrep.js';
 import { renderCandidateListPng, SNAPSHOT_PAGE_SIZE } from '../services/listImage.js';
 import { renderCandidateSnapshotPng } from '../services/snapshotImage.js';
 import { formatDuplicateMessage } from '../services/cvDedupe.js';
@@ -1436,13 +1437,14 @@ export class WhatsAppBotManager {
               page: reply.page || 0,
               pageSize: reply.pageSize || SNAPSHOT_PAGE_SIZE,
             });
-            // Send the Bench Snapshot table PNG standalone (never as a quoted reply bubble).
+            const prepared = await prepareWhatsAppImage(pngBuffer);
+            // Send the Bench Snapshot table standalone (never as a quoted reply bubble)
+            // with crisp jpegThumbnail + exact dimensions to avoid blurry chat-bubble previews.
             this._trackSentMessage(
               await sock.sendMessage(
                 targetJid,
                 {
-                  image: pngBuffer,
-                  mimetype: 'image/png',
+                  ...prepared,
                   ...(reply.caption ? { caption: reply.caption } : {}),
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
@@ -1475,12 +1477,12 @@ export class WhatsAppBotManager {
           try {
             if (!candidate) throw new Error('Candidate not found in active pool');
             const pngBuffer = renderCandidateSnapshotPng(candidate);
+            const prepared = await prepareWhatsAppImage(pngBuffer);
             this._trackSentMessage(
               await sock.sendMessage(
                 targetJid,
                 {
-                  image: pngBuffer,
-                  mimetype: 'image/png',
+                  ...prepared,
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,
