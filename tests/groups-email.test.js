@@ -1519,21 +1519,38 @@ describe('P0/P1/P2 audit regression tests', () => {
       ['Tomorrow 3 PM - 5 PM'],
     );
 
-    // Past-slot validation defaults to IST and respects explicit slot timezones (e.g. EST).
+    // Past-slot validation uses explicit slot TZ, else sender's single-TZ phone prefix (+91 -> IST),
+    // and NEVER blindly forces IST on US/Canada (+1) or unknown numbers.
     const now7PmIst = Date.parse('2026-12-30T13:39:00Z'); // 7:09 PM IST = 8:39 AM EST
     const resIstPast = validateInterviewSlots(
       parseInterviewSlots('Tomorrow 3 PM today 3 PM'),
-      { nowMs: now7PmIst },
+      { nowMs: now7PmIst, senderPhone: '919876543210' },
     );
     assert.deepEqual(resIstPast.validSlots, ['Tomorrow 3 PM']);
     assert.equal(resIstPast.pastSlots.length, 1);
     assert.equal(resIstPast.pastSlots[0].slot, 'today 3 PM');
     assert.match(resIstPast.pastSlots[0].currentTimeText, /7:09 PM IST/);
 
-    // At 7:09 PM IST, it is 8:39 AM EST -> "today 3 PM EST" is future and accepted!
+    // US (+1) sender writing "today 3 PM" at 7:09 PM IST is NOT falsely rejected!
+    const resUsAllowed = validateInterviewSlots(
+      parseInterviewSlots('Tomorrow 3 PM today 3 PM'),
+      { nowMs: now7PmIst, senderPhone: '14155551234' },
+    );
+    assert.deepEqual(resUsAllowed.pastSlots, []);
+    assert.deepEqual(resUsAllowed.validSlots, ['Tomorrow 3 PM', 'today 3 PM']);
+
+    // US (+1) sender writing an unambiguously past date (25 Dec on 30 Dec) IS rejected.
+    const resUsPastDate = validateInterviewSlots(
+      parseInterviewSlots('Tomorrow 3 PM 25 Dec 3 PM'),
+      { nowMs: now7PmIst, senderPhone: '14155551234' },
+    );
+    assert.equal(resUsPastDate.pastSlots.length, 1);
+    assert.match(resUsPastDate.pastSlots[0].reason, /date has already passed/i);
+
+    // At 7:09 PM IST, it is 8:39 AM EST -> "today 3 PM EST" is future even for +91 sender!
     const resEstFuture = validateInterviewSlots(
       parseInterviewSlots('Tomorrow 3 PM today 3 PM EST'),
-      { nowMs: now7PmIst },
+      { nowMs: now7PmIst, senderPhone: '919876543210' },
     );
     assert.deepEqual(resEstFuture.pastSlots, []);
     assert.deepEqual(resEstFuture.validSlots, ['Tomorrow 3 PM', 'today 3 PM EST']);
@@ -1541,12 +1558,12 @@ describe('P0/P1/P2 audit regression tests', () => {
     // At 8:39 AM EST, "today 6 AM EST" is in the past and rejected with EST clock!
     const resEstPast = validateInterviewSlots(
       parseInterviewSlots('Tomorrow 3 PM today 6 AM EST'),
-      { nowMs: now7PmIst },
+      { nowMs: now7PmIst, senderPhone: '14155551234' },
     );
     assert.equal(resEstPast.pastSlots.length, 1);
     assert.match(resEstPast.pastSlots[0].currentTimeText, /8:39 AM EST/);
 
-    // End-to-end flow check: rejects "Tomorrow 3 PM today 3 PM" at 7:09 PM IST with clear reason,
+    // End-to-end flow check (+91 sender): rejects "Tomorrow 3 PM today 3 PM" at 7:09 PM IST with clear reason,
     // and accepts "Tomorrow 3 PM tomorrow 5 PM".
     const slotSession = {
       state: 'AWAITING_INTERVIEW_SLOT',
@@ -1562,7 +1579,7 @@ describe('P0/P1/P2 audit regression tests', () => {
       candidates: [
         { candidateId: 'EMP-101', name: 'Aarav', platform: 'ServiceNow', modules: ['ITSM'], experienceYearsMin: 5, active: true },
       ],
-      config: { isGroupSession: true, nowMs: now7PmIst },
+      config: { isGroupSession: true, senderPhone: '919876543210', nowMs: now7PmIst },
     });
     assert.equal(rejectedFlow.nextSession.state, 'AWAITING_INTERVIEW_SLOT');
     assert.match(rejectedFlow.replies[0].body, /already passed/i);
@@ -1575,7 +1592,7 @@ describe('P0/P1/P2 audit regression tests', () => {
       candidates: [
         { candidateId: 'EMP-101', name: 'Aarav', platform: 'ServiceNow', modules: ['ITSM'], experienceYearsMin: 5, active: true },
       ],
-      config: { isGroupSession: true, nowMs: now7PmIst },
+      config: { isGroupSession: true, senderPhone: '919876543210', nowMs: now7PmIst },
     });
     assert.equal(acceptedFlow.nextSession.state, 'AWAITING_CALENDAR_INVITE');
     assert.equal(acceptedFlow.nextSession.preferredInterviewSlot, 'Tomorrow 3 PM\ntomorrow 5 PM');

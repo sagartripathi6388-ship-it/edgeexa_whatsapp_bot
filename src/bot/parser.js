@@ -893,15 +893,86 @@ function parseSlotDatePart(slotText, nowLocal) {
   return { year: nowLocal.year, month: nowLocal.month, day: nowLocal.day, isWeekdayOnly: false, explicit: false };
 }
 
+// Single-timezone country prefixes only (avoid guessing wrong for multi-TZ codes like +1 / +61).
+export const COUNTRY_TIMEZONE_PREFIXES = [
+  ['974', 'Asia/Qatar', 'AST'],
+  ['971', 'Asia/Dubai', 'GST'],
+  ['966', 'Asia/Riyadh', 'AST'],
+  ['353', 'Europe/Dublin', ''],
+  ['91', 'Asia/Kolkata', 'IST'],
+  ['81', 'Asia/Tokyo', 'JST'],
+  ['65', 'Asia/Singapore', 'SGT'],
+  ['63', 'Asia/Manila', 'PHT'],
+  ['60', 'Asia/Kuala_Lumpur', 'MYT'],
+  ['49', 'Europe/Berlin', ''],
+  ['44', 'Europe/London', ''],
+  ['33', 'Europe/Paris', ''],
+  ['31', 'Europe/Amsterdam', ''],
+];
+
 /**
- * Validates parsed interview slots against the current time.
- * Defaults to IST (UTC+05:30) unless the slot specifies its own timezone (e.g. EST, UTC, PST).
- * Unparseable free-text slots are allowed through so human coordinators can review them.
+ * Resolves a single-timezone IANA zone from a sender's phone digits.
+ * Returns null for multi-timezone countries (e.g. +1 US/Canada, +61 Australia) or unknown numbers.
  */
-export function validateInterviewSlots(slots, { nowMs = Date.now(), defaultTz = 'IST' } = {}) {
+export function resolveTimezoneFromPhone(phoneDigits = '') {
+  const cleanDigits = String(phoneDigits || '').replace(/\D/g, '');
+  for (const [prefix, timeZone, shortLabel] of COUNTRY_TIMEZONE_PREFIXES) {
+    if (cleanDigits.length > 10 && cleanDigits.startsWith(prefix)) {
+      return { timeZone, shortLabel };
+    }
+  }
+  return null;
+}
+
+function getIanaOffsetMinutes(ianaTz, utcMs) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: ianaTz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(utcMs));
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = Number(p.value);
+  }
+  const h = map.hour === 24 ? 0 : map.hour;
+  const asUtc = Date.UTC(map.year, map.month - 1, map.day, h, map.minute, map.second);
+  return Math.round((asUtc - Math.floor(utcMs / 1000) * 1000) / 60_000);
+}
+
+function getIanaShortLabel(ianaTz, utcMs, fallback = '') {
+  if (fallback) return fallback;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: ianaTz,
+      timeZoneName: 'short',
+    }).formatToParts(new Date(utcMs));
+    return parts.find((p) => p.type === 'timeZoneName')?.value || ianaTz;
+  } catch {
+    return ianaTz;
+  }
+}
+
+/**
+ * Validates parsed interview slots against the current time WITHOUT blindly forcing IST:
+ * 1) Explicit slot timezone (e.g. EST, IST, UTC, PST) always wins.
+ * 2) Bare follow-up time (e.g. "Today EST 8 AM or 10 AM") inherits the previous slot's explicit TZ.
+ * 3) Single-timezone sender phone prefix (e.g. +91 -> IST, +44 -> UK, +971 -> GST) is used next.
+ * 4) Multi-timezone (+1 US/Canada, +61 AU) or unknown numbers NEVER falsely reject same-day bare
+ *    times as IST-past — they only reject slots that have already passed everywhere on Earth (UTC-12).
+ */
+export function validateInterviewSlots(
+  slots,
+  { nowMs = Date.now(), senderPhone = '', defaultTz = '' } = {},
+) {
   const list = Array.isArray(slots) ? slots : [];
   const validSlots = [];
   const pastSlots = [];
+  const phoneTz = resolveTimezoneFromPhone(senderPhone);
   let prevExplicitTz = '';
 
   for (const slot of list) {
@@ -911,21 +982,62 @@ export function validateInterviewSlots(slots, { nowMs = Date.now(), defaultTz = 
     const tzMatch = cleanSlot.match(SLOT_TZ_RE);
     const hasExplicitTz = Boolean(tzMatch);
     const timePart = parseSlotTimePart(cleanSlot);
-    const probeOffset = hasExplicitTz
-      ? SLOT_TIMEZONE_OFFSETS[tzMatch[1].toUpperCase()]
-      : SLOT_TIMEZONE_OFFSETS[defaultTz] ?? 330;
-    const probeNowLocal = getLocalPartsAtOffset(nowMs, probeOffset);
-    const dateCheck = parseSlotDatePart(cleanSlot, probeNowLocal);
 
-    // If a follow-up slot is just a bare time (e.g. "Today EST 8 AM or 10 AM"), inherit previous explicit TZ.
-    const tzLabel = hasExplicitTz
-      ? tzMatch[1].toUpperCase()
-      : !dateCheck.explicit && prevExplicitTz
-        ? prevExplicitTz
-        : defaultTz;
-    if (hasExplicitTz) prevExplicitTz = tzLabel;
+    // Resolve timezone label + UTC offset for this slot (or null when zone is unknown/multi-TZ).
+    let tzLabel = '';
+    let offsetMinutes = null;
+    if (hasExplicitTz) {
+      tzLabel = tzMatch[1].toUpperCase();
+      offsetMinutes = SLOT_TIMEZONE_OFFSETS[tzLabel];
+      prevExplicitTz = tzLabel;
+    } else {
+      // Check if this slot has its own date using UTC-12 safe probe when no TZ is present.
+      const probeLocal = getLocalPartsAtOffset(nowMs, -720);
+      const dateCheck = parseSlotDatePart(cleanSlot, probeLocal);
+      if (!dateCheck.explicit && prevExplicitTz) {
+        tzLabel = prevExplicitTz;
+        offsetMinutes = SLOT_TIMEZONE_OFFSETS[tzLabel];
+      } else if (defaultTz && SLOT_TIMEZONE_OFFSETS[defaultTz] !== undefined) {
+        tzLabel = defaultTz;
+        offsetMinutes = SLOT_TIMEZONE_OFFSETS[defaultTz];
+      } else if (phoneTz) {
+        offsetMinutes = getIanaOffsetMinutes(phoneTz.timeZone, nowMs);
+        tzLabel = getIanaShortLabel(phoneTz.timeZone, nowMs, phoneTz.shortLabel);
+      }
+    }
 
-    const offsetMinutes = SLOT_TIMEZONE_OFFSETS[tzLabel] ?? SLOT_TIMEZONE_OFFSETS.IST;
+    // No explicit TZ and unknown / multi-TZ country (e.g. +1 US/Canada):
+    // only reject dates unambiguously past even in the westernmost timezone (UTC-12).
+    if (offsetMinutes === null) {
+      const westLocal = getLocalPartsAtOffset(nowMs, -720);
+      const westDate = parseSlotDatePart(cleanSlot, westLocal);
+      if (!westDate.explicit || westDate.isWeekdayOnly) {
+        validSlots.push(cleanSlot);
+        continue;
+      }
+      const westMs = localToUtcMs(
+        {
+          year: westDate.year,
+          month: westDate.month,
+          day: westDate.day,
+          hour: timePart ? timePart.hour : 23,
+          minute: timePart ? timePart.minute : 59,
+        },
+        -720,
+      );
+      if (westMs <= nowMs) {
+        pastSlots.push({
+          slot: cleanSlot,
+          tzLabel: '',
+          currentTimeText: '',
+          reason: 'that date has already passed',
+        });
+      } else {
+        validSlots.push(cleanSlot);
+      }
+      continue;
+    }
+
     const nowLocal = getLocalPartsAtOffset(nowMs, offsetMinutes);
     const datePart = parseSlotDatePart(cleanSlot, nowLocal);
 

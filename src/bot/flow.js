@@ -8,6 +8,7 @@ import {
   parseExtendCommand,
   parseInterviewSlots,
   parseRequirementInput,
+  resolveTimezoneFromPhone,
   stripWakePhrase,
   validateInterviewSlots,
 } from './parser.js';
@@ -71,41 +72,17 @@ function isSimpleGreeting(value) {
   return /^(?:hi+|hello+|hey+|hlo+|hy+|namaste|start)$/.test(cleaned);
 }
 
-// Single-timezone country prefixes only (avoid guessing wrong for multi-TZ codes like +1 / +61).
-const COUNTRY_TIMEZONE_PREFIXES = [
-  ['974', 'Asia/Qatar'],
-  ['971', 'Asia/Dubai'],
-  ['966', 'Asia/Riyadh'],
-  ['353', 'Europe/Dublin'],
-  ['91', 'Asia/Kolkata'],
-  ['81', 'Asia/Tokyo'],
-  ['65', 'Asia/Singapore'],
-  ['63', 'Asia/Manila'],
-  ['60', 'Asia/Kuala_Lumpur'],
-  ['49', 'Europe/Berlin'],
-  ['44', 'Europe/London'],
-  ['33', 'Europe/Paris'],
-  ['31', 'Europe/Amsterdam'],
-];
-
 /**
  * Resolves a polite time-of-day greeting from the sender's country prefix.
  * Falls back to "Hello" for unknown/multi-timezone numbers or late-night hours (21:00–04:59).
  */
 export function getTimeGreeting({ phoneDigits = '', nowMs = Date.now() } = {}) {
-  const cleanDigits = String(phoneDigits || '').replace(/\D/g, '');
-  let timeZone = '';
-  for (const [prefix, tz] of COUNTRY_TIMEZONE_PREFIXES) {
-    if (cleanDigits.length > 10 && cleanDigits.startsWith(prefix)) {
-      timeZone = tz;
-      break;
-    }
-  }
-  if (!timeZone) return 'Hello';
+  const tzInfo = resolveTimezoneFromPhone(phoneDigits);
+  if (!tzInfo) return 'Hello';
 
   try {
     const rawHour = new Intl.DateTimeFormat('en-GB', {
-      timeZone,
+      timeZone: tzInfo.timeZone,
       hour: '2-digit',
       hour12: false,
     }).format(new Date(nowMs));
@@ -2459,7 +2436,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
 
     const slots = parseInterviewSlots(text);
-    const { validSlots, pastSlots } = validateInterviewSlots(slots, { nowMs });
+    const { validSlots, pastSlots } = validateInterviewSlots(slots, {
+      nowMs,
+      senderPhone: config?.senderPhone || '',
+    });
 
     if (pastSlots.length > 0) {
       const lines = [
