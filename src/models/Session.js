@@ -56,6 +56,8 @@ const sessionSchema = new mongoose.Schema(
     savedEmail: { type: String, default: '', trim: true, maxlength: 160 },
     // Bounded stack (max 6) of prior menu snapshots so "back" re-renders exact content.
     navHistory: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    pausedUntil: { type: Date, default: null },
+    pendingResumeChoice: { type: Boolean, default: false },
     warnedAt: { type: Date, default: null },
     // Logical inactivity expiry checked by the bot sweeper (triggers Thank You message).
     expiresAt: { type: Date, required: true },

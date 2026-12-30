@@ -17,6 +17,106 @@ export const SHORT_REPLY_DELAY_MS = 5000;
 export const LONG_REPLY_DELAY_MS = 8000;
 export const LONG_REPLY_THRESHOLD = 250;
 const MAX_NAV_HISTORY = 6;
+export const DEFAULT_PAUSE_MINUTES = 10;
+
+const STEP_DISPLAY_LABELS = {
+  MAIN_MENU: 'Main Menu',
+  GROUP_MENU: 'Menu',
+  AWAITING_REQUIREMENT: 'Requirement Search',
+  AWAITING_NO_MATCH_ACTION: 'No-Match Follow-up',
+  AWAITING_NEXT_ACTION: 'Profile Selection',
+  AWAITING_INTERVIEW_PROMPT: 'Interview Request',
+  AWAITING_INTERVIEW_TARGET: 'Interview Selection',
+  AWAITING_INTERVIEW_SLOT: 'Interview Slot',
+  AWAITING_CALENDAR_INVITE: 'Calendar Invite',
+  AWAITING_EMAIL_CONFIRM: 'Email Confirmation',
+  AWAITING_EMAIL: 'Email Entry',
+  AWAITING_EXTRA_EMAILS: 'CC Emails',
+  AWAITING_SPECIFIC_INSTRUCTIONS: 'Specific Instructions',
+  AWAITING_SUPPORT_QUERY: 'Support Query',
+};
+
+function stripCommandDecorations(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[!.]+$/, '')
+    .trim();
+}
+
+function isPauseCommand(value) {
+  const cleaned = stripCommandDecorations(value);
+  return (
+    cleaned === 'pause' ||
+    cleaned === 'pause session' ||
+    /^pause\s+(?:for\s+)?10\s*(?:m|min|mins|minutes?)?$/.test(cleaned)
+  );
+}
+
+function isResumeCommand(value) {
+  const cleaned = stripCommandDecorations(value);
+  return cleaned === 'resume' || cleaned === 'resume step' || cleaned === 'resume now';
+}
+
+function isRestartCommand(value) {
+  const cleaned = stripCommandDecorations(value);
+  return cleaned === 'restart' || cleaned === 'start fresh';
+}
+
+function isSimpleGreeting(value) {
+  const cleaned = stripCommandDecorations(value);
+  return /^(?:hi+|hello+|hey+|hlo+|hy+|namaste|start)$/.test(cleaned);
+}
+
+// Single-timezone country prefixes only (avoid guessing wrong for multi-TZ codes like +1 / +61).
+const COUNTRY_TIMEZONE_PREFIXES = [
+  ['974', 'Asia/Qatar'],
+  ['971', 'Asia/Dubai'],
+  ['966', 'Asia/Riyadh'],
+  ['353', 'Europe/Dublin'],
+  ['91', 'Asia/Kolkata'],
+  ['81', 'Asia/Tokyo'],
+  ['65', 'Asia/Singapore'],
+  ['63', 'Asia/Manila'],
+  ['60', 'Asia/Kuala_Lumpur'],
+  ['49', 'Europe/Berlin'],
+  ['44', 'Europe/London'],
+  ['33', 'Europe/Paris'],
+  ['31', 'Europe/Amsterdam'],
+];
+
+/**
+ * Resolves a polite time-of-day greeting from the sender's country prefix.
+ * Falls back to "Hello" for unknown/multi-timezone numbers or late-night hours (21:00–04:59).
+ */
+export function getTimeGreeting({ phoneDigits = '', nowMs = Date.now() } = {}) {
+  const cleanDigits = String(phoneDigits || '').replace(/\D/g, '');
+  let timeZone = '';
+  for (const [prefix, tz] of COUNTRY_TIMEZONE_PREFIXES) {
+    if (cleanDigits.length > 10 && cleanDigits.startsWith(prefix)) {
+      timeZone = tz;
+      break;
+    }
+  }
+  if (!timeZone) return 'Hello';
+
+  try {
+    const rawHour = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: '2-digit',
+      hour12: false,
+    }).format(new Date(nowMs));
+    const hour = Number(rawHour) % 24;
+    if (hour >= 5 && hour < 12) return 'Good morning';
+    if (hour >= 12 && hour < 17) return 'Good afternoon';
+    if (hour >= 17 && hour < 21) return 'Good evening';
+    return 'Hello';
+  } catch {
+    return 'Hello';
+  }
+}
 
 const MAX_ALL_SNAPSHOTS = 25;
 
@@ -276,9 +376,16 @@ export function formatPlatformLabel(candidates) {
   return `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
 }
 
-export function buildMainMenuText() {
+function buildWelcomeLead(greeting = '') {
+  const clean = String(greeting || '').trim();
+  return clean
+    ? `👋 ${clean}! Welcome to *EdgeExa*. I'm your virtual assistant — how can I help you today?`
+    : "👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?";
+}
+
+export function buildMainMenuText(greeting = '') {
   return [
-    "👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?",
+    buildWelcomeLead(greeting),
     '',
     '1. 🔍 *Explore Bench Profiles*',
     '2. 📞 *Speak with a Representative*',
@@ -286,11 +393,11 @@ export function buildMainMenuText() {
   ].join('\n');
 }
 
-function buildMainMenuButtonBody() {
-  return "👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?";
+function buildMainMenuButtonBody(greeting = '') {
+  return buildWelcomeLead(greeting);
 }
 
-export function buildGroupMenuText(customText = '', candidates = []) {
+export function buildGroupMenuText(customText = '', candidates = [], greeting = '') {
   const clean = typeof customText === 'string' ? customText.trim() : '';
   if (clean) return clean;
   const platformLabel = formatPlatformLabel(candidates);
@@ -298,18 +405,18 @@ export function buildGroupMenuText(customText = '', candidates = []) {
     ? `Available ${platformLabel} Profiles`
     : 'Available Profiles';
   return [
-    "👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?",
+    buildWelcomeLead(greeting),
     '',
     `1. 📋 *${optionOneLabel}*`,
     '2. 🎯 *Specific Requirement* _(filter by modules, experience, or role)_',
   ].join('\n');
 }
 
-function buildGroupMenuButtonBody(customText = '', candidates = []) {
+function buildGroupMenuButtonBody(customText = '', candidates = [], greeting = '') {
   const clean = typeof customText === 'string' ? customText.trim() : '';
   if (clean) return clean;
   const platformLabel = formatPlatformLabel(candidates);
-  const lines = ["👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?"];
+  const lines = [buildWelcomeLead(greeting)];
   if (platformLabel) {
     lines.push(`_Available: ${platformLabel} Profiles_`);
   }
@@ -395,6 +502,8 @@ function emptySession() {
     extraEmails: [],
     savedEmail: '',
     navHistory: [],
+    pausedUntil: null,
+    pendingResumeChoice: false,
   };
 }
 
@@ -456,13 +565,16 @@ function getEffectiveTargetIds(session) {
 }
 
 function buildMenuEntry(config, candidates) {
+  const greeting = config?.senderPhone
+    ? getTimeGreeting({ phoneDigits: config.senderPhone, nowMs: Number(config?.nowMs) || Date.now() })
+    : '';
   if (config?.isGroupSession) {
     return {
       nextSession: { ...emptySession(), state: 'GROUP_MENU' },
       replies: [
         makePromptReply({
-          body: buildGroupMenuButtonBody(config.groupMenuMessage, candidates),
-          text: buildGroupMenuText(config.groupMenuMessage, candidates),
+          body: buildGroupMenuButtonBody(config.groupMenuMessage, candidates, greeting),
+          text: buildGroupMenuText(config.groupMenuMessage, candidates, greeting),
           buttons: GROUP_MENU_BUTTONS,
           config,
         }),
@@ -474,8 +586,8 @@ function buildMenuEntry(config, candidates) {
     nextSession: { ...emptySession(), state: 'MAIN_MENU' },
     replies: [
       makePromptReply({
-        body: buildMainMenuButtonBody(),
-        text: buildMainMenuText(),
+        body: buildMainMenuButtonBody(greeting),
+        text: buildMainMenuText(greeting),
         buttons: MAIN_MENU_BUTTONS,
       }),
     ],
@@ -1352,7 +1464,16 @@ function startEmailOrSlotFlow({
  * and extra CC email collection.
  */
 export function handleBotMessage({ session, text, candidates, config }) {
-  const current = session?.state ? session : emptySession();
+  const rawCurrent = session?.state ? session : emptySession();
+  const current = {
+    ...rawCurrent,
+    pausedUntil: rawCurrent.pausedUntil || null,
+    pendingResumeChoice: false,
+  };
+  const nowMs = Number(config?.nowMs) || Date.now();
+  const isPaused = Boolean(
+    rawCurrent.pausedUntil && new Date(rawCurrent.pausedUntil).getTime() > nowMs,
+  );
   const clean = normalizeText(text);
   const lower = clean
     .toLowerCase()
@@ -1436,6 +1557,60 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
   }
 
+  // Global pause / restart / resume controls on any active session (Group & DM).
+  if (current.state !== 'NEW' && isPauseCommand(lower)) {
+    const pauseUntil = new Date(nowMs + DEFAULT_PAUSE_MINUTES * 60 * 1000);
+    const resumeHint = config?.isGroupSession
+      ? 'send *hi @bot* or tap *Resume Now*'
+      : `send *${primaryWakeWord}* or tap *Resume Now*`;
+    const bodyText = `⏸️ Session paused for *${DEFAULT_PAUSE_MINUTES} minutes* — take your time!\nWhenever you're ready, ${resumeHint} to continue right where you left off.`;
+    const fallbackText = [
+      bodyText,
+      '',
+      '• Reply *resume* to continue now',
+      '• Reply *end* to close this session',
+    ].join('\n');
+    return {
+      nextSession: {
+        ...current,
+        pausedUntil: pauseUntil,
+        pendingResumeChoice: false,
+      },
+      pauseSessionMinutes: DEFAULT_PAUSE_MINUTES,
+      replies: [
+        {
+          type: 'reply_buttons',
+          text: fallbackText,
+          body: bodyText,
+          buttons: [
+            { id: 'resume', text: '↩️ Resume Now' },
+            { id: 'end', text: '❌ End Session' },
+          ],
+        },
+      ],
+      lead: null,
+    };
+  }
+
+  if (current.state !== 'NEW' && isRestartCommand(lower)) {
+    return buildMenuEntry(config, activeCandidates);
+  }
+
+  if (current.state !== 'NEW' && isResumeCommand(lower)) {
+    const restored = { ...current, pausedUntil: null, pendingResumeChoice: false };
+    const currentPromptReplies = renderStateReplies(restored, activeCandidates, config, {
+      includeImages: false,
+    });
+    const header = isPaused
+      ? '👋 Welcome back! Resuming right where we left off:'
+      : '👋 Resuming right where we left off:';
+    return {
+      nextSession: restored,
+      replies: prependHeaderToReplies(header, currentPromptReplies),
+      lead: null,
+    };
+  }
+
   // Global navigation controls on every non-welcome state: back | menu | end
   if (current.state !== 'NEW' && current.state !== 'MAIN_MENU' && current.state !== 'GROUP_MENU') {
     if (
@@ -1479,48 +1654,98 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
   }
 
-  // "Resume Step" button after Group Chatter Warning: re-show the current step prompt.
-  if (
-    current.state !== 'NEW' &&
-    config?.isGroupSession &&
-    (lower === 'resume' || lower === 'resume step')
-  ) {
-    const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
-      includeImages: false,
-    });
-    return {
-      nextSession: current,
-      replies: prependHeaderToReplies('👋 Resuming right where we left off:', currentPromptReplies),
-      lead: null,
-    };
-  }
-
-  // Active group session + bare @bot mention (no extra text): gently re-show current step.
+  // Active group session + bare @bot mention (no extra text): gently re-show current step
+  // (or welcome back if paused).
   if (current.state !== 'NEW' && config?.isGroupSession && config?.groupTriggered && !clean) {
-    const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
+    const restored = { ...current, pausedUntil: null, pendingResumeChoice: false };
+    const currentPromptReplies = renderStateReplies(restored, activeCandidates, config, {
       includeImages: false,
     });
-    const header = "👋 I'm right here! Continuing where we left off:";
+    const header = isPaused
+      ? '👋 Welcome back! Resuming right where we left off:'
+      : "👋 I'm right here! Continuing where you left off:";
     return {
-      nextSession: current,
+      nextSession: restored,
       replies: prependHeaderToReplies(header, currentPromptReplies),
       lead: null,
     };
   }
 
-  // Entry / wake-up handler (groups only set groupTriggered when explicitly @mentioned).
-  if (
-    current.state === 'NEW' ||
-    (!config?.isGroupSession &&
-      hasWakeWord &&
-      current.state !== 'AWAITING_SUPPORT_QUERY' &&
-      current.state !== 'AWAITING_SPECIFIC_INSTRUCTIONS' &&
-      current.state !== 'AWAITING_INTERVIEW_SLOT' &&
-      current.state !== 'AWAITING_CALENDAR_INVITE' &&
-      current.state !== 'AWAITING_EMAIL_CONFIRM' &&
-      current.state !== 'AWAITING_EMAIL' &&
-      current.state !== 'AWAITING_EXTRA_EMAILS')
-  ) {
+  // Active session + wake word / greeting ("hi edgeexa" or "hi @bot"):
+  // - If paused -> auto-resume right where the user left off.
+  // - If actively mid-session (not on menu) -> ask Resume vs Start Fresh instead of silently wiping state.
+  // - One-shot requirement after wake word still runs a fresh search directly.
+  const isWakeReentryInDm =
+    current.state !== 'NEW' &&
+    !config?.isGroupSession &&
+    hasWakeWord &&
+    current.state !== 'AWAITING_SUPPORT_QUERY' &&
+    current.state !== 'AWAITING_SPECIFIC_INSTRUCTIONS' &&
+    current.state !== 'AWAITING_INTERVIEW_SLOT' &&
+    current.state !== 'AWAITING_CALENDAR_INVITE' &&
+    current.state !== 'AWAITING_EMAIL_CONFIRM' &&
+    current.state !== 'AWAITING_EMAIL' &&
+    current.state !== 'AWAITING_EXTRA_EMAILS';
+
+  const strippedForGroupCheck = hasWakeWord ? stripWakePhrase(clean, wakeWords) : clean;
+  const isGreetingReentryInGroup =
+    current.state !== 'NEW' &&
+    config?.isGroupSession &&
+    config?.groupTriggered &&
+    (isSimpleGreeting(clean) ||
+      (hasWakeWord && (!strippedForGroupCheck || isSimpleGreeting(strippedForGroupCheck))));
+
+  if (isWakeReentryInDm || isGreetingReentryInGroup) {
+    const afterWake = hasWakeWord ? stripWakePhrase(clean, wakeWords) : clean;
+    const oneShotReq = afterWake
+      ? parseRequirementInput(afterWake, { knownModules, knownOnly: true })
+      : null;
+    if (oneShotReq) {
+      return runRequirementSearch({
+        parsedReq: oneShotReq,
+        candidates: activeCandidates,
+        config,
+        navHistory: [],
+      });
+    }
+
+    if (isPaused) {
+      const restored = { ...current, pausedUntil: null, pendingResumeChoice: false };
+      const currentPromptReplies = renderStateReplies(restored, activeCandidates, config, {
+        includeImages: false,
+      });
+      return {
+        nextSession: restored,
+        replies: prependHeaderToReplies(
+          '👋 Welcome back! Resuming right where we left off:',
+          currentPromptReplies,
+        ),
+        lead: null,
+      };
+    }
+
+    if (current.state !== 'MAIN_MENU' && current.state !== 'GROUP_MENU') {
+      const stepLabel = STEP_DISPLAY_LABELS[current.state] || 'your current step';
+      const greeting = getTimeGreeting({ phoneDigits: config?.senderPhone || '', nowMs });
+      const restored = { ...current, pausedUntil: null, pendingResumeChoice: false };
+      const currentPromptReplies = renderStateReplies(restored, activeCandidates, config, {
+        includeImages: false,
+      });
+      return {
+        nextSession: restored,
+        replies: prependHeaderToReplies(
+          `👋 ${greeting}! You're currently on *${stepLabel}*:`,
+          currentPromptReplies,
+        ),
+        lead: null,
+      };
+    }
+
+    return buildMenuEntry(config, activeCandidates);
+  }
+
+  // Fresh entry handler (NEW session only).
+  if (current.state === 'NEW') {
     const afterWake = hasWakeWord ? stripWakePhrase(clean, wakeWords) : clean;
 
     const oneShotReq = parseRequirementInput(afterWake, { knownModules, knownOnly: true });
@@ -1534,6 +1759,11 @@ export function handleBotMessage({ session, text, candidates, config }) {
     }
 
     return buildMenuEntry(config, activeCandidates);
+  }
+
+  // Clear pausedUntil when user sends a direct step reply while paused.
+  if (isPaused) {
+    current.pausedUntil = null;
   }
 
   // Only allow employee ID lookup after a bench snapshot or search result is displayed,

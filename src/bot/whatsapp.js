@@ -334,8 +334,16 @@ export function isLikelyGroupChatter(
       'end session',
       'abort',
       'abort session',
+      'pause',
+      'pause session',
+      'pause 10',
+      'pause 10 min',
+      'pause 10m',
       'resume',
       'resume step',
+      'resume now',
+      'restart',
+      'start fresh',
       'back',
       'prev',
       'previous',
@@ -1027,6 +1035,8 @@ export class WhatsAppBotManager {
                 extraEmails: [],
                 savedEmail: '',
                 navHistory: [],
+                pausedUntil: null,
+                pendingResumeChoice: false,
                 warnedAt: null,
                 cleanupAt: new Date(claimNow.getTime() + cleanupMs),
               },
@@ -1994,10 +2004,32 @@ export class WhatsAppBotManager {
       // Group chatter / cross-reply / other-member @tag guard:
       // protect active group sessions from unrelated team messages without advancing state.
       const isInteractiveReply = Boolean(getInteractiveResponse(msg.message));
+      const isSessionPaused = Boolean(
+        activeSession?.pausedUntil && new Date(activeSession.pausedUntil).getTime() > now,
+      );
+      if (
+        fromGroup &&
+        replyMode === 'group' &&
+        isSessionPaused &&
+        !explicitlyTriggeredInGroup &&
+        !isInteractiveReply
+      ) {
+        const allowBareZeroClose =
+          activeSession.state !== 'MAIN_MENU' && activeSession.state !== 'GROUP_MENU';
+        const isExplicitAbort =
+          parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose })?.action ===
+          'close';
+        if (!isExplicitAbort) {
+          // Silently ignore untagged group messages while this user's session is paused.
+          return;
+        }
+      }
+
       if (
         fromGroup &&
         replyMode === 'group' &&
         activeSession &&
+        !isSessionPaused &&
         !explicitlyTriggeredInGroup &&
         !isInteractiveReply
       ) {
@@ -2012,42 +2044,44 @@ export class WhatsAppBotManager {
             mentionedJids: resolvedMentions.map((m) => m.resolved || m.raw),
             botBareIds,
           });
-          let quotedOtherMember = false;
+          // If the user explicitly @tagged another team member, stay completely silent.
+          if (taggedOtherMember) {
+            return;
+          }
 
-          if (!taggedOtherMember) {
-            const quotedStanzaId = extractQuotedStanzaId(msg.message);
-            const quotedRaw = extractQuotedParticipant(msg.message);
-            if (quotedStanzaId && this.sentBotMessageIds.has(quotedStanzaId)) {
-              quotedOtherMember = false;
-            } else if (quotedRaw) {
-              const quotedResolved = await resolveJidWithLidMap(quotedRaw, sock);
-              const senderIdsToCheck =
-                quotedRaw.endsWith('@lid') && rawParticipant.endsWith('@lid')
-                  ? [senderJid, rawParticipant]
-                  : [senderJid];
-              const isSelfQuote = senderIdsToCheck.some(
-                (id) =>
-                  normalizeBareId(id) === normalizeBareId(quotedResolved) ||
-                  normalizeBareId(id) === normalizeBareId(quotedRaw),
-              );
-              const isRawBotQuote =
-                !botBareIds.includes(normalizeBareId(quotedRaw)) ? false : true;
-              quotedOtherMember =
-                !isSelfQuote &&
-                !isRawBotQuote &&
-                isCrossReplyToOtherMember({
-                  quotedParticipant: quotedResolved,
-                  quotedStanzaId,
-                  sentBotMessageIds: this.sentBotMessageIds,
-                  senderJid,
-                  botBareIds,
-                  botPhoneDigits: ownerPhone,
-                });
-            }
+          let quotedOtherMember = false;
+          const quotedStanzaId = extractQuotedStanzaId(msg.message);
+          const quotedRaw = extractQuotedParticipant(msg.message);
+          if (quotedStanzaId && this.sentBotMessageIds.has(quotedStanzaId)) {
+            quotedOtherMember = false;
+          } else if (quotedRaw) {
+            const quotedResolved = await resolveJidWithLidMap(quotedRaw, sock);
+            const senderIdsToCheck =
+              quotedRaw.endsWith('@lid') && rawParticipant.endsWith('@lid')
+                ? [senderJid, rawParticipant]
+                : [senderJid];
+            const isSelfQuote = senderIdsToCheck.some(
+              (id) =>
+                normalizeBareId(id) === normalizeBareId(quotedResolved) ||
+                normalizeBareId(id) === normalizeBareId(quotedRaw),
+            );
+            const isRawBotQuote =
+              !botBareIds.includes(normalizeBareId(quotedRaw)) ? false : true;
+            quotedOtherMember =
+              !isSelfQuote &&
+              !isRawBotQuote &&
+              isCrossReplyToOtherMember({
+                quotedParticipant: quotedResolved,
+                quotedStanzaId,
+                sentBotMessageIds: this.sentBotMessageIds,
+                senderJid,
+                botBareIds,
+                botPhoneDigits: ownerPhone,
+              });
           }
 
           let unusualChatter = false;
-          if (!taggedOtherMember && !quotedOtherMember) {
+          if (!quotedOtherMember) {
             let knownModules = [];
             if (activeSession.state === 'AWAITING_REQUIREMENT') {
               const scopedForCheck = await getScopedCandidates(groupConfig);
@@ -2067,7 +2101,7 @@ export class WhatsAppBotManager {
             });
           }
 
-          if (taggedOtherMember || quotedOtherMember || unusualChatter) {
+          if (quotedOtherMember || unusualChatter) {
             const lastWarnTs = this.chatterWarnedAt.get(sessionKey) || 0;
             if (now - lastWarnTs < CHATTER_WARNING_COOLDOWN_MS) {
               return;
@@ -2078,11 +2112,7 @@ export class WhatsAppBotManager {
               {
                 jid: remoteJid,
                 state: activeSession.state,
-                reason: taggedOtherMember
-                  ? 'tagged_other'
-                  : quotedOtherMember
-                    ? 'quoted_other'
-                    : 'unusual_chatter',
+                reason: quotedOtherMember ? 'quoted_other' : 'unusual_chatter',
                 msgType: unwrappedForLog?.type || 'unknown',
                 textLen: text.length,
               },
@@ -2093,20 +2123,18 @@ export class WhatsAppBotManager {
               fallbackName: pushName,
             });
             const stepHint = getStepHintForChatter(activeSession.state);
-            const leadLine = taggedOtherMember
-              ? `${chatterMention.prefix}It looks like you're speaking with another team member. Would you like to end this session?`
-              : quotedOtherMember
-                ? `${chatterMention.prefix}It looks like you're replying to another team member's message. Would you like to end this session?`
-                : `${chatterMention.prefix}That message doesn't match the current step. Would you like to end this session or resume where you left off?`;
+            const leadLine = quotedOtherMember
+              ? `${chatterMention.prefix}It looks like you're chatting with another team member. Would you like to pause or end this session?`
+              : `${chatterMention.prefix}That message doesn't match the current step. You can reply with your command again, or pause/end this session.`;
             const warningText = [
               leadLine,
+              '• Reply *pause* to pause this session for 10 minutes',
               '• Reply *end* to close this session',
-              '• Or reply *resume* to continue:',
-              `_${stepHint}_`,
+              `• Or continue replying directly: _${stepHint}_`,
             ].join('\n');
             const warningBody = [
               leadLine,
-              '_(Select an option below.)_',
+              '_(Or just reply directly to continue.)_',
             ].join('\n');
             try {
               try {
@@ -2117,8 +2145,8 @@ export class WhatsAppBotManager {
                       replyButtons: {
                         body: warningBody,
                         buttons: [
+                          { id: 'pause', text: '⏸️ Pause 10 min' },
                           { id: 'end', text: '❌ End Session' },
-                          { id: 'resume', text: '↩️ Resume Step' },
                         ],
                       },
                       ...(chatterMention.mentions ? { mentions: chatterMention.mentions } : {}),
@@ -2228,6 +2256,8 @@ export class WhatsAppBotManager {
                   extraEmails: [],
                   savedEmail: '',
                   navHistory: [],
+                  pausedUntil: null,
+                  pendingResumeChoice: false,
                   warnedAt: null,
                   expiresAt: new Date(now),
                   cleanupAt: new Date(now + cleanupMs),
@@ -2628,6 +2658,7 @@ export class WhatsAppBotManager {
         lead,
         emailAction,
         extendSessionMinutes,
+        pauseSessionMinutes,
         preserveWarning,
       } = handleBotMessage({
         session: effectiveActiveSession,
@@ -2643,6 +2674,8 @@ export class WhatsAppBotManager {
           isGroupSession: Boolean(effectiveGroupConfig),
           groupName: effectiveGroupConfig?.name || '',
           groupMenuMessage,
+          senderPhone: phoneDigits,
+          nowMs: now,
         },
       });
 
@@ -2711,6 +2744,8 @@ export class WhatsAppBotManager {
                 extraEmails: [],
                 savedEmail: '',
                 navHistory: [],
+                pausedUntil: null,
+                pendingResumeChoice: false,
                 warnedAt: null,
                 expiresAt: new Date(now),
                 cleanupAt: new Date(now + cleanupMs),
@@ -2747,14 +2782,20 @@ export class WhatsAppBotManager {
               extraEmails: Array.isArray(nextSession.extraEmails) ? nextSession.extraEmails : [],
               savedEmail: nextSession.savedEmail || '',
               navHistory: Array.isArray(nextSession.navHistory) ? nextSession.navHistory : [],
-              warnedAt: preserveWarning ? activeSession?.warnedAt || null : null,
-              expiresAt: computeSessionExpiresAt({
-                nowMs: now,
-                timeoutMs,
-                extendMinutes: extendSessionMinutes || 0,
-                existingExpiresAt,
-                graceMs: DELAY_GRACE_MS,
-              }),
+              pausedUntil: pauseSessionMinutes
+                ? new Date(now + pauseSessionMinutes * 60 * 1000)
+                : null,
+              pendingResumeChoice: Boolean(nextSession.pendingResumeChoice),
+              warnedAt: pauseSessionMinutes ? null : preserveWarning ? activeSession?.warnedAt || null : null,
+              expiresAt: pauseSessionMinutes
+                ? new Date(now + pauseSessionMinutes * 60 * 1000)
+                : computeSessionExpiresAt({
+                    nowMs: now,
+                    timeoutMs,
+                    extendMinutes: extendSessionMinutes || 0,
+                    existingExpiresAt,
+                    graceMs: DELAY_GRACE_MS,
+                  }),
               cleanupAt: new Date(now + cleanupMs),
             },
           },

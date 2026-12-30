@@ -1140,7 +1140,7 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.equal(isLikelyGroupChatter('share query', 'AWAITING_NO_MATCH_ACTION'), false);
     assert.equal(isLikelyGroupChatter('specific need', 'AWAITING_NO_MATCH_ACTION'), false);
     // Button display text with emojis must never falsely trigger group chatter warning.
-    for (const label of ['🎯 Specific Need', '📂 All Profiles (9)', '➡️ Next 4', '⬅️ Prev 5', '🔙 Back', '📋 Main Menu', '❌ Exit', '↩️ Resume Step']) {
+    for (const label of ['🎯 Specific Need', '📂 All Profiles (9)', '➡️ Next 4', '⬅️ Prev 5', '🔙 Back', '📋 Main Menu', '❌ Exit', '↩️ Resume Step', '⏸️ Pause 10 min', '↩️ Resume Now', '🔄 Start Fresh']) {
       assert.equal(isLikelyGroupChatter(label, 'AWAITING_NEXT_ACTION'), false, `chatter flagged: ${label}`);
     }
     assert.equal(isLikelyGroupChatter('⏭️ Skip CC', 'AWAITING_EXTRA_EMAILS'), false);
