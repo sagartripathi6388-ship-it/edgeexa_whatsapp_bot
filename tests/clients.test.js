@@ -81,15 +81,24 @@ describe('saved client email confirmation flow', () => {
     assert.equal(accepted.nextSession.state, 'AWAITING_EXTRA_EMAILS');
     assert.equal(accepted.nextSession.savedEmail, 'hr@acme.com');
 
-    const sent = handleBotMessage({
+    const notes = handleBotMessage({
       session: accepted.nextSession,
       text: 'skip',
+      candidates,
+      config: cfg,
+    });
+    assert.equal(notes.nextSession.state, 'AWAITING_SPECIFIC_INSTRUCTIONS');
+
+    const sent = handleBotMessage({
+      session: notes.nextSession,
+      text: 'none',
       candidates,
       config: cfg,
     });
     assert.equal(sent.nextSession.state, 'NEW');
     assert.equal(sent.emailAction.to, 'hr@acme.com');
     assert.deepEqual(sent.emailAction.extraEmails, []);
+    assert.equal(sent.emailAction.specificInstructions, '');
     assert.deepEqual(sent.emailAction.candidateIds, ['EMP-101']);
   });
 
@@ -122,9 +131,17 @@ describe('saved client email confirmation flow', () => {
     assert.equal(directNew.nextSession.state, 'AWAITING_EXTRA_EMAILS');
     assert.equal(directNew.nextSession.savedEmail, 'new@acme.com');
 
-    const withExtra = handleBotMessage({
+    const notesStep = handleBotMessage({
       session: directNew.nextSession,
       text: 'lead@acme.com, mgr@acme.com',
+      candidates,
+      config: baseConfig,
+    });
+    assert.equal(notesStep.nextSession.state, 'AWAITING_SPECIFIC_INSTRUCTIONS');
+
+    const withExtra = handleBotMessage({
+      session: notesStep.nextSession,
+      text: 'Please share billing rates over call',
       candidates,
       config: baseConfig,
     });
@@ -132,6 +149,7 @@ describe('saved client email confirmation flow', () => {
     assert.equal(withExtra.emailAction.to, 'new@acme.com');
     assert.deepEqual(withExtra.emailAction.extraEmails, ['lead@acme.com', 'mgr@acme.com']);
     assert.equal(withExtra.emailAction.preferredInterviewSlot, 'Tomorrow 3 PM');
+    assert.equal(withExtra.emailAction.specificInstructions, 'Please share billing rates over call');
   });
 
   it('goes straight to AWAITING_EMAIL when no saved email exists', () => {

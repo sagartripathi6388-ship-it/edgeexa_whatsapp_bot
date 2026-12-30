@@ -190,7 +190,7 @@ describe('flowchart state machine', () => {
     assert.deepEqual([...res.nextSession.matchedCandidateIds].sort(), ['EMP-101', 'EMP-102', 'EMP-103']);
     assert.equal(res.replies[0].caption, undefined);
     assert.equal(res.replies[1].type, 'text');
-    assert.match(res.replies[1].text, /current bench snapshot of available \*ServiceNow\* professionals/i);
+    assert.match(res.replies[1].text, /available \*ServiceNow\* profiles/i);
   });
 
   it('opens main menu instead of leaking employee details on one-shot wake-up + ID', () => {
@@ -374,7 +374,7 @@ describe('flowchart state machine', () => {
     assert.equal(res.replies[0].candidateId, 'EMP-101');
     assert.equal(computeReplyDelayMs(res.replies[0]), 8000);
     assert.match(res.replies[1].text, /EMP-101/);
-    assert.match(res.replies[res.replies.length - 1].text, /Profile Snapshot.*shared for \*EMP-101\*/i);
+    assert.match(res.replies[res.replies.length - 1].text, /Profile shared for \*EMP-101\*/i);
     assert.equal(res.lead.type, 'CV_REQUEST');
   });
 
@@ -464,13 +464,23 @@ describe('flowchart state machine', () => {
       candidates: withUrls,
       config: botConfig,
     });
-    assert.equal(s4.nextSession.state, 'NEW');
-    assert.equal(s4.emailAction.kind, 'requirement');
-    assert.equal(s4.emailAction.to, 'client@acme.com');
-    assert.deepEqual(s4.emailAction.extraEmails, ['hr@acme.com']);
-    assert.deepEqual(s4.emailAction.candidateIds, []);
-    assert.deepEqual(s4.emailAction.requirement.modules, ['SAP HANA']);
-    assert.equal(s4.emailAction.requirement.experienceMin, 12);
+    assert.equal(s4.nextSession.state, 'AWAITING_SPECIFIC_INSTRUCTIONS');
+    assert.equal(s4.emailAction, undefined);
+
+    const s5 = handleBotMessage({
+      session: s4.nextSession,
+      text: 'Need EST overlap and immediate onboarding',
+      candidates: withUrls,
+      config: botConfig,
+    });
+    assert.equal(s5.nextSession.state, 'NEW');
+    assert.equal(s5.emailAction.kind, 'requirement');
+    assert.equal(s5.emailAction.to, 'client@acme.com');
+    assert.deepEqual(s5.emailAction.extraEmails, ['hr@acme.com']);
+    assert.deepEqual(s5.emailAction.candidateIds, []);
+    assert.deepEqual(s5.emailAction.requirement.modules, ['SAP HANA']);
+    assert.equal(s5.emailAction.requirement.experienceMin, 12);
+    assert.equal(s5.emailAction.specificInstructions, 'Need EST overlap and immediate onboarding');
 
     // Saved client email confirmation path
     const confirmStep = handleBotMessage({

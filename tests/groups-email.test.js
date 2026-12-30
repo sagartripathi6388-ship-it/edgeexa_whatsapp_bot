@@ -17,6 +17,7 @@ import {
 import {
   buildGroupMention,
   extractIncomingText,
+  formatClientEmailConfirmation,
   hasOtherMemberMention,
   isBotInResolvedMentions,
   isCrossReplyToOtherMember,
@@ -66,7 +67,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
   it('opens dynamic 2-option GROUP_MENU with ServiceNow / Ivanti platform label', () => {
     const res = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
     assert.equal(res.nextSession.state, 'GROUP_MENU');
-    assert.match(res.replies[0].text, /Available ServiceNow Professionals\* _\(bench snapshot\)_/);
+    assert.match(res.replies[0].text, /Available ServiceNow Profiles/);
     assert.match(res.replies[0].text, /2\. 🎯 \*Specific Requirement\* _\(filter by modules, experience, or role\)_/);
 
     const mixed = [
@@ -74,7 +75,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       { candidateId: 'EMP-201', name: 'Ivanti Dev', platform: 'Ivanti', modules: ['ITSM'], experienceYearsMin: 6, active: true },
     ];
     const mixedRes = handleBotMessage({ session: null, text: '@bot', candidates: mixed, config: groupConfig });
-    assert.match(mixedRes.replies[0].text, /Available ServiceNow & Ivanti Professionals/);
+    assert.match(mixedRes.replies[0].text, /Available ServiceNow & Ivanti Profiles/);
   });
 
   it('shows short ID examples in snapshot caption and accepts bare numeric IDs safely', () => {
@@ -87,10 +88,10 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.equal(listRes.replies[0].type, 'full_list_image');
     assert.equal(listRes.replies[0].caption, undefined);
     assert.equal(listRes.replies[1].type, 'reply_buttons');
-    assert.match(listRes.replies[1].text, /current bench snapshot of available \*ServiceNow\* professionals/i);
+    assert.match(listRes.replies[1].text, /available \*ServiceNow\* profiles/i);
     assert.doesNotMatch(listRes.replies[1].text, /\(Test Group\)/);
     assert.match(listRes.replies[1].text, /e\.g\. \*101\* or \*101, 102\*/);
-    assert.match(listRes.replies[1].text, /• Reply \*all\*$/m);
+    assert.match(listRes.replies[1].text, /• Reply \*all\* to view all \d+ Profiles$/m);
 
     const single = handleBotMessage({
       session: listRes.nextSession,
@@ -270,8 +271,8 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.equal(wakeExt.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.deepEqual(wakeExt.nextSession.matchedCandidateIds, ['EMP-101', 'EMP-102']);
     assert.match(wakeExt.replies[0].text, /Session extended by 5 minutes/i);
-    assert.match(wakeExt.replies[0].text, /current bench snapshot/i);
-    assert.match(wakeExt.replies[0].text, /\*back\* — Previous Menu/);
+    assert.match(wakeExt.replies[0].text, /available \*ServiceNow\* profiles/i);
+    assert.match(wakeExt.replies[0].text, /\*back\* — Back/);
 
     const supportExt = handleBotMessage({
       session: { state: 'AWAITING_SUPPORT_QUERY', requirement: {}, matchedCandidateIds: [] },
@@ -494,9 +495,18 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.match(goodEmail.replies[0].text, /Or reply \*no\*/);
     assert.doesNotMatch(goodEmail.replies[0].text, /skip/i);
 
-    const finalStep = handleBotMessage({
+    const notesStep = handleBotMessage({
       session: goodEmail.nextSession,
       text: 'cto@acme.com, hr@acme.com',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(notesStep.nextSession.state, 'AWAITING_SPECIFIC_INSTRUCTIONS');
+    assert.equal(notesStep.emailAction, undefined);
+
+    const finalStep = handleBotMessage({
+      session: notesStep.nextSession,
+      text: 'skip',
       candidates,
       config: groupConfig,
     });
@@ -505,6 +515,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
     assert.deepEqual(finalStep.emailAction.extraEmails, ['cto@acme.com', 'hr@acme.com']);
     assert.equal(finalStep.emailAction.includeInterviewSlots, true);
     assert.equal(finalStep.emailAction.wantsCalendarInvite, true);
+    assert.equal(finalStep.emailAction.specificInstructions, '');
     assert.deepEqual(finalStep.emailAction.candidateIds, ['EMP-102']);
   });
 
@@ -584,10 +595,14 @@ describe('email parser & mailer helpers', () => {
       requesterPhone: '+919999999999',
       requesterName: 'Nishant <Team>',
       groupName: 'Client A',
+      specificInstructions: 'Need <b>EST overlap</b> & fast onboarding',
     });
     assert.doesNotMatch(reqEmail.subject, /[\r\n]/);
     assert.doesNotMatch(reqEmail.html, /<script>/);
     assert.match(reqEmail.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(reqEmail.html, /Specific Instructions \/ Additional Notes/);
+    assert.match(reqEmail.html, /&lt;b&gt;EST overlap&lt;\/b&gt; &amp; fast onboarding/);
+    assert.match(reqEmail.text, /Specific Instructions \/ Additional Notes:/);
     assert.match(reqEmail.html, /immediately available/i);
     assert.match(reqEmail.html, /immediate match/i);
     assert.doesNotMatch(reqEmail.html, /unable to find a matching profile/i);
@@ -611,12 +626,15 @@ describe('email parser & mailer helpers', () => {
       includeInterviewSlots: true,
       preferredInterviewSlot: 'Friday 11 AM IST <script>x</script>',
       wantsCalendarInvite: true,
+      specificInstructions: 'Prefer <img src=x> video panel',
     });
     assert.doesNotMatch(withSlots.html, /<script>/);
     assert.match(withSlots.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
     assert.match(withSlots.html, /Preferred Interview Slots/);
     assert.match(withSlots.html, /Calendar Invite Requested:<\/strong> Yes/);
     assert.match(withSlots.html, /Friday 11 AM IST/);
+    assert.match(withSlots.html, /Specific Instructions \/ Additional Notes/);
+    assert.match(withSlots.html, /&lt;img src=x&gt; video panel/);
 
     const withoutSlots = buildCandidateEmailContent({
       candidates: [candidates[0]],
@@ -639,11 +657,11 @@ describe('email parser & mailer helpers', () => {
 
     // Navigation: welcome menu has NO nav footer; subsequent menus have all 3 controls
     const welcome = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
-    assert.doesNotMatch(welcome.replies[0].text, /\*back\* — Previous Menu/);
+    assert.doesNotMatch(welcome.replies[0].text, /\*back\* — Back/);
 
     const snap = handleBotMessage({ session: welcome.nextSession, text: '1', candidates, config: groupConfig });
     assert.equal(snap.nextSession.state, 'AWAITING_NEXT_ACTION');
-    assert.match(snap.replies[1].text, /\*back\* — Previous Menu/);
+    assert.match(snap.replies[1].text, /\*back\* — Back/);
     assert.match(snap.replies[1].text, /\*menu\* — Main Menu/);
     assert.match(snap.replies[1].text, /\*end\* — End Session/);
     assert.doesNotMatch(snap.replies[1].text, /abort/i);
@@ -655,7 +673,7 @@ describe('email parser & mailer helpers', () => {
     const backToSnap = handleBotMessage({ session: emp.nextSession, text: 'back', candidates, config: groupConfig });
     assert.equal(backToSnap.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.equal(backToSnap.replies[0].type, 'full_list_image');
-    assert.match(backToSnap.replies[1].text, /current bench snapshot/i);
+    assert.match(backToSnap.replies[1].text, /available \*ServiceNow\* profiles/i);
 
     // Cross-reply guard
     assert.equal(
@@ -986,6 +1004,28 @@ describe('group interactive buttons, pagination, resume, and template reply pars
       resumed.replies[0].buttons.map((b) => b.id),
       ['no', 'back', 'menu', 'end'],
     );
+
+    const instructionsStep = handleBotMessage({
+      session: resumed.nextSession,
+      text: 'no',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(instructionsStep.nextSession.state, 'AWAITING_SPECIFIC_INSTRUCTIONS');
+    assert.equal(instructionsStep.replies[0].type, 'reply_buttons');
+    assert.deepEqual(
+      instructionsStep.replies[0].buttons.map((b) => b.id),
+      ['skip', 'back', 'menu', 'end'],
+    );
+    const completed = handleBotMessage({
+      session: instructionsStep.nextSession,
+      text: 'Need overlap with US Eastern mornings',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(completed.nextSession.state, 'NEW');
+    assert.equal(completed.emailAction.specificInstructions, 'Need overlap with US Eastern mornings');
+    assert.equal(isLikelyGroupChatter('Need overlap with US Eastern mornings', 'AWAITING_SPECIFIC_INSTRUCTIONS'), false);
   });
 
   it('paginates AWAITING_NEXT_ACTION evenly (9 -> 5, 4 with Next 4 / Prev 5) and preserves page across Back to Snapshot', () => {
@@ -1041,6 +1081,24 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.equal(backToSnap.nextSession.state, 'AWAITING_NEXT_ACTION');
     assert.equal(backToSnap.nextSession.snapshotPage, 1);
     assert.equal(backToSnap.replies[0].page, 1);
+
+    // All Snapshots sends ALL 9 profiles even when maxProfilesPerSearch is 5 (no silent truncation).
+    assert.equal(p0.replies[1].buttons.find((b) => b.id === 'all')?.text, '📂 All Profiles (9)');
+    const allNine = handleBotMessage({
+      session: p0.nextSession,
+      text: 'all',
+      candidates: nineCandidates,
+      config: { ...groupConfig, maxProfilesPerSearch: 5 },
+    });
+    assert.equal(allNine.nextSession.selectedCandidateIds.length, 9);
+    assert.deepEqual(
+      allNine.replies.filter((r) => r.type === 'generated_snapshot').map((r) => r.candidateId),
+      nineCandidates.map((c) => c.candidateId),
+    );
+    assert.equal(
+      p0.replies[1].buttons.find((b) => b.id === 'back')?.text,
+      '🔙 Back',
+    );
   });
 
   it('extracts templateButtonReplyMessage and interactiveResponseMessage IDs and allows them in chatter guard', () => {
@@ -1078,7 +1136,7 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.equal(isLikelyGroupChatter('share query', 'AWAITING_NO_MATCH_ACTION'), false);
     assert.equal(isLikelyGroupChatter('specific need', 'AWAITING_NO_MATCH_ACTION'), false);
     // Button display text with emojis must never falsely trigger group chatter warning.
-    for (const label of ['🎯 Specific Need', '📂 All Snapshots', '➡️ Next 4', '⬅️ Prev 5', '🔙 Previous', '📋 Main Menu', '❌ Exit', '↩️ Resume Step']) {
+    for (const label of ['🎯 Specific Need', '📂 All Profiles (9)', '➡️ Next 4', '⬅️ Prev 5', '🔙 Back', '📋 Main Menu', '❌ Exit', '↩️ Resume Step']) {
       assert.equal(isLikelyGroupChatter(label, 'AWAITING_NEXT_ACTION'), false, `chatter flagged: ${label}`);
     }
     assert.equal(isLikelyGroupChatter('⏭️ Skip CC', 'AWAITING_EXTRA_EMAILS'), false);
@@ -1098,6 +1156,29 @@ describe('group interactive buttons, pagination, resume, and template reply pars
       buildGroupMention({ mentionJid: '249332112568538@lid', fallbackName: '' }),
       { prefix: '', mentions: undefined },
     );
+
+    // Client WhatsApp confirmation must never leak internal group CC or spokesperson emails.
+    const confSpoke = formatClientEmailConfirmation({
+      clientEmail: 'client@acme.com',
+      extraEmails: ['hr@acme.com'],
+      hasSpokesperson: true,
+    });
+    assert.equal(
+      confSpoke,
+      "to our spokesperson (you're copied in CC at *client@acme.com*, along with *hr@acme.com*)",
+    );
+    const confNoExtra = formatClientEmailConfirmation({
+      clientEmail: 'client@acme.com',
+      extraEmails: [],
+      hasSpokesperson: true,
+    });
+    assert.equal(confNoExtra, "to our spokesperson (you're copied in CC at *client@acme.com*)");
+    const confFallback = formatClientEmailConfirmation({
+      clientEmail: 'client@acme.com',
+      extraEmails: ['lead@acme.com'],
+      hasSpokesperson: false,
+    });
+    assert.equal(confFallback, 'to *client@acme.com* (CC: *lead@acme.com*)');
 
     // Verify false-positive cross-reply fix: sentBotMessageIds & bot phone digits never flag bot replies.
     assert.equal(

@@ -123,7 +123,7 @@ export function wrapTextLines(value, maxChars, maxLines = 2) {
  */
 export function renderCandidateListPng(
   candidates,
-  { heading = 'Available Professionals', page = 0, pageSize = SNAPSHOT_PAGE_SIZE } = {},
+  { heading = 'Available Profiles', page = 0, pageSize = SNAPSHOT_PAGE_SIZE } = {},
 ) {
   const list = (Array.isArray(candidates) ? candidates : []).filter((c) => c && c.active !== false);
   const pageInfo = computeSnapshotPageInfo(list.length, page, pageSize);
@@ -250,14 +250,14 @@ export function renderCandidateListPng(
     list.length === 1 ? `Reply ${singleId}` : 'Reply 101 or 101, 102';
   const subtitle = escapeXml(
     totalPages > 1
-      ? `Showing ${rangeStart}–${rangeEnd} of ${list.length} active professionals (Page ${safePage + 1}/${totalPages})  •  Reply 101 or 101, 102`
-      : `${list.length} active professional${list.length === 1 ? '' : 's'}  •  ${idExample} for Profile Snapshot`,
+      ? `Showing ${rangeStart}–${rangeEnd} of ${list.length} active profiles (Page ${safePage + 1}/${totalPages})  •  Reply 101 or 101, 102`
+      : `${list.length} active profile${list.length === 1 ? '' : 's'}  •  ${idExample} for Profile`,
   );
   const footerTop = rowsTop + rowsAreaHeight;
   const footerText =
     totalPages > 1
-      ? `Page ${safePage + 1} of ${totalPages}  •  EdgeExa  •  Swiftly. Rightly.  •  Bench Snapshot`
-      : 'EdgeExa  •  Swiftly. Rightly.  •  Bench Snapshot';
+      ? `Page ${safePage + 1} of ${totalPages}  •  EdgeExa  •  Swiftly. Rightly.  •  Available Profiles`
+      : 'EdgeExa  •  Swiftly. Rightly.  •  Available Profiles';
 
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">

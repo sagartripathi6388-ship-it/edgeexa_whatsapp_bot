@@ -283,7 +283,7 @@ export function renderCandidateSnapshotPng(candidate) {
 
   <rect x="${sidebarW + 10}" y="${height - footerH}" width="${width - sidebarW - 10}" height="${footerH}" fill="${PALETTE.canvasAlt}" />
   <line x1="${sidebarW + 10}" y1="${height - footerH}" x2="${width}" y2="${height - footerH}" stroke="${PALETTE.border}" stroke-width="2" />
-  <text x="${mainX}" y="${height - 29}" fill="${PALETTE.mutedText}" font-size="25" font-weight="600" font-family="${FONT}">EdgeExa  •  Swiftly. Rightly.  •  Profile Snapshot</text>
+  <text x="${mainX}" y="${height - 29}" fill="${PALETTE.mutedText}" font-size="25" font-weight="600" font-family="${FONT}">EdgeExa  •  Swiftly. Rightly.  •  Profile</text>
   <text x="${width - mainRightPad}" y="${height - 29}" text-anchor="end" fill="${PALETTE.mutedText}" font-size="23" font-weight="500" font-family="${FONT}">${escapeXml(candidateId)}</text>
 </svg>`;
 

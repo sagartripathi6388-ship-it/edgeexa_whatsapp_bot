@@ -84,7 +84,7 @@ const SLOT_DATE_TIME_RE =
 function getStepHintForChatter(state) {
   switch (state) {
     case 'GROUP_MENU':
-      return 'Reply 1 for Available Professionals or 2 for Specific Requirement.';
+      return 'Reply 1 for Available Profiles or 2 for Specific Requirement.';
     case 'AWAITING_REQUIREMENT':
       return 'Share platform/module/experience (e.g. ServiceNow ITSM 5+ yrs), or end.';
     case 'AWAITING_NO_MATCH_ACTION':
@@ -92,7 +92,7 @@ function getStepHintForChatter(state) {
     case 'AWAITING_NEXT_ACTION':
       return 'Reply with Profile ID(s) (e.g. 101), all, 2 to refine, back, or menu.';
     case 'AWAITING_INTERVIEW_PROMPT':
-      return 'Reply 1 to Schedule Interview, 2 for Email CV Only, 3 for Snapshot, or 4 to close.';
+      return 'Reply 1 to Schedule Interview, 2 for Email CV Only, 3 for Profiles, or 4 to close.';
     case 'AWAITING_INTERVIEW_TARGET':
       return 'Reply 1 for all shortlisted, or specific ID(s) like 101.';
     case 'AWAITING_INTERVIEW_SLOT':
@@ -105,6 +105,8 @@ function getStepHintForChatter(state) {
       return 'Enter your business email address (e.g. name@company.com).';
     case 'AWAITING_EXTRA_EMAILS':
       return 'Enter extra CC email(s) separated by commas, or reply no.';
+    case 'AWAITING_SPECIFIC_INSTRUCTIONS':
+      return 'Share any additional notes/instructions, or reply none to send now.';
     default:
       return 'Reply with the requested option to continue.';
   }
@@ -289,12 +291,15 @@ export function isLikelyGroupChatter(
   const clean = normalizeText(text);
   if (!clean) return false;
   const lower = clean.toLowerCase();
-  const stripped = lower
+  const strippedNoDots = lower
     .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/[.)]+$/, '')
+    .replace(/\.+$/, '')
     .trim();
+  const stripped = strippedNoDots.includes('(')
+    ? strippedNoDots
+    : strippedNoDots.replace(/\)+$/, '').trim();
 
   // Global navigation, end, resume, extend, and greeting commands are always valid.
   if (
@@ -373,13 +378,13 @@ export function isLikelyGroupChatter(
 
     case 'AWAITING_NEXT_ACTION':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|all|send\s+all|all\s+snapshots?|show\s+all|get\s+all|request\s+cv|all\s+cv|all\s+profiles?|cv|page_next|page_prev|next(?:\s+page|\s+\d+)?|prev(?:\s+page|\s+\d+)|previous\s+\d+|more|specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(
+      return !/^(?:1|2|all|send\s+all|all\s+profiles?(?:\s*\(\d+\))?|all\s+snapshots?(?:\s*\(\d+\))?|show\s+all|get\s+all|request\s+cv|all\s+cv|cv|page_next|page_prev|next(?:\s+page|\s+\d+)?|prev(?:\s+page|\s+\d+)|previous\s+\d+|more|specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(
         stripped,
       );
 
     case 'AWAITING_INTERVIEW_PROMPT':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|3|yes|y|no|nope|nah|done|cancel|end(?:\s+session)?|thanks|thank\s+you|not\s+now|not\s+interested|skip|schedule(?:\s+(?:an\s+)?interview)?|interview|book(?:\s+(?:an\s+)?interview)?|email(?:\s+(?:only|cv|details|full\s+cv))?|cv\s+only|details\s+only|send\s+(?:email|cv)|email\s+me|another|explore(?:\s+more)?|list|snapshot|back\s+to\s+snapshot|show\s+list)$/i.test(
+      return !/^(?:1|2|3|yes|y|no|nope|nah|done|cancel|end(?:\s+session)?|thanks|thank\s+you|not\s+now|not\s+interested|skip|schedule(?:\s+(?:an\s+)?interview)?|interview|book(?:\s+(?:an\s+)?interview)?|email(?:\s+(?:only|cv|details|full\s+cv))?|cv\s+only|details\s+only|send\s+(?:email|cv)|email\s+me|another|explore(?:\s+more)?|list|snapshot|profiles?|back\s+to\s+profiles?|back\s+to\s+snapshot|show\s+list)$/i.test(
         stripped,
       );
 
@@ -419,6 +424,25 @@ export function isLikelyGroupChatter(
     default:
       return false;
   }
+}
+
+export function formatClientEmailConfirmation({
+  clientEmail = '',
+  extraEmails = [],
+  hasSpokesperson = false,
+} = {}) {
+  const cleanClient = String(clientEmail || '').trim().toLowerCase();
+  const cleanExtras = (Array.isArray(extraEmails) ? extraEmails : [])
+    .map((e) => String(e || '').trim().toLowerCase())
+    .filter((e) => e && e !== cleanClient);
+  if (hasSpokesperson) {
+    return cleanExtras.length > 0
+      ? `to our spokesperson (you're copied in CC at *${cleanClient}*, along with *${cleanExtras.join(', ')}*)`
+      : `to our spokesperson (you're copied in CC at *${cleanClient}*)`;
+  }
+  return cleanExtras.length > 0
+    ? `to *${cleanClient}* (CC: *${cleanExtras.join(', ')}*)`
+    : `to *${cleanClient}*`;
 }
 
 export function buildGroupMention({ mentionJid = '', fallbackName = '' } = {}) {
@@ -804,7 +828,7 @@ export class WhatsAppBotManager {
             `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?`,
             '• Reply any number from *5* to *30* _(minutes)_ to extend _(e.g. *5*, *10*, *15*)_',
             '• Or reply *end* to end session now',
-            '_(Or simply reply to the previous step.)_',
+            '_(Or simply reply to the current step.)_',
           ].join('\n');
 
           const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
@@ -1335,7 +1359,7 @@ export class WhatsAppBotManager {
               await sock.sendMessage(
                 targetJid,
                 {
-                  text: `${reply.heading || 'Available Professionals'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
+                  text: `${reply.heading || 'Available Profiles'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,
@@ -1369,7 +1393,7 @@ export class WhatsAppBotManager {
               await sock.sendMessage(
                 targetJid,
                 {
-                  text: `I'm unable to display the Profile Snapshot for *${reply.candidateId}* right now. Our spokesperson will share it with you shortly.`,
+                  text: `I'm unable to display the Profile for *${reply.candidateId}* right now. Our spokesperson will share it with you shortly.`,
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,
@@ -1398,7 +1422,7 @@ export class WhatsAppBotManager {
               await sock.sendMessage(
                 targetJid,
                 {
-                  text: `I'm unable to display the Profile Snapshot for *${reply.candidateId}* right now. Our spokesperson will share it with you shortly.`,
+                  text: `I'm unable to display the Profile for *${reply.candidateId}* right now. Our spokesperson will share it with you shortly.`,
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,
@@ -2273,6 +2297,8 @@ export class WhatsAppBotManager {
             }).lean()
           : null;
         const extraEmails = Array.isArray(emailAction.extraEmails) ? emailAction.extraEmails : [];
+        const specificInstructions = String(emailAction.specificInstructions || '').trim().slice(0, 1000);
+        const notesIncludedText = specificInstructions ? ' Your additional notes have been included.' : '';
 
         if (emailAction.kind === 'requirement') {
           const emailResult = await sendRequirementEmail({
@@ -2284,6 +2310,7 @@ export class WhatsAppBotManager {
             requesterPhone: phone,
             requesterName: pushName,
             groupName,
+            specificInstructions,
           });
 
           const displayTo = emailResult.toEmails?.[0] || spokesperson?.email || emailAction.to;
@@ -2308,28 +2335,21 @@ export class WhatsAppBotManager {
             requirement: emailAction.requirement || EMPTY_REQUIREMENT,
             candidateIds: [],
             queryText: '',
+            notes: specificInstructions,
             status: 'NEW',
           });
 
-          const clientInCc = displayCc.some(
-            (e) => String(e).toLowerCase() === String(emailAction.to).toLowerCase(),
-          );
-          const otherCc = displayCc.filter(
-            (e) => String(e).toLowerCase() !== String(emailAction.to).toLowerCase(),
-          );
-          const recipientNote = clientInCc
-            ? otherCc.length > 0
-              ? `to *${displayTo}* (you're copied in CC at *${emailAction.to}*, along with *${otherCc.join(', ')}*)`
-              : `to *${displayTo}* (you're copied in CC at *${emailAction.to}*)`
-            : displayCc.length > 0
-              ? `to *${displayTo}* (CC: *${displayCc.join(', ')}*)`
-              : `to *${displayTo}*`;
+          const recipientNote = formatClientEmailConfirmation({
+            clientEmail: emailAction.to,
+            extraEmails,
+            hasSpokesperson: Boolean(spokesperson?.email),
+          });
 
           if (emailResult.status === 'SENT') {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `✅ Your requirement has been forwarded ${recipientNote}. Since all professionals on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
+                `✅ Your requirement has been forwarded ${recipientNote}.${notesIncludedText} Since all profiles on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
                 '',
                 footer,
               ].join('\n'),
@@ -2338,7 +2358,7 @@ export class WhatsAppBotManager {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `ℹ️ Thank you — we've recorded your requirement and *${emailAction.to}* for CC. Since all professionals on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
+                `ℹ️ Thank you — we've recorded your requirement and *${emailAction.to}* for CC.${notesIncludedText} Since all profiles on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
                 '',
                 footer,
               ].join('\n'),
@@ -2367,6 +2387,7 @@ export class WhatsAppBotManager {
             includeInterviewSlots: emailAction.includeInterviewSlots,
             preferredInterviewSlot: emailAction.preferredInterviewSlot || '',
             wantsCalendarInvite: emailAction.wantsCalendarInvite,
+            specificInstructions,
           });
 
           const displayTo = emailResult.toEmails?.[0] || spokesperson?.email || emailAction.to;
@@ -2397,13 +2418,15 @@ export class WhatsAppBotManager {
             requirement: emailAction.requirement || EMPTY_REQUIREMENT,
             candidateIds: selectedCandidates.map((c) => c.candidateId),
             queryText: '',
+            notes: specificInstructions,
             status: 'NEW',
           });
 
-          const recipientNote =
-            displayCc.length > 0
-              ? `to *${displayTo}* (with *${displayCc.join(', ')}* in CC)`
-              : `to *${displayTo}*`;
+          const recipientNote = formatClientEmailConfirmation({
+            clientEmail: emailAction.to,
+            extraEmails,
+            hasSpokesperson: Boolean(spokesperson?.email),
+          });
           const slotSummary = String(emailAction.preferredInterviewSlot || '').replace(/\n+/g, ' | ');
           const calNote =
             typeof emailAction.wantsCalendarInvite === 'boolean'
@@ -2419,8 +2442,8 @@ export class WhatsAppBotManager {
               type: 'text',
               text: [
                 emailAction.includeInterviewSlots
-                  ? `✅ Interview request submitted — I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''}, profile summary, and your preferred slots (*${slotSummary}*) ${recipientNote}.${calNote} Our team will confirm a time shortly.${pdfNote}`
-                  : `✅ Done — I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''} and profile summary ${recipientNote}.${pdfNote}`,
+                  ? `✅ Interview request submitted — I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''}, profile summary, and your preferred slots (*${slotSummary}*) ${recipientNote}.${calNote}${notesIncludedText} Our team will confirm a time shortly.${pdfNote}`
+                  : `✅ Done — I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''} and profile summary ${recipientNote}.${notesIncludedText}${pdfNote}`,
                 '',
                 footer,
               ].join('\n'),
@@ -2429,7 +2452,7 @@ export class WhatsAppBotManager {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `ℹ️ Thank you — I've recorded *${emailAction.to}*. Our representative will share the requested CV${selectedCandidates.length > 1 ? 's' : ''} and coordinate next steps shortly.`,
+                `ℹ️ Thank you — I've recorded *${emailAction.to}*.${notesIncludedText} Our representative will share the requested CV${selectedCandidates.length > 1 ? 's' : ''} and coordinate next steps shortly.`,
                 '',
                 footer,
               ].join('\n'),

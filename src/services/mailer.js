@@ -217,11 +217,22 @@ async function fetchCvAttachment(candidate, cid) {
   }
 }
 
+function buildNotesEmailHtml(notes) {
+  const cleanNotes = String(notes || '').trim();
+  if (!cleanNotes) return '';
+  return `
+        <div style="border:1px solid #e2e2dc;border-radius:10px;padding:14px 18px;margin:14px 0;background:#fafaf8;">
+          <h3 style="margin:0 0 6px;color:#212121;font-size:14px;">Specific Instructions / Additional Notes</h3>
+          <p style="margin:0;white-space:pre-line;font-size:13px;color:#333333;line-height:1.5;">${escapeHtml(cleanNotes)}</p>
+        </div>`;
+}
+
 export function buildCandidateEmailContent({
   candidates,
   includeInterviewSlots = false,
   preferredInterviewSlot = '',
   wantsCalendarInvite = null,
+  specificInstructions = '',
   attachmentCids = new Map(),
   logoUrl = EDGEEXA_LOGO_URL,
 }) {
@@ -234,6 +245,7 @@ export function buildCandidateEmailContent({
   const slotText = includeInterviewSlots ? String(preferredInterviewSlot || '').trim() : '';
   const calendarLabel =
     typeof wantsCalendarInvite === 'boolean' ? (wantsCalendarInvite ? 'Yes' : 'No') : '';
+  const notesText = String(specificInstructions || '').trim();
 
   const textParts = [
     'EdgeExa — Swiftly. Rightly.',
@@ -274,6 +286,9 @@ export function buildCandidateEmailContent({
       'Our team will confirm a slot and coordinate next steps on this thread.',
       '',
     );
+  }
+  if (notesText) {
+    textParts.push('Specific Instructions / Additional Notes:', notesText, '');
   }
 
   textParts.push('Best regards,', 'EdgeExa Team', 'Swiftly. Rightly.');
@@ -354,6 +369,7 @@ export function buildCandidateEmailContent({
           <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Please find the requested candidate profile${list.length > 1 ? 's' : ''} and full CV${list.length > 1 ? 's' : ''} below.</p>
           ${candidateHtmlBlocks}
           ${slotHtml}
+          ${buildNotesEmailHtml(notesText)}
           <p style="margin:20px 0 16px;font-size:14px;color:#333333;line-height:1.5;">Best regards,<br/><strong>EdgeExa Team</strong></p>
         </div>
         <div style="background:#212121;padding:12px 24px;text-align:center;">
@@ -401,9 +417,11 @@ export function buildRequirementEmailContent({
   requesterPhone = '',
   requesterName = '',
   groupName = '',
+  specificInstructions = '',
   logoUrl = EDGEEXA_LOGO_URL,
 }) {
   const rows = formatRequirementLines(requirement);
+  const notesText = String(specificInstructions || '').trim();
   const summaryParts = rows
     .filter(([label]) => label !== 'Original Request')
     .map(([, val]) => val);
@@ -423,7 +441,7 @@ export function buildRequirementEmailContent({
     '',
     'Hello,',
     '',
-    'All professionals currently listed on our bench are immediately available.',
+    'All profiles currently listed on our bench are immediately available.',
     "We don't currently have an immediate match for the requirement below, so we're sharing it with our team to check upcoming availability and respond within 2 hours.",
     '',
     '--- Requirement Details ---',
@@ -438,6 +456,9 @@ export function buildRequirementEmailContent({
       ...requesterRows.map(([label, val]) => `${label}: ${val}`),
       '',
     );
+  }
+  if (notesText) {
+    textParts.push('Specific Instructions / Additional Notes:', notesText, '');
   }
   textParts.push('Expected Revert Time: Within 2 hours', '', 'Best regards,', 'EdgeExa Team', 'Swiftly. Rightly.');
 
@@ -485,12 +506,13 @@ export function buildRequirementEmailContent({
         </div>
         <div style="padding:18px 24px 8px;">
           <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Hello,</p>
-          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">All professionals currently listed on our bench are immediately available. We don&apos;t currently have an immediate match for the requirement below, so we&apos;re sharing it with our team to check upcoming availability.</p>
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">All profiles currently listed on our bench are immediately available. We don&apos;t currently have an immediate match for the requirement below, so we&apos;re sharing it with our team to check upcoming availability.</p>
           <div style="border:1px solid #e2e2dc;border-radius:10px;padding:16px 18px;margin:14px 0;background:#ffffff;">
             <h3 style="margin:0 0 10px;color:#212121;font-size:15px;">Requirement Details</h3>
             ${reqRowsHtml}
           </div>
           ${requesterHtml}
+          ${buildNotesEmailHtml(notesText)}
           <div style="border-left:4px solid #ffe320;background:#fff8cc;padding:12px 16px;border-radius:6px;margin:16px 0;">
             <p style="margin:0;color:#212121;font-size:14px;font-weight:600;">Expected Revert Time: Within 2 hours</p>
             <p style="margin:4px 0 0;color:#4a4a4a;font-size:13px;">Our team will review this requirement and revert with matching profiles or an update on this thread.</p>
@@ -594,6 +616,7 @@ export async function sendRequirementEmail({
   requesterPhone = '',
   requesterName = '',
   groupName = '',
+  specificInstructions = '',
 }) {
   if (!isMailerConfigured()) {
     return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
@@ -618,6 +641,7 @@ export async function sendRequirementEmail({
     requesterPhone,
     requesterName,
     groupName,
+    specificInstructions,
   });
 
   return sendPreparedEmail({
@@ -642,6 +666,7 @@ export async function sendCandidateProfileEmail({
   includeInterviewSlots = false,
   preferredInterviewSlot = '',
   wantsCalendarInvite = null,
+  specificInstructions = '',
 }) {
   if (!isMailerConfigured()) {
     return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
@@ -682,6 +707,7 @@ export async function sendCandidateProfileEmail({
     includeInterviewSlots,
     preferredInterviewSlot,
     wantsCalendarInvite,
+    specificInstructions,
     attachmentCids,
   });
 

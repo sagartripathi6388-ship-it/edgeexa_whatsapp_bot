@@ -18,14 +18,16 @@ export const LONG_REPLY_DELAY_MS = 8000;
 export const LONG_REPLY_THRESHOLD = 250;
 const MAX_NAV_HISTORY = 6;
 
+const MAX_ALL_SNAPSHOTS = 25;
+
 const NAV_FOOTER = [
-  '• *back* — Previous Menu',
+  '• *back* — Back',
   '• *menu* — Main Menu',
   '• *end* — End Session',
 ].join('\n');
 
 const NAV_BUTTONS = [
-  { id: 'back', text: '🔙 Previous' },
+  { id: 'back', text: '🔙 Back' },
   { id: 'menu', text: '📋 Main Menu' },
   { id: 'end', text: '❌ Exit' },
 ];
@@ -64,13 +66,18 @@ const EXTRA_EMAILS_BUTTONS = [
   ...NAV_BUTTONS,
 ];
 
+const SPECIFIC_INSTRUCTIONS_BUTTONS = [
+  { id: 'skip', text: '⏭️ None / Send Now' },
+  ...NAV_BUTTONS,
+];
+
 function getPostCvButtons(matchedIds) {
   const buttons = [
     { id: '1', text: '📅 Schedule Interview' },
     { id: '2', text: '✉️ Email Full CV' },
   ];
   if (Array.isArray(matchedIds) && matchedIds.length > 0) {
-    buttons.push({ id: '3', text: '🔁 Back to Snapshot' });
+    buttons.push({ id: '3', text: '🔁 Back to Profiles' });
   }
   buttons.push({ id: 'menu', text: '📋 Main Menu' }, { id: 'end', text: '❌ Exit' });
   return buttons;
@@ -86,7 +93,7 @@ function getSnapshotButtons({ totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZ
     buttons.push({ id: 'page_next', text: `➡️ Next ${info.nextCount}` });
   }
   if (info.totalCount > 1) {
-    buttons.push({ id: 'all', text: '📂 All Snapshots' });
+    buttons.push({ id: 'all', text: `📂 All Profiles (${info.totalCount})` });
   }
   buttons.push({ id: '2', text: '🎯 Specific Need' }, ...NAV_BUTTONS);
   return buttons;
@@ -265,7 +272,7 @@ export function formatPlatformLabel(candidates) {
 export function buildMainMenuText() {
   return [
     '👋 Welcome to *EdgeExa*.',
-    'I help you connect with vetted technology professionals aligned to your project goals.',
+    'I help you connect with vetted technology profiles aligned to your project goals.',
     '',
     '*How may I assist you today?*',
     '1. 🔍 *Explore Bench Profiles*',
@@ -281,12 +288,12 @@ export function buildGroupMenuText(customText = '', candidates = []) {
   if (clean) return clean;
   const platformLabel = formatPlatformLabel(candidates);
   const optionOneLabel = platformLabel
-    ? `Available ${platformLabel} Professionals`
-    : 'Available Professionals';
+    ? `Available ${platformLabel} Profiles`
+    : 'Available Profiles';
   return [
     "👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?",
     '',
-    `1. 📋 *${optionOneLabel}* _(bench snapshot)_`,
+    `1. 📋 *${optionOneLabel}*`,
     '2. 🎯 *Specific Requirement* _(filter by modules, experience, or role)_',
   ].join('\n');
 }
@@ -297,7 +304,7 @@ function buildGroupMenuButtonBody(customText = '', candidates = []) {
   const platformLabel = formatPlatformLabel(candidates);
   const lines = ["👋 Welcome to *EdgeExa*! I'm your virtual assistant — how can I help you today?"];
   if (platformLabel) {
-    lines.push(`_Available: ${platformLabel} Professionals_`);
+    lines.push(`_Available: ${platformLabel} Profiles_`);
   }
   return lines.join('\n');
 }
@@ -469,7 +476,7 @@ function buildPostCvOptionsBody(selectedIds, matchedIds, { includeTextOptions = 
   if (includeTextOptions) {
     lines.push('1. 📅 *Schedule an Interview*', '2. ✉️ *Email Full CV & Summary*');
     if (matchedIds.length > 0) {
-      lines.push('3. 🔁 *Explore More / Back to Snapshot*');
+      lines.push('3. 🔁 *Explore More / Back to Profiles*');
     }
   }
   lines.push('', '_Tip: Send another Profile ID (e.g. *102*) anytime to add them to your shortlist._');
@@ -493,7 +500,7 @@ function hasRequirementData(req) {
 
 function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
   const lines = [
-    `ℹ️ All professionals currently listed on our bench are immediately available. We don't have an immediate match for *${formatRequirementSummary(requirement)}* right now — I can share your requirement with our spokesperson to check upcoming availability and follow up within *2 hours* _(you'll be copied in CC)_.`,
+    `ℹ️ All profiles currently listed on our bench are immediately available. We don't have an immediate match for *${formatRequirementSummary(requirement)}* right now — I can share your requirement with our spokesperson to check upcoming availability and follow up within *2 hours* _(you'll be copied in CC)_.`,
   ];
   if (includeTextOptions) {
     lines.push(
@@ -623,6 +630,20 @@ function buildExtraEmailsPromptText(clientEmail) {
   return withNav(buildExtraEmailsPromptBody(clientEmail, { includeTextOptions: true }));
 }
 
+function buildSpecificInstructionsBody({ includeTextOptions = true } = {}) {
+  const lines = [
+    "📝 Any specific instructions or additional notes you'd like to share with our team?",
+  ];
+  if (includeTextOptions) {
+    lines.push('• Type your note below', '• Or reply *none* to send now');
+  }
+  return lines.join('\n');
+}
+
+function buildSpecificInstructionsText() {
+  return withNav(buildSpecificInstructionsBody({ includeTextOptions: true }));
+}
+
 function buildCandidateImageCaption(candidate) {
   const lines = [
     `👤 *${candidate.candidateId} — ${candidate.name}*`,
@@ -651,7 +672,7 @@ function buildSnapshotBody(
   const count = matchedList.length;
   const pageInfo = computeSnapshotPageInfo(count, page, pageSize);
   const visibleSlice = matchedList.slice(pageInfo.startIdx, pageInfo.endIdx);
-  const header = `📸 Here is the current bench snapshot of available *${platformLabel}* professional${count === 1 ? '' : 's'}.`;
+  const header = `📋 Here ${count === 1 ? 'is the' : 'are the'} available *${platformLabel}* profile${count === 1 ? '' : 's'}.`;
   const pageLine =
     pageInfo.totalPages > 1
       ? `📄 Showing *${pageInfo.rangeStart}–${pageInfo.rangeEnd}* of *${count}* _(Page ${pageInfo.page + 1}/${pageInfo.totalPages})_`
@@ -678,11 +699,11 @@ function buildSnapshotBody(
     pageLine,
     filterLine,
     '',
-    `Send the Profile ID(s) (${exampleHint}) to view detailed *Profile Snapshots*.`,
+    `Send the Profile ID(s) (${exampleHint}) to view detailed *Profile${count === 1 ? '' : 's'}*.`,
   ];
   if (includeTextOptions) {
     if (count > 1) {
-      lines.push('• Reply *all*');
+      lines.push(`• Reply *all* to view all ${count} Profiles`);
     }
     lines.push('• Reply *2* for Specific Need');
     if (pageInfo.totalPages > 1) {
@@ -763,7 +784,7 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
     const effectiveList = listToShow.length > 0 ? listToShow : activeCandidates;
     const pageInfo = computeSnapshotPageInfo(effectiveList.length, session.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
     const platformLabel = formatPlatformLabel(effectiveList) || 'Tech';
-    const heading = `Available ${platformLabel} Professionals`;
+    const heading = `Available ${platformLabel} Profiles`;
     const promptReply = makeSnapshotPromptReply(effectiveList, {
       requirement: session.requirement,
       page: pageInfo.page,
@@ -882,6 +903,16 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
       }),
     ];
   }
+  if (state === 'AWAITING_SPECIFIC_INSTRUCTIONS') {
+    return [
+      makePromptReply({
+        body: buildSpecificInstructionsBody({ includeTextOptions: false }),
+        text: buildSpecificInstructionsText(),
+        buttons: SPECIFIC_INSTRUCTIONS_BUTTONS,
+        config,
+      }),
+    ];
+  }
   if (state === 'AWAITING_SUPPORT_QUERY') {
     return [
       {
@@ -921,8 +952,10 @@ function buildCvDeliveryResult({
   const replies = [];
   const sentImageIds = [];
   const notFoundIds = [];
+  const cappedIds = selectedIds.slice(0, maxProfiles);
+  const skippedOverLimitCount = Math.max(0, selectedIds.length - cappedIds.length);
 
-  for (const id of selectedIds.slice(0, maxProfiles)) {
+  for (const id of cappedIds) {
     const candidate = candidateMap.get(id);
     if (!candidate || candidate.active === false || (allowedIdSet && !allowedIdSet.has(id))) {
       notFoundIds.push(id);
@@ -1019,11 +1052,16 @@ function buildCvDeliveryResult({
   const summaryParts = [];
   if (sentImageIds.length > 0) {
     summaryParts.push(
-      `✅ Profile Snapshot${sentImageIds.length > 1 ? 's' : ''} shared for *${sentImageIds.join(', ')}*.`,
+      `✅ Profile${sentImageIds.length > 1 ? 's' : ''} shared for *${sentImageIds.join(', ')}*.`,
     );
   }
   if (notFoundIds.length > 0) {
     summaryParts.push(`⚠️ No active profile found for: ${notFoundIds.join(', ')}`);
+  }
+  if (skippedOverLimitCount > 0) {
+    summaryParts.push(
+      `ℹ️ Sent the first ${cappedIds.length} of ${selectedIds.length} profiles. Reply with specific Profile ID(s) to view the remaining ${skippedOverLimitCount}.`,
+    );
   }
   const closingText = [...summaryParts, '', buildPostCvOptionsText(combinedSelected, keptMatched)].join('\n');
   const closingBody = [
@@ -1300,7 +1338,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
     .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const menuChoice = lower.replace(/[.)]+$/, '').trim();
+  const menuChoiceNoDots = lower.replace(/\.+$/, '').trim();
+  const menuChoice = menuChoiceNoDots.includes('(')
+    ? menuChoiceNoDots
+    : menuChoiceNoDots.replace(/\)+$/, '').trim();
   const wakeWords =
     Array.isArray(config?.wakeWords) && config.wakeWords.length > 0
       ? config.wakeWords
@@ -1328,7 +1369,9 @@ export function handleBotMessage({ session, text, candidates, config }) {
   // are only treated as extend commands after the 1-minute expiry warning has fired.
   if (current.state !== 'NEW') {
     const allowBareMinutes =
-      Boolean(current.warnedAt) && current.state !== 'AWAITING_SUPPORT_QUERY';
+      Boolean(current.warnedAt) &&
+      current.state !== 'AWAITING_SUPPORT_QUERY' &&
+      current.state !== 'AWAITING_SPECIFIC_INSTRUCTIONS';
     const allowBareExtendWords = allowBareMinutes;
     const allowBareZeroClose =
       current.state !== 'MAIN_MENU' && current.state !== 'GROUP_MENU';
@@ -1450,6 +1493,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     (!config?.isGroupSession &&
       hasWakeWord &&
       current.state !== 'AWAITING_SUPPORT_QUERY' &&
+      current.state !== 'AWAITING_SPECIFIC_INSTRUCTIONS' &&
       current.state !== 'AWAITING_INTERVIEW_SLOT' &&
       current.state !== 'AWAITING_CALENDAR_INVITE' &&
       current.state !== 'AWAITING_EMAIL_CONFIRM' &&
@@ -1673,7 +1717,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       !parseRequirementInput(text, { knownModules, knownOnly: true })
     ) {
       const idHint = config?.isGroupSession
-        ? '⚠️ Profile IDs can only be selected after viewing the bench snapshot or search results. Please share your requirement below, or tap *Main Menu* and choose *Available Profiles*.'
+        ? '⚠️ Profile IDs can only be selected after viewing the available profiles or search results. Please share your requirement below, or tap *Main Menu* and choose *Available Profiles*.'
         : '⚠️ Profile IDs can only be selected after viewing matching profiles. Please share your requirement below first.';
       return {
         nextSession: current,
@@ -1857,7 +1901,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     if (
       menuChoice === '1' ||
-      /^(?:all|send\s+all|show\s+all|get\s+all|request\s+cv|all\s+cv|all\s+profiles?|all\s+snapshots?|cv)$/i.test(
+      /^(?:all|send\s+all|all\s+profiles?(?:\s*\(\d+\))?|all\s+snapshots?(?:\s*\(\d+\))?|show\s+all|get\s+all|request\s+cv|all\s+cv|cv)$/i.test(
         lower,
       )
     ) {
@@ -1890,7 +1934,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         allowedCandidateIds: allowedIds,
         snapshotPage: currentPageInfo.page,
         navHistory: pushHistory(current, 'AWAITING_INTERVIEW_PROMPT'),
-        maxProfiles: config.maxProfilesPerSearch || 10,
+        maxProfiles: Math.min(allowedIds.length, MAX_ALL_SNAPSHOTS),
         primaryWakeWord,
         config,
         inActiveSession: true,
@@ -1903,10 +1947,10 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     const visibleSlice = matchedList.slice(currentPageInfo.startIdx, currentPageInfo.endIdx);
     const firstId = shortCandidateId(visibleSlice[0]?.candidateId || matchedIds[0] || 'EMP-101');
-    const retryBody = `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s), or use the options below.`;
+    const retryBody = `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view detailed Profile(s), or use the options below.`;
       const retryLines = [
-        `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view Profile Snapshot(s).`,
-        ...(matchedList.length > 1 ? ['• *1* or *all* — receive every Profile Snapshot shown'] : []),
+        `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view detailed Profile(s).`,
+        ...(matchedList.length > 1 ? [`• *1* or *all* — view all ${matchedList.length} Profiles`] : []),
         '• *2* — Specific Need',
       ];
       return {
@@ -2007,19 +2051,19 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const listToShow = matchedIds.map((id) => candidateMap.get(id.toUpperCase())).filter(Boolean);
       const pageInfo = computeSnapshotPageInfo(listToShow.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
       const platformLabel = formatPlatformLabel(listToShow) || 'Tech';
-      const heading = `Available ${platformLabel} Professionals`;
+      const heading = `Available ${platformLabel} Profiles`;
       const pageLine =
         pageInfo.totalPages > 1
           ? `📄 Showing *${pageInfo.rangeStart}–${pageInfo.rangeEnd}* of *${listToShow.length}* _(Page ${pageInfo.page + 1}/${pageInfo.totalPages})_\n`
           : '';
-      const backBody = `${pageLine}🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_\n${
+      const backBody = `${pageLine}🔁 Here are the available profiles again. _(Shortlisted: ${selectedIds.join(', ')})_\n${
         listToShow.length > 1
-          ? 'Send another Profile ID _(e.g. *102*)_ to review, or tap *All Snapshots*.'
+          ? `Send another Profile ID _(e.g. *102*)_ to review, or tap *All Profiles (${listToShow.length})*.`
           : 'Send the Profile ID to review.'
       }`;
       const backText = withNav(
         [
-          `${pageLine}🔁 Here is the bench snapshot again. _(Shortlisted: ${selectedIds.join(', ')})_`,
+          `${pageLine}🔁 Here are the available profiles again. _(Shortlisted: ${selectedIds.join(', ')})_`,
           listToShow.length > 1
             ? 'Reply with another Profile ID _(e.g. *102*)_ to review, or *all*.'
             : 'Reply with the Profile ID to review.',
@@ -2428,6 +2472,46 @@ export function handleBotMessage({ session, text, candidates, config }) {
       extraEmails = parsedEmails;
     }
 
+    return {
+      nextSession: {
+        ...current,
+        state: 'AWAITING_SPECIFIC_INSTRUCTIONS',
+        emailTargetIds: targetIds,
+        savedEmail: clientEmail,
+        extraEmails,
+        navHistory: pushHistory(current, 'AWAITING_SPECIFIC_INSTRUCTIONS'),
+      },
+      replies: [
+        makePromptReply({
+          body: buildSpecificInstructionsBody({ includeTextOptions: false }),
+          text: buildSpecificInstructionsText(),
+          buttons: SPECIFIC_INSTRUCTIONS_BUTTONS,
+          config,
+        }),
+      ],
+      lead: null,
+    };
+  }
+
+  // Final optional step across all email requests: capture additional customer notes/instructions.
+  if (current.state === 'AWAITING_SPECIFIC_INSTRUCTIONS') {
+    const clientEmail = String(current.savedEmail || config?.savedClientEmail || '').trim().toLowerCase();
+    const targetIds = getEffectiveTargetIds(current);
+    const extraEmails = Array.isArray(current.extraEmails) ? current.extraEmails : [];
+    const isSkip =
+      !clean ||
+      lower === 'skip' ||
+      lower === 'no' ||
+      lower === 'none' ||
+      lower === 'none / send now' ||
+      lower === 'send now' ||
+      lower === 'na' ||
+      lower === 'n/a' ||
+      lower === 'nope' ||
+      lower === 'no thanks' ||
+      lower === 'nothing';
+
+    const specificInstructions = isSkip ? '' : clean.slice(0, 1000);
     const isRequirementEmail =
       targetIds.length === 0 &&
       (!Array.isArray(current.selectedCandidateIds) || current.selectedCandidateIds.length === 0) &&
@@ -2448,6 +2532,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         preferredInterviewSlot: current.preferredInterviewSlot || '',
         wantsCalendarInvite:
           typeof current.wantsCalendarInvite === 'boolean' ? current.wantsCalendarInvite : null,
+        specificInstructions,
         requirement: current.requirement,
         primaryWakeWord,
       },
