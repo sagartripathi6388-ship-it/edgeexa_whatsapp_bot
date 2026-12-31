@@ -110,7 +110,7 @@ const SLOT_DATE_TIME_RE =
 function getStepHintForChatter(state) {
   switch (state) {
     case 'GROUP_MENU':
-      return 'Reply 1 for Available Profiles or 2 for Specific Requirement.';
+      return 'Reply 1 for All Bench Profiles or 2 for Specific Requirement.';
     case 'AWAITING_REQUIREMENT':
       return 'Share platform/module/experience (e.g. ServiceNow ITSM 5+ yrs), or end.';
     case 'AWAITING_NO_MATCH_ACTION':
@@ -378,7 +378,7 @@ export function isLikelyGroupChatter(
   switch (state) {
     case 'GROUP_MENU':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|all|full(?:\s+list)?|list|snapshot|snapshots|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+snapshot|\s+list)?|specific(?:\s+requirement|\s+need|\s+profile)?|requirement|need|search|filter|explore)$/i.test(
+      return !/^(?:1|2|all|full(?:\s+list)?|list|snapshot|snapshots|all\s+bench(?:\s+profiles?)?|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+profiles?|\s+snapshot|\s+list)?|specific(?:\s+requirement|\s+need|\s+profile)?|requirement|need|search|filter|explore)$/i.test(
         stripped,
       );
 
@@ -406,7 +406,7 @@ export function isLikelyGroupChatter(
 
     case 'AWAITING_NO_MATCH_ACTION':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|specific(?:\s+need)?|need|share(?:\s+query|\s+requirement)?|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
+      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|specific(?:\s+requirement|\s+need)?|requirement|need|share(?:\s+query|\s+requirement)?|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
         stripped,
       );
 
@@ -1463,7 +1463,7 @@ export class WhatsAppBotManager {
               await sock.sendMessage(
                 targetJid,
                 {
-                  text: `${reply.heading || 'Available Profiles'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
+                  text: `${reply.heading || 'All Bench Profiles'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,

@@ -123,7 +123,7 @@ export function wrapTextLines(value, maxChars, maxLines = 2) {
  */
 export function renderCandidateListPng(
   candidates,
-  { heading = 'Available Profiles', page = 0, pageSize = SNAPSHOT_PAGE_SIZE } = {},
+  { heading = 'All Bench Profiles', page = 0, pageSize = SNAPSHOT_PAGE_SIZE } = {},
 ) {
   const list = (Array.isArray(candidates) ? candidates : []).filter((c) => c && c.active !== false);
   const pageInfo = computeSnapshotPageInfo(list.length, page, pageSize);
@@ -256,8 +256,8 @@ export function renderCandidateListPng(
   const footerTop = rowsTop + rowsAreaHeight;
   const footerText =
     totalPages > 1
-      ? `Page ${safePage + 1} of ${totalPages}  •  EdgeExa  •  Swiftly. Rightly.  •  Available Profiles`
-      : 'EdgeExa  •  Swiftly. Rightly.  •  Available Profiles';
+      ? `Page ${safePage + 1} of ${totalPages}  •  EdgeExa  •  Swiftly. Rightly.  •  All Bench Profiles`
+      : 'EdgeExa  •  Swiftly. Rightly.  •  All Bench Profiles';
 
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">

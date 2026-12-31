@@ -118,13 +118,13 @@ const MAIN_MENU_BUTTONS = [
 ];
 
 const GROUP_MENU_BUTTONS = [
-  { id: '1', text: '📋 Available Profiles' },
+  { id: '1', text: '📋 All Bench Profiles' },
   { id: '2', text: '🎯 Specific Requirement' },
   { id: 'end', text: '❌ Exit' },
 ];
 
 const NO_MATCH_BUTTONS = [
-  { id: '1', text: '🎯 Specific Need' },
+  { id: '1', text: '🎯 Specific Requirement' },
   { id: '2', text: '✉️ Share Requirement' },
   ...NAV_BUTTONS,
 ];
@@ -180,7 +180,7 @@ function getSnapshotButtons({ totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZ
   if (info.totalCount > 1) {
     buttons.push({ id: 'all', text: `📂 All Profiles (${info.totalCount})` });
   }
-  buttons.push({ id: '2', text: '🎯 Specific Need' }, ...NAV_BUTTONS);
+  buttons.push({ id: '2', text: '🎯 Specific Requirement' }, ...NAV_BUTTONS);
   return buttons;
 }
 
@@ -378,14 +378,10 @@ function buildMainMenuButtonBody(greeting = '') {
 export function buildGroupMenuText(customText = '', candidates = [], greeting = '') {
   const clean = typeof customText === 'string' ? customText.trim() : '';
   if (clean) return clean;
-  const platformLabel = formatPlatformLabel(candidates);
-  const optionOneLabel = platformLabel
-    ? `Available ${platformLabel} Profiles`
-    : 'Available Profiles';
   return [
     buildWelcomeLead(greeting),
     '',
-    `1. 📋 *${optionOneLabel}*`,
+    '1. 📋 *All Bench Profiles*',
     '2. 🎯 *Specific Requirement* _(filter by modules, experience, or role)_',
   ].join('\n');
 }
@@ -393,12 +389,7 @@ export function buildGroupMenuText(customText = '', candidates = [], greeting = 
 function buildGroupMenuButtonBody(customText = '', candidates = [], greeting = '') {
   const clean = typeof customText === 'string' ? customText.trim() : '';
   if (clean) return clean;
-  const platformLabel = formatPlatformLabel(candidates);
-  const lines = [buildWelcomeLead(greeting)];
-  if (platformLabel) {
-    lines.push(`_Available: ${platformLabel} Profiles_`);
-  }
-  return lines.join('\n');
+  return buildWelcomeLead(greeting);
 }
 
 function buildClosingFooter(primaryWakeWord = 'edgeexa', config = {}) {
@@ -609,7 +600,7 @@ function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
     lines.push(
       '',
       '*Next steps:*',
-      '1. 🎯 *Specific Need*',
+      '1. 🎯 *Specific Requirement*',
       '2. ✉️ *Share requirement with our spokesperson* _(copied in CC • response within *2 hours*)_',
     );
   }
@@ -808,7 +799,7 @@ function buildSnapshotBody(
     if (count > 1) {
       lines.push(`• Reply *all* to view all ${count} Profiles`);
     }
-    lines.push('• Reply *2* for Specific Need');
+    lines.push('• Reply *2* for Specific Requirement');
     if (pageInfo.totalPages > 1) {
       const navHints = [];
       if (pageInfo.page + 1 < pageInfo.totalPages) navHints.push('*next*');
@@ -893,7 +884,7 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
     const effectiveList = listToShow.length > 0 ? listToShow : activeCandidates;
     const pageInfo = computeSnapshotPageInfo(effectiveList.length, session.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
     const platformLabel = formatPlatformLabel(effectiveList) || 'Tech';
-    const heading = `Available ${platformLabel} Profiles`;
+    const heading = 'All Bench Profiles';
     const promptReply = makeSnapshotPromptReply(effectiveList, {
       requirement: session.requirement,
       page: pageInfo.page,
@@ -1138,8 +1129,8 @@ function buildCvDeliveryResult({
     }
 
     const hint = config?.isGroupSession
-      ? '_Tag me in this group to explore available profiles._'
-      : `_Send *${primaryWakeWord}* (or tag me in a group) to explore available profiles._`;
+      ? '_Tag me in this group to explore our bench profiles._'
+      : `_Send *${primaryWakeWord}* (or tag me in a group) to explore our bench profiles._`;
     return {
       found: false,
       replies: [
@@ -1796,7 +1787,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
   if (current.state === 'GROUP_MENU') {
     if (
       menuChoice === '1' ||
-      /^(?:all|full(?:\s+list)?|list|snapshot|snapshots|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+snapshot|\s+list)?)$/i.test(
+      /^(?:all|full(?:\s+list)?|list|snapshot|snapshots|all\s+bench(?:\s+profiles?)?|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+profiles?|\s+snapshot|\s+list)?)$/i.test(
         lower,
       )
     ) {
@@ -1956,7 +1947,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       !parseRequirementInput(text, { knownModules, knownOnly: true })
     ) {
       const idHint = config?.isGroupSession
-        ? '⚠️ Profile IDs can only be selected after viewing the available profiles or search results. Please share your requirement below, or tap *Main Menu* and choose *Available Profiles*.'
+        ? '⚠️ Profile IDs can only be selected after viewing the bench profiles or search results. Please share your requirement below, or tap *Main Menu* and choose *All Bench Profiles*.'
         : '⚠️ Profile IDs can only be selected after viewing matching profiles. Please share your requirement below first.';
       return {
         nextSession: current,
@@ -2190,7 +2181,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const retryLines = [
         `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view detailed Profile(s).`,
         ...(matchedList.length > 1 ? [`• *1* or *all* — view all ${matchedList.length} Profiles`] : []),
-        '• *2* — Specific Need',
+        '• *2* — Specific Requirement',
       ];
       return {
         nextSession: current,
@@ -2290,19 +2281,19 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const listToShow = matchedIds.map((id) => candidateMap.get(id.toUpperCase())).filter(Boolean);
       const pageInfo = computeSnapshotPageInfo(listToShow.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
       const platformLabel = formatPlatformLabel(listToShow) || 'Tech';
-      const heading = `Available ${platformLabel} Profiles`;
+      const heading = 'All Bench Profiles';
       const pageLine =
         pageInfo.totalPages > 1
           ? `📄 Showing *${pageInfo.rangeStart}–${pageInfo.rangeEnd}* of *${listToShow.length}* _(Page ${pageInfo.page + 1}/${pageInfo.totalPages})_\n`
           : '';
-      const backBody = `${pageLine}🔁 Here are the available profiles again. _(Shortlisted: ${selectedIds.join(', ')})_\n${
+      const backBody = `${pageLine}🔁 Here are the bench profiles again. _(Shortlisted: ${selectedIds.join(', ')})_\n${
         listToShow.length > 1
           ? `Send another Profile ID _(e.g. *102*)_ to review, or tap *All Profiles (${listToShow.length})*.`
           : 'Send the Profile ID to review.'
       }`;
       const backText = withNav(
         [
-          `${pageLine}🔁 Here are the available profiles again. _(Shortlisted: ${selectedIds.join(', ')})_`,
+          `${pageLine}🔁 Here are the bench profiles again. _(Shortlisted: ${selectedIds.join(', ')})_`,
           listToShow.length > 1
             ? 'Reply with another Profile ID _(e.g. *102*)_ to review, or *all*.'
             : 'Reply with the Profile ID to review.',

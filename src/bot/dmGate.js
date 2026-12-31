@@ -527,7 +527,7 @@ export function buildDmBlockedReply() {
 export function buildDmQuerySubmittedReply() {
   return {
     type: 'text',
-    text: "✅ Thank you! I've shared your query with our team. Once your access is approved, you can message me anytime to explore available profiles.",
+    text: "✅ Thank you! I've shared your query with our team. Once your access is approved, you can message me anytime to explore our bench profiles.",
   };
 }
 
