@@ -624,14 +624,14 @@ function hasRequirementData(req) {
 
 function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
   const lines = [
-    `I couldn't find a suitable match in our immediate bench for the required profile: *${formatRequirementSummary(requirement)}*.`,
+    `I couldn't find a suitable match in our immediate bench for the required profile(s): *${formatRequirementSummary(requirement)}*.`,
     `I can email the requirement to our account associate to check upcoming Profiles and share an update within *2 hours*. You'll be kept in CC for updates.`,
   ];
   if (includeTextOptions) {
     lines.push(
       '',
       '*Next steps:*',
-      '1. ✉️ *Email requirement to our account associate* _(copied in CC • response within *2 hours*)_',
+      '1. ✉️ *Email requirement to our account associate*',
     );
   }
   return lines.join('\n');
@@ -742,7 +742,7 @@ function buildEmailPromptText(
 function buildExtraEmailsPromptBody(clientEmail, { includeTextOptions = true } = {}) {
   const lines = [
     `➕ Would you like to CC any colleagues in addition to *${clientEmail}*?`,
-    '• Enter email address(es) separated by commas',
+    '• Type email address(es) separated by commas.',
   ];
   if (includeTextOptions) {
     lines.push('• Or reply *no*');
@@ -756,7 +756,7 @@ function buildExtraEmailsPromptText(clientEmail) {
 
 function buildSpecificInstructionsBody({ includeTextOptions = true } = {}) {
   const lines = [
-    "📝 Please type if there are any specific instructions or additional notes you'd like to convey to our associates?",
+    "📝 Please type if there are any specific instructions or additional notes you'd like to convey to our account associate?",
   ];
   if (includeTextOptions) {
     lines.push('• Type your note below', '• Or reply *none* to send now');
@@ -2758,7 +2758,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       lower.includes('update') ||
       lower.includes('edit')
     ) {
-      const enterEmailBody = "✏️ Please type  the email address you'd like me to use.";
+      const enterEmailBody = "✏️ Please type the email address you'd like me to use.";
       return {
         nextSession: {
           ...current,
