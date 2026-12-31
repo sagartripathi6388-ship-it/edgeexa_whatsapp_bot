@@ -791,6 +791,57 @@ export class WhatsAppBotManager {
     this.sentBotMessageIds.add(id);
   }
 
+  /**
+   * Sends a single proactive plain-text DM (e.g. access approval notification).
+   * Never throws on connectivity or lookup failures so caller DB updates stay committed.
+   */
+  async sendDirectTextMessage(phoneDigits, text) {
+    const cleanDigits = String(phoneDigits || '').replace(/\D+/g, '');
+    const cleanText = String(text || '').trim();
+    if (cleanDigits.length < 7 || cleanDigits.length > 15) {
+      return { sent: false, reason: 'Invalid WhatsApp phone number.' };
+    }
+    if (!cleanText) {
+      return { sent: false, reason: 'Notification message is empty.' };
+    }
+    const sock = this.sock;
+    if (this.stopping || this.status !== 'connected' || !sock) {
+      return { sent: false, reason: 'WhatsApp is not connected.' };
+    }
+
+    let targetJid = `${cleanDigits}@s.whatsapp.net`;
+    try {
+      if (typeof sock.onWhatsApp === 'function') {
+        const lookup = await sock.onWhatsApp(cleanDigits);
+        if (Array.isArray(lookup) && lookup.length > 0) {
+          const hit = lookup.find((entry) => entry?.exists === true && entry?.jid);
+          if (hit?.jid) {
+            targetJid = hit.jid;
+          } else if (lookup.every((entry) => entry?.exists === false)) {
+            return { sent: false, reason: 'Number is not registered on WhatsApp.' };
+          }
+        }
+      }
+    } catch (err) {
+      logger.warn({ err: err.message, phoneDigits: cleanDigits }, 'onWhatsApp lookup failed; falling back to default JID');
+    }
+
+    return this.enqueueForJid(targetJid, async () => {
+      if (this.stopping || this.sock !== sock || this.status !== 'connected') {
+        return { sent: false, reason: 'WhatsApp disconnected.' };
+      }
+      try {
+        const sentMsg = await sock.sendMessage(targetJid, { text: cleanText });
+        this._trackSentMessage(sentMsg);
+        logger.info({ jid: targetJid, phoneDigits: cleanDigits }, 'Sent proactive DM notification');
+        return { sent: true, jid: targetJid };
+      } catch (err) {
+        logger.warn({ err: err.message, jid: targetJid, phoneDigits: cleanDigits }, 'Failed to send proactive DM notification');
+        return { sent: false, reason: err.message || 'Failed to send WhatsApp message.' };
+      }
+    });
+  }
+
   async fetchGroupMembers(groupJid) {
     if (this.status !== 'connected' || !this.sock) {
       throw new Error('WhatsApp is not connected. Scan the QR code first.');

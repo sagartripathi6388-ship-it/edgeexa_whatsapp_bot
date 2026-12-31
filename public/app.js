@@ -2533,12 +2533,21 @@
         approveBtn.type = 'button';
         approveBtn.addEventListener('click', async () => {
           try {
-            await api(`/api/dm-settings/access/${encodeURIComponent(entry._id)}`, {
+            const result = await api(`/api/dm-settings/access/${encodeURIComponent(entry._id)}`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ status: 'APPROVED' }),
             });
-            showToast(`Approved DM access for ${entry.phone}`);
+            if (result?.notification?.sent) {
+              showToast(`Approved DM access for ${entry.phone} — WhatsApp notification sent`);
+            } else if (result?.notification) {
+              showToast(
+                `Approved ${entry.phone}, but WhatsApp notification failed: ${result.notification.reason || 'Unavailable'}`,
+                true,
+              );
+            } else {
+              showToast(`Approved DM access for ${entry.phone}`);
+            }
             await refreshDmSettings();
           } catch (err) {
             showToast(err.message, true);
@@ -3168,14 +3177,23 @@
           spokespersonId: $('dm-access-spokesperson').value || null,
         };
         if (entryId) {
-          await api(`/api/dm-settings/access/${encodeURIComponent(entryId)}`, {
+          const result = await api(`/api/dm-settings/access/${encodeURIComponent(entryId)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           });
-          showToast('DM access updated');
+          if (result?.notification?.sent) {
+            showToast('DM access updated — WhatsApp notification sent');
+          } else if (result?.notification) {
+            showToast(
+              `DM access updated, but WhatsApp notification failed: ${result.notification.reason || 'Unavailable'}`,
+              true,
+            );
+          } else {
+            showToast('DM access updated');
+          }
         } else {
-          await api('/api/dm-settings/access', {
+          const result = await api('/api/dm-settings/access', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -3183,7 +3201,16 @@
               phone: $('dm-access-phone').value.trim(),
             }),
           });
-          showToast('DM number saved');
+          if (result?.notification?.sent) {
+            showToast('DM number saved — WhatsApp notification sent');
+          } else if (result?.notification) {
+            showToast(
+              `DM number saved, but WhatsApp notification failed: ${result.notification.reason || 'Unavailable'}`,
+              true,
+            );
+          } else {
+            showToast('DM number saved');
+          }
         }
         $('dm-access-form').classList.add('hidden');
         await refreshDmSettings();

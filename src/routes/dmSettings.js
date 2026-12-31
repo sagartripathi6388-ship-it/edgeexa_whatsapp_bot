@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
-import { responseForDmApprovalStatus } from "../bot/dmGate.js";
 import { z } from 'zod';
 import {
   getIstDateKey,
   MAX_STATUS_CHECKS_PER_WINDOW,
+  responseForDmApprovalStatus,
   STATUS_CHECK_WINDOW_MS,
 } from '../bot/dmGate.js';
 import { getDbStatus } from '../config/db.js';
@@ -64,8 +64,24 @@ async function resolveOptionalSpokespersonId(rawId) {
   return sp._id;
 }
 
-export function createDmSettingsRouter() {
+export function createDmSettingsRouter(botManager) {
   const router = Router();
+
+  const notifyDmApproved = async (entry) => {
+    if (!entry?.phoneDigits) {
+      return { sent: false, reason: 'Missing WhatsApp phone number.' };
+    }
+    if (typeof botManager?.sendDirectTextMessage !== 'function') {
+      return { sent: false, reason: 'WhatsApp bot manager is unavailable.' };
+    }
+    const reply = responseForDmApprovalStatus({ status: 'APPROVED' });
+    try {
+      return await botManager.sendDirectTextMessage(entry.phoneDigits, reply.text);
+    } catch (err) {
+      logger.warn({ err: err.message, phoneDigits: entry.phoneDigits }, 'DM approval notification failed');
+      return { sent: false, reason: err.message || 'Notification failed.' };
+    }
+  };
 
   router.use((req, res, next) => {
     if (!getDbStatus().connected) {
@@ -150,6 +166,7 @@ export function createDmSettingsRouter() {
       const cleanAssigned = [
         ...new Set(parsed.data.assignedCandidateIds.map((id) => id.trim().toUpperCase()).filter(Boolean)),
       ];
+      const existing = await DmAccess.findOne({ phoneDigits }).select('status').lean();
       const saved = await DmAccess.findOneAndUpdate(
         { phoneDigits },
         {
@@ -173,10 +190,11 @@ export function createDmSettingsRouter() {
         },
         { upsert: true, returnDocument: 'after', runValidators: true },
       ).lean();
-      if (saved.status === 'APPROVED') {
-        await responseForDmApprovalStatus(saved._id,false);
-      }
-      return res.status(201).json({ entry: saved });
+      const notification =
+        saved.status === 'APPROVED' && existing?.status !== 'APPROVED'
+          ? await notifyDmApproved(saved)
+          : null;
+      return res.status(201).json({ entry: saved, notification });
       
     } catch (err) {
       if (err?.statusCode === 400) {
@@ -234,11 +252,13 @@ export function createDmSettingsRouter() {
         updates.sourceGroupJids = [];
       }
 
+      let previousStatus = '';
       if (parsed.data.status !== undefined) {
         const existing = await DmAccess.findById(id).select('status').lean();
         if (!existing) {
           return res.status(404).json({ error: 'DM access entry not found.' });
         }
+        previousStatus = existing.status;
         if (existing.status !== parsed.data.status) {
           updates.statusCheckCount = 0;
           updates.statusCheckDate = '';
@@ -250,11 +270,16 @@ export function createDmSettingsRouter() {
         { $set: updates },
         { returnDocument: 'after', runValidators: true },
       ).lean();
-      
+
       if (!updated) {
         return res.status(404).json({ error: 'DM access entry not found.' });
       }
-      return res.json({ entry: updated });
+      // Never notify users when blocked/rejected; only notify on transition to APPROVED.
+      const notification =
+        parsed.data.status === 'APPROVED' && previousStatus !== 'APPROVED'
+          ? await notifyDmApproved(updated)
+          : null;
+      return res.json({ entry: updated, notification });
     } catch (err) {
       if (err?.statusCode === 400) {
         return res.status(400).json({ error: err.message });

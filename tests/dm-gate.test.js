@@ -16,6 +16,7 @@ import {
   pickDmGroupOption,
   resolveDmAccess,
   resolveDmNotifyRecipients,
+  responseForDmApprovalStatus,
 } from '../src/bot/dmGate.js';
 import { handleBotMessage } from '../src/bot/flow.js';
 import { matchesDmWakeWord, matchesWakeWord } from '../src/bot/parser.js';
@@ -376,5 +377,16 @@ describe('DM access gating & edge cases', () => {
     });
     assert.equal(pausedRes.nextSession.state, 'AWAITING_REQUIREMENT');
     assert.match(pausedRes.replies[0].text, /Welcome back/i);
+  });
+
+  it('builds approval notification text for APPROVED and keeps PENDING/BLOCKED identical', () => {
+    const approved = responseForDmApprovalStatus({ status: 'APPROVED' });
+    assert.match(approved.text, /approved/i);
+    assert.match(approved.text, /Reply \*Hi\*/i);
+
+    const pending = responseForDmApprovalStatus({ status: 'PENDING' });
+    const blocked = responseForDmApprovalStatus({ status: 'BLOCKED' });
+    assert.equal(blocked.text, pending.text);
+    assert.doesNotMatch(blocked.text, /\b(blocked|rejected|denied)\b/i);
   });
 });

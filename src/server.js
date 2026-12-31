@@ -93,7 +93,7 @@ async function bootstrap() {
   app.use('/api/whatsapp', authGate, createWhatsAppRouter(botManager, config));
   app.use('/api/candidates', authGate, createCandidatesRouter(config));
   app.use('/api/clients', authGate, createClientsRouter());
-  app.use('/api/dm-settings', authGate, createDmSettingsRouter());
+  app.use('/api/dm-settings', authGate, createDmSettingsRouter(botManager));
   app.use('/api/groups', authGate, createGroupsRouter(botManager));
   app.use('/api/spokespeople', authGate, createSpokespeopleRouter(botManager));
   app.use('/api/leads', authGate, createLeadsRouter());

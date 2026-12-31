@@ -673,7 +673,7 @@ export function responseForDmApprovalStatus({ status = '', alreadyPending = fals
   if (status === 'APPROVED') {
     return {
       type: 'text',
-      text: '✅ Your access request has been approved! You can now interact with *EdgeExa* virtual assistant.',
+      text: '✅ Your access request has been approved! You can now interact with the *EdgeExa* virtual assistant.\n\nReply *Hi* anytime to get started.',
     };
   }
   if (status === 'BLOCKED') {
