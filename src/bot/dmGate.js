@@ -205,10 +205,70 @@ export function parseDmAccessRequestInput(
     }
   }
 
-  // Handle unlabeled email(s) anywhere in remaining lines.
+  // Handle unlabeled email(s) anywhere in remaining lines, including comma-separated values
+  // like "Rahul Sharma, rahul@company.com, Need 2 ITSM, ITOM developers".
   const remainingLines = [];
   for (const line of unlabeledLines) {
     const foundEmails = extractEmails(line);
+    const hasAtToken = !draft.email && line.includes('@');
+    if (line.includes(',') && (foundEmails.length > 0 || hasAtToken)) {
+      const commaParts = line
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const nonEmailParts = [];
+      let extractedEmailHere = false;
+      for (const part of commaParts) {
+        const partEmails = extractEmails(part);
+        if (partEmails.length > 0) {
+          if (!draft.email) {
+            validateAndApplyEmail(part);
+          }
+          extractedEmailHere = true;
+          let stripped = part;
+          for (const em of partEmails) {
+            stripped = stripped.replace(em, ' ');
+          }
+          stripped = stripped.replace(/^[\s,;:\-|]+|[\s,;:\-|]+$/g, '').trim();
+          if (stripped) nonEmailParts.push(stripped);
+          continue;
+        }
+        if (!draft.email && !extractedEmailHere && part.includes('@') && /^\S+@\S*$/.test(part)) {
+          invalidEmail = part.slice(0, 120);
+          continue;
+        }
+        nonEmailParts.push(part);
+      }
+
+      if (nonEmailParts.length === 1) {
+        remainingLines.push(nonEmailParts[0]);
+      } else if (nonEmailParts.length >= 2) {
+        // Assign whichever single token looks like a person's name, and join the rest
+        // with ", " so commas inside the query (e.g. "ITSM, ITOM devs") stay intact.
+        let nameIdx = -1;
+        if (!draft.name) {
+          if (looksLikePersonName(nonEmailParts[0], wakeWords)) {
+            nameIdx = 0;
+          } else if (looksLikePersonName(nonEmailParts[nonEmailParts.length - 1], wakeWords)) {
+            nameIdx = nonEmailParts.length - 1;
+          }
+        }
+        if (nameIdx !== -1) {
+          draft.name = cleanNameValue(nonEmailParts[nameIdx]);
+          const rest = nonEmailParts.filter((_, idx) => idx !== nameIdx).join(', ').trim().slice(0, 1000);
+          if (!draft.query && isValidQueryValue(rest, wakeWords)) {
+            draft.query = rest;
+          }
+        } else {
+          const rest = nonEmailParts.join(', ').trim().slice(0, 1000);
+          if (!draft.query && isValidQueryValue(rest, wakeWords)) {
+            draft.query = rest;
+          }
+        }
+      }
+      continue;
+    }
+
     if (foundEmails.length > 0) {
       if (!draft.email) {
         validateAndApplyEmail(line);
@@ -495,17 +555,18 @@ export function buildDmAccessQueryPromptReply({ alreadyPending = false } = {}) {
   return {
     type: 'text',
     text: [
-      '👋 Welcome to *EdgeExa*! Direct message access is enabled on approval.',
+      '👋 Welcome to *EdgeExa*! Direct message access is enabled upon approval.',
       '',
-      'To request access, please share all 3 required details:',
+      'To request access, please share below 3 required details:',
       '• *Full Name*',
-      '• *Professional Email ID* (work email)',
+      '• *Official Email ID* (work email)',
       '• *Your Requirement / Query*',
       '',
       '_Example:_',
       'Name: Rahul Sharma',
       'Email: rahul@company.com',
       'Query: Need 2 ServiceNow ITSM developers',
+      '_(Or comma-separated: Rahul Sharma, rahul@company.com, Need 2 ITSM devs)_',
     ].join('\n'),
   };
 }

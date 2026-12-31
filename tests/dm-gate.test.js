@@ -38,8 +38,9 @@ describe('DM access gating & edge cases', () => {
     );
     const freshPrompt = buildDmAccessQueryPromptReply({ alreadyPending: false });
     assert.match(freshPrompt.text, /Full Name/i);
-    assert.match(freshPrompt.text, /Professional Email ID/i);
+    assert.match(freshPrompt.text, /(?:Professional|Official) Email ID/i);
     assert.match(freshPrompt.text, /Requirement \/ Query/i);
+    assert.match(freshPrompt.text, /comma-separated/i);
     assert.doesNotMatch(freshPrompt.text, /Explore Bench Profiles/i);
 
     const pendingPrompt = buildDmAccessQueryPromptReply({ alreadyPending: true });
@@ -297,5 +298,47 @@ describe('DM access gating & edge cases', () => {
     const step3 = parseDmAccessRequestInput('Need 2 ServiceNow ITSM devs', step2.draft);
     assert.equal(step3.complete, true);
     assert.deepEqual(step3.missing, []);
+
+    // 7. Unlabeled comma-separated values (including commas inside query, different orders, and personal email rejection)
+    const csvStd = parseDmAccessRequestInput(
+      'Rahul Sharma, rahul@company.com, Need 2 ITSM, ITOM developers',
+    );
+    assert.equal(csvStd.complete, true);
+    assert.deepEqual(csvStd.draft, {
+      name: 'Rahul Sharma',
+      email: 'rahul@company.com',
+      query: 'Need 2 ITSM, ITOM developers',
+    });
+
+    const csvEmailFirst = parseDmAccessRequestInput(
+      'rahul@company.com, Rahul Sharma, Need 2 ITSM developers',
+    );
+    assert.equal(csvEmailFirst.complete, true);
+    assert.equal(csvEmailFirst.draft.name, 'Rahul Sharma');
+    assert.equal(csvEmailFirst.draft.email, 'rahul@company.com');
+    assert.equal(csvEmailFirst.draft.query, 'Need 2 ITSM developers');
+
+    const csvQueryFirst = parseDmAccessRequestInput(
+      'Need 2 ITSM developers, rahul@company.com, Rahul Sharma',
+    );
+    assert.equal(csvQueryFirst.complete, true);
+    assert.equal(csvQueryFirst.draft.name, 'Rahul Sharma');
+    assert.equal(csvQueryFirst.draft.email, 'rahul@company.com');
+    assert.equal(csvQueryFirst.draft.query, 'Need 2 ITSM developers');
+
+    const csvPersonal = parseDmAccessRequestInput(
+      'Rahul Sharma, rahul@gmail.com, Need 2 ITSM developers',
+    );
+    assert.equal(csvPersonal.complete, false);
+    assert.deepEqual(csvPersonal.missing, ['email']);
+    assert.equal(csvPersonal.draft.name, 'Rahul Sharma');
+    assert.equal(csvPersonal.draft.query, 'Need 2 ITSM developers');
+    assert.equal(csvPersonal.rejectedPersonalEmail, 'rahul@gmail.com');
+
+    const csvPartial = parseDmAccessRequestInput('Rahul Sharma, rahul@company.com');
+    assert.equal(csvPartial.complete, false);
+    assert.deepEqual(csvPartial.missing, ['query']);
+    assert.equal(csvPartial.draft.name, 'Rahul Sharma');
+    assert.equal(csvPartial.draft.email, 'rahul@company.com');
   });
 });
