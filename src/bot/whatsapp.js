@@ -2388,7 +2388,7 @@ export class WhatsAppBotManager {
               replies: [
                 {
                   type: 'text',
-                  text: `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
+                  text: `🙏 _Thank you for connecting with *EdgeExa Virtual Assistant*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
                 },
               ],
               quotedMsg: null,
@@ -2535,7 +2535,7 @@ export class WhatsAppBotManager {
               replies: [
                 {
                   type: 'text',
-                  text: `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
+                  text: `🙏 _Thank you for connecting with *EdgeExa Virtual Assistant*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
                 },
               ],
               quotedMsg: null,
@@ -2968,8 +2968,8 @@ export class WhatsAppBotManager {
           .filter(Boolean);
 
         const footer = effectiveGroupConfig
-          ? '🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Tag me in this group anytime to reconnect._'
-          : `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${emailAction.primaryWakeWord || 'Hi'}* anytime to reconnect._`;
+          ? '🙏 _Thank you for connecting with *EdgeExa Virtual Assistant*. Tag me in this group anytime to reconnect._'
+          : `🙏 _Thank you for connecting with *EdgeExa Virtual Assistant*. Send *${emailAction.primaryWakeWord || 'Hi'}* anytime to reconnect._`;
 
         const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
           ? effectiveGroupConfig.ccEmails
@@ -3040,7 +3040,7 @@ export class WhatsAppBotManager {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `✅ Your requirement has been emailed ${recipientNote}.${notesIncludedText} Since all profiles on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
+                `ℹ️ Thank you — we've emailed your requirement ${recipientNote}.${notesIncludedText} Please expect an update within *2 hours*.`,
                 '',
                 footer,
               ].join('\n'),

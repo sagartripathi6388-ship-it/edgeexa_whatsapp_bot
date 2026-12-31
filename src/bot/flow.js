@@ -394,9 +394,9 @@ function buildGroupMenuButtonBody(customText = '', candidates = [], greeting = '
 
 function buildClosingFooter(primaryWakeWord = 'hi', config = {}) {
   if (config?.isGroupSession) {
-    return '🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Tag me in this group anytime to reconnect._';
+    return '🙏 _Thank you for connecting with *EdgeExa Virtual Assistant*. Tag me in this group anytime to reconnect._';
   }
-  return `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${primaryWakeWord}*  anytime to reconnect._`;
+  return `🙏 _Thank you for connecting with *EdgeExa Virtual Assistant*. Send *${primaryWakeWord}* anytime to reconnect._`;
 }
 
 function buildRequirementPromptBody() {
