@@ -110,7 +110,7 @@ const SLOT_DATE_TIME_RE =
 function getStepHintForChatter(state) {
   switch (state) {
     case 'GROUP_MENU':
-      return 'Reply 1 for View Bench Profiles or 2 for Share Specific Requirement.';
+      return 'Reply 1 for All bench profiles or 2 for List specific requirement.';
     case 'AWAITING_REQUIREMENT':
       return 'Share platform/module/experience (e.g. ServiceNow ITSM 5+ yrs), or end.';
     case 'AWAITING_NO_MATCH_ACTION':
