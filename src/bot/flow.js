@@ -675,7 +675,7 @@ function buildInterviewSlotPromptText(targetIds) {
 }
 
 function buildCalendarInvitePromptBody({ includeTextOptions = true } = {}) {
-  const lines = ['🗓️ Would you like us to send a *calendar invite* for this interview?'];
+  const lines = ['🗓️ Would you like us to send *calendar invite(s)* for interview(s)?'];
   if (includeTextOptions) {
     lines.push('1. ✅ Yes', '2. ❌ No');
   }
@@ -694,7 +694,7 @@ function buildEmailConfirmBody(targetIds, cleanSaved, requirement = null, { incl
     );
   } else {
     lines.push(
-      `✉️ Should I send the *full CV${targetIds.length > 1 ? 's' : ''} and profile summary* for *${targetIds.join(', ')}* to *${cleanSaved}*?`,
+      `✉️ Should I send *CV${targetIds.length > 1 ? 's' : ''} and details* for *${targetIds.join(', ')}* to *${cleanSaved}*?`,
     );
   }
   if (includeTextOptions) {
