@@ -27,6 +27,7 @@ const STEP_DISPLAY_LABELS = {
   AWAITING_REQUIREMENT: 'Requirement Search',
   AWAITING_NO_MATCH_ACTION: 'No-Match Follow-up',
   AWAITING_NEXT_ACTION: 'Profile Selection',
+  AWAITING_SHORTLIST: 'Shortlist Profiles',
   AWAITING_INTERVIEW_PROMPT: 'Interview Request',
   AWAITING_INTERVIEW_TARGET: 'Interview Selection',
   AWAITING_INTERVIEW_SLOT: 'Interview Slot',
@@ -130,7 +131,7 @@ const NO_MATCH_BUTTONS = [
 ];
 
 const INTERVIEW_TARGET_BUTTONS = [
-  { id: '1', text: '👥 All Shortlisted' },
+  { id: '1', text: '👥 All shortlist' },
   ...NAV_BUTTONS,
 ];
 
@@ -564,6 +565,33 @@ function buildMenuEntry(config, candidates) {
   };
 }
 
+function getShortlistButtons(sharedIds) {
+  const count = Array.isArray(sharedIds) ? sharedIds.length : 0;
+  return [
+    { id: 'all', text: `✅ All (${count})` },
+    ...NAV_BUTTONS,
+  ];
+}
+
+function buildShortlistPromptBody(sharedIds, { includeTextOptions = true } = {}) {
+  const list = Array.isArray(sharedIds) ? sharedIds : [];
+  const firstId = shortCandidateId(list[0] || 'EMP-101');
+  const secondId = list[1] ? shortCandidateId(list[1]) : '';
+  const example = secondId ? `*${firstId}* or *${firstId}, ${secondId}*` : `*${firstId}*`;
+  const lines = [
+    'Which profile(s) would you like to *shortlist*?',
+    `Reply with Profile ID(s) _(e.g. ${example})_, or tap *All (${list.length})* below.`,
+  ];
+  if (includeTextOptions) {
+    lines.push(`• Reply *all* to shortlist all ${list.length} Profiles`);
+  }
+  return lines.join('\n');
+}
+
+function buildShortlistPromptText(sharedIds) {
+  return withNav(buildShortlistPromptBody(sharedIds, { includeTextOptions: true }));
+}
+
 function buildPostCvOptionsBody(selectedIds, matchedIds, { includeTextOptions = true } = {}) {
   const viewedLabel = selectedIds.join(', ');
   const lines = [`*Next steps* _(Shortlisted: ${viewedLabel})_`];
@@ -618,11 +646,11 @@ function buildInterviewTargetBody(selectedIds, includeInterviewSlots, { includeT
   const lines = [prompt];
   if (includeTextOptions) {
     lines.push(
-      `1. *All shortlisted* (${selectedIds.join(', ')})`,
+      `1. *All shortlist* (${selectedIds.join(', ')})`,
       `2. *Specific ID(s)* — e.g. *${shortCandidateId(selectedIds[0])}*`,
     );
   } else {
-    lines.push(`_Shortlisted: ${selectedIds.join(', ')} — tap All Shortlisted or reply with ID(s) like *${shortCandidateId(selectedIds[0])}*._`);
+    lines.push(`_Shortlisted: ${selectedIds.join(', ')} — tap All shortlist or reply with ID(s) like *${shortCandidateId(selectedIds[0])}*._`);
   }
   return lines.join('\n');
 }
@@ -905,6 +933,20 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
     }
     return [promptReply];
   }
+  if (state === 'AWAITING_SHORTLIST') {
+    const sharedIds =
+      Array.isArray(session.selectedCandidateIds) && session.selectedCandidateIds.length > 0
+        ? session.selectedCandidateIds
+        : session.matchedCandidateIds || [];
+    return [
+      makePromptReply({
+        body: buildShortlistPromptBody(sharedIds, { includeTextOptions: false }),
+        text: buildShortlistPromptText(sharedIds),
+        buttons: getShortlistButtons(sharedIds),
+        config,
+      }),
+    ];
+  }
   if (state === 'AWAITING_INTERVIEW_PROMPT') {
     const selectedIds =
       Array.isArray(session.selectedCandidateIds) && session.selectedCandidateIds.length > 0
@@ -1165,6 +1207,51 @@ function buildCvDeliveryResult({
       `ℹ️ Sent the first ${cappedIds.length} of ${selectedIds.length} profiles. Reply with specific Profile ID(s) to view the remaining ${skippedOverLimitCount}.`,
     );
   }
+  // When 2+ profiles were shared in this turn (e.g. "All Profiles" or "101, 102"), ask the user
+  // to shortlist specific ID(s) (or tap "All") before entering the interview/email step.
+  if (deliveredIds.length >= 2) {
+    const shortlistText = [
+      ...summaryParts,
+      '',
+      buildShortlistPromptText(combinedSelected),
+    ].join('\n');
+    const shortlistBody = [
+      ...summaryParts,
+      '',
+      buildShortlistPromptBody(combinedSelected, { includeTextOptions: false }),
+    ].join('\n');
+
+    replies.push(
+      makePromptReply({
+        body: shortlistBody,
+        text: shortlistText,
+        buttons: getShortlistButtons(combinedSelected),
+        config,
+      }),
+    );
+
+    return {
+      found: true,
+      nextSession: {
+        ...emptySession(),
+        state: 'AWAITING_SHORTLIST',
+        requirement: requirement || emptyRequirement(),
+        matchedCandidateIds: keptMatched,
+        snapshotPage: Number.isInteger(snapshotPage) && snapshotPage > 0 ? snapshotPage : 0,
+        selectedCandidateIds: combinedSelected,
+        emailTargetIds: [],
+        navHistory,
+      },
+      replies,
+      lead: {
+        type: 'CV_REQUEST',
+        requirement: requirement || emptyRequirement(),
+        candidateIds: deliveredIds,
+        queryText: '',
+      },
+    };
+  }
+
   const closingText = [...summaryParts, '', buildPostCvOptionsText(combinedSelected, keptMatched)].join('\n');
   const closingBody = [
     ...summaryParts,
@@ -2197,6 +2284,76 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
   }
 
+  // Shortlist selection after 2+ profiles are shared (user picks IDs like "102" / "102, 103" or taps "All").
+  if (current.state === 'AWAITING_SHORTLIST') {
+    const poolIds =
+      Array.isArray(current.selectedCandidateIds) && current.selectedCandidateIds.length > 0
+        ? current.selectedCandidateIds.map((id) => id.toUpperCase())
+        : (current.matchedCandidateIds || []).map((id) => id.toUpperCase());
+    const poolSet = new Set(poolIds);
+    const matchedIds = Array.isArray(current.matchedCandidateIds) ? current.matchedCandidateIds : [];
+
+    const wantsAllShortlist =
+      /^(?:all(?:\s*\(\d+\))?|all\s+(?:profiles?|shortlist(?:ed)?)|shortlist\s+all)$/i.test(
+        lower.replace(/\s+/g, ' ').trim(),
+      );
+
+    let chosenIds = [];
+    let ignoredIds = [];
+    if (wantsAllShortlist) {
+      chosenIds = poolIds;
+    } else {
+      const requested = extractCandidateIds(clean, { allowBareNumbers: true });
+      chosenIds = requested.filter((id) => poolSet.has(id));
+      ignoredIds = requested.filter((id) => !poolSet.has(id));
+    }
+
+    if (chosenIds.length > 0) {
+      const notes =
+        ignoredIds.length > 0
+          ? [`⚠️ Ignored invalid ID(s) not in the shared list: *${ignoredIds.join(', ')}*`, '']
+          : [];
+      const confirmLine = `✅ Shortlisted: *${chosenIds.join(', ')}*.`;
+      return {
+        nextSession: {
+          ...current,
+          state: 'AWAITING_INTERVIEW_PROMPT',
+          selectedCandidateIds: chosenIds,
+          emailTargetIds: chosenIds,
+          navHistory: pushHistory(current, 'AWAITING_INTERVIEW_PROMPT'),
+        },
+        replies: [
+          makePromptReply({
+            body: [...notes, confirmLine, '', buildPostCvOptionsBody(chosenIds, matchedIds, { includeTextOptions: false })].join('\n'),
+            text: [...notes, confirmLine, '', buildPostCvOptionsText(chosenIds, matchedIds)].join('\n'),
+            buttons: getPostCvButtons(matchedIds),
+            config,
+          }),
+        ],
+        lead: null,
+      };
+    }
+
+    const firstId = shortCandidateId(poolIds[0] || 'EMP-101');
+    const secondId = poolIds[1] ? shortCandidateId(poolIds[1]) : '';
+    const example = secondId ? `*${firstId}* or *${firstId}, ${secondId}*` : `*${firstId}*`;
+    const retryBody = [
+      `⚠️ Please reply with Profile ID(s) from the shared list (${poolIds.join(', ')}) — e.g. ${example}, or tap *All (${poolIds.length})*.`,
+    ].join('\n');
+    return {
+      nextSession: current,
+      replies: [
+        makePromptReply({
+          body: retryBody,
+          text: withNav(retryBody),
+          buttons: getShortlistButtons(poolIds),
+          config,
+        }),
+      ],
+      lead: null,
+    };
+  }
+
   // Post-snapshot follow-up
   if (current.state === 'AWAITING_INTERVIEW_PROMPT') {
     const selectedIds =
@@ -2399,14 +2556,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
       });
     }
 
-    const targetRetry = `⚠️ Please tap *All Shortlisted* (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`;
+    const targetRetry = `⚠️ Please tap *All shortlist* (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`;
     return {
       nextSession: current,
       replies: [
         makePromptReply({
           body: targetRetry,
           text: withNav(
-            `⚠️ Please reply *1* for all shortlisted (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`,
+            `⚠️ Please reply *1* for All shortlist (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`,
           ),
           buttons: INTERVIEW_TARGET_BUTTONS,
           config,

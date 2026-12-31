@@ -175,7 +175,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(targetPrompt.nextSession.state, 'AWAITING_INTERVIEW_TARGET');
-    assert.match(targetPrompt.replies[0].text, /1\. \*All shortlisted\* \(EMP-103, EMP-102\)/);
+    assert.match(targetPrompt.replies[0].text, /1\. \*All shortlist\* \(EMP-103, EMP-102\)/);
 
     const pickOne = handleBotMessage({
       session: targetPrompt.nextSession,
@@ -921,12 +921,45 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.match(noMatch.replies[0].body, /spokesperson/i);
     assert.doesNotMatch(noMatch.replies[0].body, /unable to find a match/i);
 
-    const postCv = handleBotMessage({
+    const shortlistStep = handleBotMessage({
       session: { state: 'AWAITING_NEXT_ACTION', matchedCandidateIds: ['EMP-101', 'EMP-102'], requirement: {} },
       text: '101, 102',
       candidates,
       config: groupConfig,
     });
+    assert.equal(shortlistStep.nextSession.state, 'AWAITING_SHORTLIST');
+    const shortlistPrompt = shortlistStep.replies[shortlistStep.replies.length - 1];
+    assert.equal(shortlistPrompt.type, 'reply_buttons');
+    assert.deepEqual(
+      shortlistPrompt.buttons.map((b) => b.id),
+      ['all', 'back', 'menu', 'end'],
+    );
+    assert.equal(shortlistPrompt.buttons[0].text, '✅ All (2)');
+    assert.equal(isLikelyGroupChatter('✅ All (2)', 'AWAITING_SHORTLIST'), false);
+    assert.equal(
+      isLikelyGroupChatter('101, 102', 'AWAITING_SHORTLIST', { poolIds: ['EMP-101', 'EMP-102'] }),
+      false,
+    );
+
+    // Selecting specific ID(s) narrows shortlist before entering interview/email prompt.
+    const narrowed = handleBotMessage({
+      session: shortlistStep.nextSession,
+      text: '102',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(narrowed.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
+    assert.deepEqual(narrowed.nextSession.selectedCandidateIds, ['EMP-102']);
+
+    // Tapping "All (2)" keeps all shared profiles and moves to interview/email prompt.
+    const postCv = handleBotMessage({
+      session: shortlistStep.nextSession,
+      text: 'all',
+      candidates,
+      config: groupConfig,
+    });
+    assert.equal(postCv.nextSession.state, 'AWAITING_INTERVIEW_PROMPT');
+    assert.deepEqual(postCv.nextSession.selectedCandidateIds, ['EMP-101', 'EMP-102']);
     const postCvPrompt = postCv.replies[postCv.replies.length - 1];
     assert.equal(postCvPrompt.type, 'reply_buttons');
     assert.deepEqual(

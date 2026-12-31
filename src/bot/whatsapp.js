@@ -95,6 +95,7 @@ const STRUCTURED_GROUP_STATES = new Set([
   'AWAITING_REQUIREMENT',
   'AWAITING_NO_MATCH_ACTION',
   'AWAITING_NEXT_ACTION',
+  'AWAITING_SHORTLIST',
   'AWAITING_INTERVIEW_PROMPT',
   'AWAITING_INTERVIEW_TARGET',
   'AWAITING_INTERVIEW_SLOT',
@@ -117,10 +118,12 @@ function getStepHintForChatter(state) {
       return 'Reply 1 to refine your search or 2 to send this requirement over email.';
     case 'AWAITING_NEXT_ACTION':
       return 'Reply with Profile ID(s) (e.g. 101), all, 2 to refine, back, or menu.';
+    case 'AWAITING_SHORTLIST':
+      return 'Reply with Profile ID(s) to shortlist (e.g. 102 or 102, 103), or all.';
     case 'AWAITING_INTERVIEW_PROMPT':
       return 'Reply 1 to Schedule Interview, 2 for Email CV Only, 3 for Profiles, or 4 to close.';
     case 'AWAITING_INTERVIEW_TARGET':
-      return 'Reply 1 for all shortlisted, or specific ID(s) like 101.';
+      return 'Reply 1 for All shortlist, or specific ID(s) like 101.';
     case 'AWAITING_INTERVIEW_SLOT':
       return 'Share at least 2 preferred interview slots (date & time).';
     case 'AWAITING_CALENDAR_INVITE':
@@ -415,6 +418,18 @@ export function isLikelyGroupChatter(
       return !/^(?:1|2|all|send\s+all|all\s+profiles?(?:\s*\(\d+\))?|all\s+snapshots?(?:\s*\(\d+\))?|show\s+all|get\s+all|request\s+cv|all\s+cv|cv|page_next|page_prev|next(?:\s+page|\s+\d+)?|prev(?:\s+page|\s+\d+)|previous\s+\d+|more|(?:share\s+)?specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(
         stripped,
       );
+
+    case 'AWAITING_SHORTLIST': {
+      if (hasCandidateId) return false;
+      if (/^(?:all(?:\s*\(\d+\))?|all\s+(?:profiles?|shortlist(?:ed)?)|shortlist\s+all)$/i.test(stripped)) {
+        return false;
+      }
+      const poolSet = new Set((Array.isArray(poolIds) ? poolIds : []).map((id) => String(id).toUpperCase()));
+      for (const m of clean.matchAll(/\b(\d{3,6})\b/g)) {
+        if (poolSet.has(`EMP-${m[1]}`)) return false;
+      }
+      return true;
+    }
 
     case 'AWAITING_INTERVIEW_PROMPT':
       if (hasCandidateId) return false;
