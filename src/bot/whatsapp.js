@@ -121,7 +121,7 @@ function getStepHintForChatter(state) {
     case 'AWAITING_SHORTLIST':
       return 'Reply with Profile ID(s) to shortlist (e.g. 102 or 102, 103), or all.';
     case 'AWAITING_INTERVIEW_PROMPT':
-      return 'Reply 1 to Schedule Interview, 2 for Email CV Only, 3 for Profiles, or 4 to close.';
+      return 'Reply 1 to Schedule Interview(s), 2 for Email CV Only, 3 for Profiles, or 4 to close.';
     case 'AWAITING_INTERVIEW_TARGET':
       return 'Reply 1 for All shortlist, or specific ID(s) like 101.';
     case 'AWAITING_INTERVIEW_SLOT':

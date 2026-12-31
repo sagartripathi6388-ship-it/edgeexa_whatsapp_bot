@@ -159,8 +159,8 @@ const SPECIFIC_INSTRUCTIONS_BUTTONS = [
 
 function getPostCvButtons(matchedIds) {
   const buttons = [
-    { id: '1', text: '📅 Schedule Interview' },
-    { id: '2', text: '✉️ Email Full CV' },
+    { id: '1', text: '📅 Schedule Interview(s)' },
+    { id: '2', text: '✉️ Email CV(s) only' },
   ];
   if (Array.isArray(matchedIds) && matchedIds.length > 0) {
     buttons.push({ id: '3', text: '🔁 Back to Profiles' });
