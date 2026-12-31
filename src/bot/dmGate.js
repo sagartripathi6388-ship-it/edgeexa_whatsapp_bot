@@ -668,3 +668,22 @@ export function resolveDmNotifyRecipients({
   }
   return { to, ccEmails };
 }
+
+export function responseForDmApprovalStatus({ status = '', alreadyPending = false } = {}) {
+  if (status === 'APPROVED') {
+    return {
+      type: 'text',
+      text: '✅ Your access request has been approved! You can now interact with *EdgeExa* virtual assistant.',
+    };
+  }
+  if (status === 'BLOCKED') {
+    return buildDmBlockedReply();
+  }
+  if (status === 'PENDING' || alreadyPending) {
+    return buildDmQueueReply();
+  }
+  return {
+    type: 'text',
+    text: "ℹ️ Your access request is still being processed. You'll be notified once it's approved.",
+  };
+}
