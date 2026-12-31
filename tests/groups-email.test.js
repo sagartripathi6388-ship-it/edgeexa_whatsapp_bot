@@ -917,8 +917,9 @@ describe('group interactive buttons, pagination, resume, and template reply pars
       noMatch.replies[0].buttons.map((b) => b.id),
       ['1', '2', 'back', 'menu', 'end'],
     );
-    assert.match(noMatch.replies[0].body, /immediately available/i);
-    assert.match(noMatch.replies[0].body, /spokesperson/i);
+    assert.match(noMatch.replies[0].body, /couldn't find a suitable match in our immediate bench/i);
+    assert.match(noMatch.replies[0].body, /Account Associate/i);
+    assert.match(noMatch.replies[0].body, /in CC/i);
     assert.doesNotMatch(noMatch.replies[0].body, /unable to find a match/i);
 
     const shortlistStep = handleBotMessage({

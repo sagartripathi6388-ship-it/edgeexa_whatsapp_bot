@@ -18,7 +18,7 @@ import {
   resolveDmNotifyRecipients,
   responseForDmApprovalStatus,
 } from '../src/bot/dmGate.js';
-import { handleBotMessage } from '../src/bot/flow.js';
+import { MAX_DM_SESSION_EXTENSIONS, handleBotMessage } from '../src/bot/flow.js';
 import { matchesDmWakeWord, matchesWakeWord } from '../src/bot/parser.js';
 import { dmSettingsSchema } from '../src/config/settings.js';
 import { DmAccess } from '../src/models/DmAccess.js';
@@ -381,12 +381,55 @@ describe('DM access gating & edge cases', () => {
 
   it('builds approval notification text for APPROVED and keeps PENDING/BLOCKED identical', () => {
     const approved = responseForDmApprovalStatus({ status: 'APPROVED' });
-    assert.match(approved.text, /approved/i);
-    assert.match(approved.text, /Reply \*Hi\*/i);
+    assert.match(approved.text, /Your access has been approved/i);
+    assert.match(approved.text, /send me \*Hi\* anytime to get started/i);
 
     const pending = responseForDmApprovalStatus({ status: 'PENDING' });
     const blocked = responseForDmApprovalStatus({ status: 'BLOCKED' });
     assert.equal(blocked.text, pending.text);
     assert.doesNotMatch(blocked.text, /\b(blocked|rejected|denied)\b/i);
+  });
+
+  it('caps DM session extensions to prevent repeated extending while leaving groups unchanged', () => {
+    assert.equal(MAX_DM_SESSION_EXTENSIONS, 1);
+
+    const first = handleBotMessage({
+      session: { state: 'AWAITING_REQUIREMENT', warnedAt: new Date(), extendCount: 0 },
+      text: '10',
+      candidates: [],
+      config: { wakeWords: ['edgeexa', 'edgexa'], isGroupSession: false },
+    });
+    assert.equal(first.extendSessionMinutes, 10);
+    assert.equal(first.nextSession.extendCount, 1);
+    assert.equal(first.preserveExpiry, undefined);
+
+    const second = handleBotMessage({
+      session: { ...first.nextSession, warnedAt: new Date() },
+      text: '15',
+      candidates: [],
+      config: { wakeWords: ['edgeexa', 'edgexa'], isGroupSession: false },
+    });
+    assert.equal(second.extendSessionMinutes, undefined);
+    assert.equal(second.preserveExpiry, true);
+    assert.equal(second.preserveWarning, true);
+    assert.equal(second.nextSession.extendCount, 1);
+    assert.match(second.replies[0].text, /already been extended once/i);
+
+    const invalidAfterCap = handleBotMessage({
+      session: { ...first.nextSession, warnedAt: new Date() },
+      text: 'extend 99',
+      candidates: [],
+      config: { wakeWords: ['edgeexa', 'edgexa'], isGroupSession: false },
+    });
+    assert.equal(invalidAfterCap.preserveExpiry, true);
+    assert.match(invalidAfterCap.replies[0].text, /already been extended once/i);
+
+    const groupSecond = handleBotMessage({
+      session: { state: 'AWAITING_REQUIREMENT', warnedAt: new Date(), extendCount: 2 },
+      text: '10',
+      candidates: [],
+      config: { wakeWords: ['edgeexa', 'edgexa'], isGroupSession: true, groupTriggered: true },
+    });
+    assert.equal(groupSecond.extendSessionMinutes, 10);
   });
 });

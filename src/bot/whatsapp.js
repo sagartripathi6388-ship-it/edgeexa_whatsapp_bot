@@ -56,7 +56,12 @@ import {
   resolveDmAccess,
   resolveDmNotifyRecipients,
 } from './dmGate.js';
-import { computeReplyDelayMs, computeSessionExpiresAt, handleBotMessage } from './flow.js';
+import {
+  MAX_DM_SESSION_EXTENSIONS,
+  computeReplyDelayMs,
+  computeSessionExpiresAt,
+  handleBotMessage,
+} from './flow.js';
 import {
   INTAKE_STATES,
   buildIntakeCreatedText,
@@ -961,7 +966,7 @@ export class WhatsAppBotManager {
         warnedAt: null,
         expiresAt: { $gt: now, $lte: warnCutoff },
       })
-        .select('_id jid targetJid mentionJid replyMode expiresAt')
+        .select('_id jid targetJid mentionJid replyMode expiresAt extendCount')
         .limit(25)
         .lean();
 
@@ -999,27 +1004,40 @@ export class WhatsAppBotManager {
             warnLeadMs >= 60_000
               ? `*${Math.round(warnLeadMs / 60_000)} minute${Math.round(warnLeadMs / 60_000) === 1 ? '' : 's'}*`
               : `*${Math.round(warnLeadMs / 1000)} seconds*`;
-          const warningText = [
-            `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?`,
-            '• Reply any number from *5* to *30* _(minutes)_ to extend _(e.g. *5*, *10*, *15*)_',
-            '• Or reply *end* to end session now',
-            '_(Or simply reply to the current step.)_',
-          ].join('\n');
+          const dmExtendExhausted =
+            !inGroup && (Number(claimed.extendCount) || 0) >= MAX_DM_SESSION_EXTENSIONS;
+          const warningText = dmExtendExhausted
+            ? [
+                `${tagPrefix}⏳ Your session will expire in ${warnLabel} due to inactivity. You've already used your extension for this session.`,
+                '• Reply to the current step to continue',
+                '• Or reply *end* to end session now',
+              ].join('\n')
+            : [
+                `${tagPrefix}⏳ Your session will expire in ${warnLabel}. Would you like to continue?`,
+                '• Reply any number from *5* to *30* _(minutes)_ to extend _(e.g. *5*, *10*, *15*)_',
+                '• Or reply *end* to end session now',
+                '_(Or simply reply to the current step.)_',
+              ].join('\n');
 
           const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
           try {
-            const warningBody = `${tagPrefix}⏳ This session will expire in ${warnLabel} due to inactivity. Would you like to extend it?\n_(Select a duration below, or reply with 5–30 minutes.)_`;
+            const warningBody = dmExtendExhausted
+              ? `${tagPrefix}⏳ This session will expire in ${warnLabel} due to inactivity. You've already used your extension for this session — reply to continue or tap End Session.`
+              : `${tagPrefix}⏳ This session will expire in ${warnLabel} due to inactivity. Would you like to extend it?\n_(Select a duration below, or reply with 5–30 minutes.)_`;
+            const warningButtons = dmExtendExhausted
+              ? [{ id: 'end', text: '❌ End Session' }]
+              : [
+                  { id: '5', text: '⏱️ +5 min' },
+                  { id: '10', text: '⏱️ +10 min' },
+                  { id: '15', text: '⏱️ +15 min' },
+                  { id: 'end', text: '❌ End Session' },
+                ];
             try {
               this._trackSentMessage(
                 await sock.sendMessage(notifyJid, {
                   replyButtons: {
                     body: warningBody,
-                    buttons: [
-                      { id: '5', text: '⏱️ +5 min' },
-                      { id: '10', text: '⏱️ +10 min' },
-                      { id: '15', text: '⏱️ +15 min' },
-                      { id: 'end', text: '❌ End Session' },
-                    ],
+                    buttons: warningButtons,
                   },
                   ...(warnMentions ? { mentions: warnMentions } : {}),
                 }),
@@ -1066,7 +1084,7 @@ export class WhatsAppBotManager {
         state: { $ne: 'NEW' },
         expiresAt: { $lte: now },
       })
-        .select('_id jid targetJid mentionJid replyMode expiresAt')
+        .select('_id jid targetJid mentionJid replyMode expiresAt extendCount')
         .limit(25)
         .lean();
 
@@ -1105,6 +1123,7 @@ export class WhatsAppBotManager {
                 navHistory: [],
                 pausedUntil: null,
                 pendingResumeChoice: false,
+                extendCount: 0,
                 warnedAt: null,
                 cleanupAt: new Date(claimNow.getTime() + cleanupMs),
               },
@@ -2328,6 +2347,7 @@ export class WhatsAppBotManager {
                   navHistory: [],
                   pausedUntil: null,
                   pendingResumeChoice: false,
+                  extendCount: 0,
                   warnedAt: null,
                   expiresAt: new Date(now),
                   cleanupAt: new Date(now + cleanupMs),
@@ -2335,9 +2355,8 @@ export class WhatsAppBotManager {
               },
             );
           }
-          if (activeSession || matchesDmWakeWord(text, this.config.wakeWords)) {
-            await sendRateLimitedQueueReply();
-          }
+          // Blocked accounts receive zero bot replies.
+          logger.debug({ phoneDigits }, 'Silently dropped DM from blocked account');
           return;
         }
 
@@ -2576,7 +2595,7 @@ export class WhatsAppBotManager {
             matchingGroups,
           });
           if (access.mode === 'blocked') {
-            await sendRateLimitedQueueReply();
+            logger.debug({ phoneDigits }, 'Silently dropped DM from blocked account');
             return;
           }
           if (access.mode === 'query_gate') {
@@ -2731,6 +2750,7 @@ export class WhatsAppBotManager {
         extendSessionMinutes,
         pauseSessionMinutes,
         preserveWarning,
+        preserveExpiry,
       } = handleBotMessage({
         session: effectiveActiveSession,
         text: effectiveInputText,
@@ -2818,6 +2838,7 @@ export class WhatsAppBotManager {
                 navHistory: [],
                 pausedUntil: null,
                 pendingResumeChoice: false,
+                extendCount: 0,
                 warnedAt: null,
                 expiresAt: new Date(now),
                 cleanupAt: new Date(now + cleanupMs),
@@ -2858,16 +2879,19 @@ export class WhatsAppBotManager {
                 ? new Date(now + pauseSessionMinutes * 60 * 1000)
                 : null,
               pendingResumeChoice: Boolean(nextSession.pendingResumeChoice),
+              extendCount: Number(nextSession.extendCount) > 0 ? Number(nextSession.extendCount) : 0,
               warnedAt: pauseSessionMinutes ? null : preserveWarning ? activeSession?.warnedAt || null : null,
               expiresAt: pauseSessionMinutes
                 ? new Date(now + pauseSessionMinutes * 60 * 1000)
-                : computeSessionExpiresAt({
-                    nowMs: now,
-                    timeoutMs,
-                    extendMinutes: extendSessionMinutes || 0,
-                    existingExpiresAt,
-                    graceMs: DELAY_GRACE_MS,
-                  }),
+                : preserveExpiry && existingExpiresAt
+                  ? new Date(existingExpiresAt)
+                  : computeSessionExpiresAt({
+                      nowMs: now,
+                      timeoutMs,
+                      extendMinutes: extendSessionMinutes || 0,
+                      existingExpiresAt,
+                      graceMs: DELAY_GRACE_MS,
+                    }),
               cleanupAt: new Date(now + cleanupMs),
             },
           },
@@ -3155,13 +3179,16 @@ export class WhatsAppBotManager {
 
       if (nextSession.state !== 'NEW' && !this.stopping && this.sock === sock) {
         const sentAt = Date.now();
-        const finalExpiresAt = computeSessionExpiresAt({
-          nowMs: sentAt,
-          timeoutMs,
-          extendMinutes: extendSessionMinutes || 0,
-          existingExpiresAt,
-          graceMs: 0,
-        });
+        const finalExpiresAt =
+          preserveExpiry && existingExpiresAt
+            ? new Date(existingExpiresAt)
+            : computeSessionExpiresAt({
+                nowMs: sentAt,
+                timeoutMs,
+                extendMinutes: extendSessionMinutes || 0,
+                existingExpiresAt,
+                graceMs: 0,
+              });
         await Session.findOneAndUpdate(
           { jid: sessionKey, state: nextSession.state },
           {

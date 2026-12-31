@@ -458,6 +458,8 @@ function emptyRequirement() {
   };
 }
 
+export const MAX_DM_SESSION_EXTENSIONS = 1;
+
 function emptySession() {
   return {
     state: 'NEW',
@@ -474,6 +476,7 @@ function emptySession() {
     navHistory: [],
     pausedUntil: null,
     pendingResumeChoice: false,
+    extendCount: 0,
   };
 }
 
@@ -622,14 +625,15 @@ function hasRequirementData(req) {
 
 function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
   const lines = [
-    `ℹ️ All profiles currently listed on our bench are immediately available. We don't have an immediate match for *${formatRequirementSummary(requirement)}* right now — I can share your requirement with our spokesperson to check upcoming availability and follow up within *2 hours* _(you'll be copied in CC)_.`,
+    `I couldn't find a suitable match in our immediate bench for the required profile: *${formatRequirementSummary(requirement)}*.`,
+    `I can forward the requirement to our Account Associate to check upcoming availability and share an update within *2 hours*. You'll be kept in CC for updates.`,
   ];
   if (includeTextOptions) {
     lines.push(
       '',
       '*Next steps:*',
       '1. 🎯 *List Specific Profiles*',
-      '2. ✉️ *Share requirement with our spokesperson* _(copied in CC • response within *2 hours*)_',
+      '2. ✉️ *Share requirement with our Account Associate* _(copied in CC • response within *2 hours*)_',
     );
   }
   return lines.join('\n');
@@ -1525,6 +1529,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     ...rawCurrent,
     pausedUntil: rawCurrent.pausedUntil || null,
     pendingResumeChoice: false,
+    extendCount: Number(rawCurrent.extendCount) > 0 ? Number(rawCurrent.extendCount) : 0,
   };
   const nowMs = Number(config?.nowMs) || Date.now();
   const isPaused = Boolean(
@@ -1580,12 +1585,27 @@ export function handleBotMessage({ session, text, candidates, config }) {
         ? parseExtendCommand(stripWakePhrase(clean, wakeWords), extendOpts)
         : null);
     if (extendCmd?.action === 'extend') {
-      const currentPromptReplies = renderStateReplies(current, activeCandidates, config, {
+      if (!config?.isGroupSession && current.extendCount >= MAX_DM_SESSION_EXTENSIONS) {
+        return {
+          nextSession: current,
+          preserveWarning: Boolean(current.warnedAt),
+          preserveExpiry: true,
+          replies: [
+            {
+              type: 'text',
+              text: '⚠️ This session has already been extended once. Please continue with your current step, or reply *end* to end the session.',
+            },
+          ],
+          lead: null,
+        };
+      }
+      const nextSession = { ...current, extendCount: current.extendCount + 1 };
+      const currentPromptReplies = renderStateReplies(nextSession, activeCandidates, config, {
         includeImages: false,
       });
       const confirmHeader = `✅ *Session extended by ${extendCmd.minutes} minutes.* Picking up right where we left off:`;
       return {
-        nextSession: current,
+        nextSession,
         extendSessionMinutes: extendCmd.minutes,
         replies: prependHeaderToReplies(confirmHeader, currentPromptReplies),
         lead: null,
@@ -1599,6 +1619,20 @@ export function handleBotMessage({ session, text, candidates, config }) {
       };
     }
     if (extendCmd?.action === 'invalid_extend') {
+      if (!config?.isGroupSession && current.extendCount >= MAX_DM_SESSION_EXTENSIONS) {
+        return {
+          nextSession: current,
+          preserveWarning: Boolean(current.warnedAt),
+          preserveExpiry: true,
+          replies: [
+            {
+              type: 'text',
+              text: '⚠️ This session has already been extended once. Please continue with your current step, or reply *end* to end the session.',
+            },
+          ],
+          lead: null,
+        };
+      }
       return {
         nextSession: current,
         preserveWarning: Boolean(current.warnedAt),

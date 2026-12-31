@@ -59,6 +59,7 @@ const sessionSchema = new mongoose.Schema(
     navHistory: { type: [mongoose.Schema.Types.Mixed], default: [] },
     pausedUntil: { type: Date, default: null },
     pendingResumeChoice: { type: Boolean, default: false },
+    extendCount: { type: Number, default: 0, min: 0 },
     warnedAt: { type: Date, default: null },
     // Logical inactivity expiry checked by the bot sweeper (triggers Thank You message).
     expiresAt: { type: Date, required: true },
