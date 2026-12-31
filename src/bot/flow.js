@@ -130,7 +130,7 @@ const NO_MATCH_BUTTONS = [
 ];
 
 const INTERVIEW_TARGET_BUTTONS = [
-  { id: '1', text: '👥 All shortlist' },
+  { id: '1', text: '👥 All Shortlist' },
   ...NAV_BUTTONS,
 ];
 
@@ -159,7 +159,7 @@ const SPECIFIC_INSTRUCTIONS_BUTTONS = [
 function getPostCvButtons(matchedIds) {
   const buttons = [
     { id: '1', text: '📅 Schedule Interview(s)' },
-    { id: '2', text: '✉️ Email CV(s) only' },
+    { id: '2', text: '✉️ Email CV(s) Only' },
   ];
   if (Array.isArray(matchedIds) && matchedIds.length > 0) {
     buttons.push({ id: '3', text: '🔙 Back' });
@@ -631,7 +631,7 @@ function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
     lines.push(
       '',
       '*Next steps:*',
-      '1. ✉️ *Email requirement to our account associate*',
+      '1. ✉️ *Email Requirement to our account associate*',
     );
   }
   return lines.join('\n');
@@ -648,11 +648,11 @@ function buildInterviewTargetBody(selectedIds, includeInterviewSlots, { includeT
   const lines = [prompt];
   if (includeTextOptions) {
     lines.push(
-      `1. *All shortlist* (${selectedIds.join(', ')})`,
+      `1. *All Shortlist* (${selectedIds.join(', ')})`,
       `2. *Specific ID(s)* — e.g. *${shortCandidateId(selectedIds[0])}*`,
     );
   } else {
-    lines.push(`_Shortlisted: ${selectedIds.join(', ')} — tap All shortlist or reply with ID(s) like *${shortCandidateId(selectedIds[0])}*._`);
+    lines.push(`_Shortlisted: ${selectedIds.join(', ')} — tap All Shortlist or reply with ID(s) like *${shortCandidateId(selectedIds[0])}*._`);
   }
   return lines.join('\n');
 }
@@ -2574,14 +2574,14 @@ export function handleBotMessage({ session, text, candidates, config }) {
       });
     }
 
-    const targetRetry = `⚠️ Please tap *All shortlist* (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`;
+    const targetRetry = `⚠️ Please tap *All Shortlist* (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`;
     return {
       nextSession: current,
       replies: [
         makePromptReply({
           body: targetRetry,
           text: withNav(
-            `⚠️ Please reply *1* for All shortlist (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`,
+            `⚠️ Please reply *1* for All Shortlist (${poolIds.join(', ')}), or send specific ID(s) from that list _(e.g. *${shortCandidateId(poolIds[0])}*)_.`,
           ),
           buttons: INTERVIEW_TARGET_BUTTONS,
           config,

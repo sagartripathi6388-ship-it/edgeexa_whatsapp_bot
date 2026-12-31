@@ -175,7 +175,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       config: groupConfig,
     });
     assert.equal(targetPrompt.nextSession.state, 'AWAITING_INTERVIEW_TARGET');
-    assert.match(targetPrompt.replies[0].text, /1\. \*All shortlist\* \(EMP-103, EMP-102\)/);
+    assert.match(targetPrompt.replies[0].text, /1\. \*All Shortlist\* \(EMP-103, EMP-102\)/);
 
     const pickOne = handleBotMessage({
       session: targetPrompt.nextSession,
