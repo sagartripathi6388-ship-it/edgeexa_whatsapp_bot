@@ -3040,7 +3040,7 @@ export class WhatsAppBotManager {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `ℹ️ Thank you — we've emailed your requirement ${recipientNote}.${notesIncludedText} Please expect an update within *2 hours*.`,
+                `ℹ️ Thank you — I've emailed your requirement ${recipientNote}.${notesIncludedText} Please expect an update within *2 hours*.`,
                 '',
                 footer,
               ].join('\n'),
@@ -3049,7 +3049,7 @@ export class WhatsAppBotManager {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `ℹ️ Thank you — we've recorded your requirement and *${emailAction.to}* for CC.${notesIncludedText} Since all profiles on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
+                `ℹ️ Thank you — I've recorded your requirement and *${emailAction.to}* for CC.${notesIncludedText} Since all profiles on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
                 '',
                 footer,
               ].join('\n'),

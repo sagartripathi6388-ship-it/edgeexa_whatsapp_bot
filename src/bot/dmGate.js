@@ -574,7 +574,7 @@ export function buildDmStatusLimitBlockedReply({
 } = {}) {
   return {
     type: 'text',
-    text: `⛔ You've reached the maximum limit of ${maxChecks} status checks within ${windowMinutes} minutes. Access is temporarily paused for the rest of the day — please check again tomorrow, or we'll notify you as soon as your request is approved.`,
+    text: `⛔ You've reached the maximum limit of ${maxChecks} status checks within ${windowMinutes} minutes. Access is temporarily paused for the rest of the day — please check again tomorrow, or I'll notify you as soon as your request is approved.`,
   };
 }
 

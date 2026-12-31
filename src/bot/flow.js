@@ -677,7 +677,7 @@ function buildInterviewSlotPromptText(targetIds) {
 }
 
 function buildCalendarInvitePromptBody({ includeTextOptions = true } = {}) {
-  const lines = ['🗓️ Would you like us to send *calendar invite(s)* for interview(s)?'];
+  const lines = ['🗓️ Would you like me to send *calendar invite(s)* for interview(s)?'];
   if (includeTextOptions) {
     lines.push('1. ✅ Yes', '2. ❌ No');
   }
@@ -719,7 +719,7 @@ function buildEmailPromptBody(
   requirement = null,
 ) {
   if (targetIds.length === 0) {
-    return `✉️ Please share your *business email address* so we can keep you in CC when emailing *${formatRequirementSummary(requirement)}* to our spokesperson. Our team will respond within *2 hours*.`;
+    return `✉️ Please share your *business email address* so I can keep you in CC when emailing *${formatRequirementSummary(requirement)}* to our spokesperson. Our team will respond within *2 hours*.`;
   }
   if (includeInterviewSlots) {
     const slotPreview = String(preferredInterviewSlot || '').replace(/\n+/g, ' | ');
@@ -2636,7 +2636,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     if (validSlots.length < 2) {
       const slotRetryBody = [
-        '⚠️ All shortlist*2 preferred interview slots* so we can coordinate smoothly.',
+        '⚠️ Please share at least *2 preferred interview slots* so I can coordinate smoothly.',
         '',
         '*Example:*',
         '1. Tomorrow 3:00 PM IST',
