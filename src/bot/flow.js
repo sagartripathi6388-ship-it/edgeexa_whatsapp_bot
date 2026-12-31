@@ -625,13 +625,13 @@ function hasRequirementData(req) {
 function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
   const lines = [
     `I couldn't find a suitable match in our immediate bench for the required profile: *${formatRequirementSummary(requirement)}*.`,
-    `I can email the requirement to our Account Associate to check upcoming availability and share an update within *2 hours*. You'll be kept in CC for updates.`,
+    `I can email the requirement to our account associate to check upcoming Profiles and share an update within *2 hours*. You'll be kept in CC for updates.`,
   ];
   if (includeTextOptions) {
     lines.push(
       '',
       '*Next steps:*',
-      '1. ✉️ *Email requirement to our Account Associate* _(copied in CC • response within *2 hours*)_',
+      '1. ✉️ *Email requirement to our account associate* _(copied in CC • response within *2 hours*)_',
     );
   }
   return lines.join('\n');
@@ -692,7 +692,7 @@ function buildEmailConfirmBody(targetIds, cleanSaved, requirement = null, { incl
   const lines = [];
   if (targetIds.length === 0) {
     lines.push(
-      `✉️ Should I email your requirement (*${formatRequirementSummary(requirement)}*) to our spokesperson and copy *${cleanSaved}* in CC? _(Response within *2 hours*.)_`,
+      `✉️ Should I email your requirement (*${formatRequirementSummary(requirement)}*) to our account associate and copy *${cleanSaved}* in CC? _(Response within *2 hours*.)_`,
     );
   } else {
     lines.push(
@@ -719,7 +719,7 @@ function buildEmailPromptBody(
   requirement = null,
 ) {
   if (targetIds.length === 0) {
-    return `✉️ Please share your *business email address* so I can keep you in CC when emailing *${formatRequirementSummary(requirement)}* to our spokesperson. Our team will respond within *2 hours*.`;
+    return `✉️ Please share your *business email address* so I can keep you in CC when emailing *${formatRequirementSummary(requirement)}* to our account associate. Our team will respond within *2 hours*.`;
   }
   if (includeInterviewSlots) {
     const slotPreview = String(preferredInterviewSlot || '').replace(/\n+/g, ' | ');
@@ -756,7 +756,7 @@ function buildExtraEmailsPromptText(clientEmail) {
 
 function buildSpecificInstructionsBody({ includeTextOptions = true } = {}) {
   const lines = [
-    "📝 Please type if there are any specific instructions or additional notes you'd like to convey to our team?",
+    "📝 Please type if there are any specific instructions or additional notes you'd like to convey to our associates?",
   ];
   if (includeTextOptions) {
     lines.push('• Type your note below', '• Or reply *none* to send now');
@@ -1672,7 +1672,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
           body: bodyText,
           buttons: [
             { id: 'resume', text: '↩️ Resume Now' },
-            { id: 'end', text: '❌ End Session' },
+            { id: 'end', text: '❌ Exit' },
           ],
         },
       ],
@@ -2135,7 +2135,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         makePromptReply({
           body: buildNoMatchBody(current.requirement, { includeTextOptions: false }),
           text: withNav(
-            'Please reply with *1* (or tap *Email Requirement*) to email this requirement to our Account Associate _(you will be added in CC • revert within *2 hours*)_.',
+            'Please reply with *1* (or tap *Email Requirement*) to email this requirement to our account associate _(you will be added in CC • revert within *2 hours*)_.',
           ),
           buttons: NO_MATCH_BUTTONS,
           config,

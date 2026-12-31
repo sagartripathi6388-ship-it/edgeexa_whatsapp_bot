@@ -492,8 +492,8 @@ export function formatClientEmailConfirmation({
     .filter((e) => e && e !== cleanClient);
   if (hasSpokesperson) {
     return cleanExtras.length > 0
-      ? `to our spokesperson (you're copied in CC at *${cleanClient}*, along with *${cleanExtras.join(', ')}*)`
-      : `to our spokesperson (you're copied in CC at *${cleanClient}*)`;
+      ? `to our account associate (you're copied in CC at *${cleanClient}*, along with *${cleanExtras.join(', ')}*)`
+      : `to our account associate (you're copied in CC at *${cleanClient}*)`;
   }
   return cleanExtras.length > 0
     ? `to *${cleanClient}* (CC: *${cleanExtras.join(', ')}*)`
@@ -1022,15 +1022,15 @@ export class WhatsAppBotManager {
           const warnRetryKey = `${doc._id}:${claimed.expiresAt?.getTime?.() || 0}`;
           try {
             const warningBody = dmExtendExhausted
-              ? `${tagPrefix}⏳ This session will expire in ${warnLabel} due to inactivity. You've already used your extension for this session — reply to continue or tap End Session.`
+              ? `${tagPrefix}⏳ This session will expire in ${warnLabel} due to inactivity. You've already used your extension for this session — reply to continue or tap Exit.`
               : `${tagPrefix}⏳ This session will expire in ${warnLabel} due to inactivity. Would you like to extend it?\n_(Select a duration below, or reply with 5–30 minutes.)_`;
             const warningButtons = dmExtendExhausted
-              ? [{ id: 'end', text: '❌ End Session' }]
+              ? [{ id: 'end', text: '❌ Exit' }]
               : [
                   { id: '5', text: '⏱️ +5 min' },
                   { id: '10', text: '⏱️ +10 min' },
                   { id: '15', text: '⏱️ +15 min' },
-                  { id: 'end', text: '❌ End Session' },
+                  { id: 'end', text: '❌ Exit' },
                 ];
             try {
               this._trackSentMessage(
@@ -1583,7 +1583,7 @@ export class WhatsAppBotManager {
               await sock.sendMessage(
                 targetJid,
                 {
-                  text: `I'm unable to display the Profile for *${reply.candidateId}* right now. Our spokesperson will share it with you shortly.`,
+                  text: `I'm unable to display the Profile for *${reply.candidateId}* right now. Our account associate will share it with you shortly.`,
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,
@@ -1612,7 +1612,7 @@ export class WhatsAppBotManager {
               await sock.sendMessage(
                 targetJid,
                 {
-                  text: `I'm unable to display the Profile for *${reply.candidateId}* right now. Our spokesperson will share it with you shortly.`,
+                  text: `I'm unable to display the Profile for *${reply.candidateId}* right now. Our account associate will share it with you shortly.`,
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,
@@ -2234,7 +2234,7 @@ export class WhatsAppBotManager {
                         body: warningBody,
                         buttons: [
                           { id: 'pause', text: '⏸️ Pause 10 min' },
-                          { id: 'end', text: '❌ End Session' },
+                          { id: 'end', text: '❌ Exit' },
                         ],
                       },
                       ...(chatterMention.mentions ? { mentions: chatterMention.mentions } : {}),

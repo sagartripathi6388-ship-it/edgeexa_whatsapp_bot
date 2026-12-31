@@ -1215,14 +1215,14 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     });
     assert.equal(
       confSpoke,
-      "to our spokesperson (you're copied in CC at *client@acme.com*, along with *hr@acme.com*)",
+      "to our account associate (you're copied in CC at *client@acme.com*, along with *hr@acme.com*)",
     );
     const confNoExtra = formatClientEmailConfirmation({
       clientEmail: 'client@acme.com',
       extraEmails: [],
       hasSpokesperson: true,
     });
-    assert.equal(confNoExtra, "to our spokesperson (you're copied in CC at *client@acme.com*)");
+    assert.equal(confNoExtra, "to our account associate (you're copied in CC at *client@acme.com*)");
     const confFallback = formatClientEmailConfirmation({
       clientEmail: 'client@acme.com',
       extraEmails: ['lead@acme.com'],
