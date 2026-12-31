@@ -2740,7 +2740,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       lower.includes('update') ||
       lower.includes('edit')
     ) {
-      const enterEmailBody = "✏️ Please enter the email address you'd like me to use.";
+      const enterEmailBody = "✏️ Please type  the email address you'd like me to use.";
       return {
         nextSession: {
           ...current,
@@ -2789,7 +2789,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     const email = extractEmail(clean);
     if (!email) {
-      const badEmailBody = '⚠️ Please enter a valid email address _(e.g. `name@company.com`)_.';
+      const badEmailBody = '⚠️ Please type a valid email address _(e.g. `name@company.com`)_.';
       return {
         nextSession: current,
         replies: [
@@ -2849,7 +2849,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const badTokens = [...new Set([...invalidAtTokens, ...badCommaParts])];
 
       if (badTokens.length > 0) {
-        const badExtraBody = `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease enter valid email address(es) separated by commas, or tap *Skip CC*.`;
+        const badExtraBody = `⚠️ Invalid email address(es): *${badTokens.slice(0, 5).join(', ')}*.\nPlease type valid email address(es) separated by commas, or tap *Skip CC*.`;
         return {
           nextSession: current,
           replies: [
@@ -2870,11 +2870,11 @@ export function handleBotMessage({ session, text, candidates, config }) {
       if (parsedEmails.length === 0) {
         const onlySelf = allExtracted.length > 0 && allExtracted.every((e) => e === clientEmail);
         const dupMsgBody = onlySelf
-          ? `ℹ️ *${clientEmail}* is already included. Please enter any other colleagues to CC, or tap *Skip CC*.`
-          : '⚠️ Please enter valid email address(es) separated by commas, or tap *Skip CC*.';
+          ? `ℹ️ *${clientEmail}* is already included. Please type any other colleagues to CC, or tap *Skip CC*.`
+          : '⚠️ Please type valid email address(es) separated by commas, or tap *Skip CC*.';
         const dupMsgText = onlySelf
-          ? `ℹ️ *${clientEmail}* is already included. Please enter any other email address(es) to CC, or reply *no*.`
-          : '⚠️ Please enter valid email address(es) separated by commas, or reply *no*.';
+          ? `ℹ️ *${clientEmail}* is already included. Please type any other email address(es) to CC, or reply *no*.`
+          : '⚠️ Please type valid email address(es) separated by commas, or reply *no*.';
         return {
           nextSession: current,
           replies: [
@@ -2961,7 +2961,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
   // Help & Support query capture
   if (current.state === 'AWAITING_SUPPORT_QUERY') {
     if (!clean) {
-      const prompt = '🆘 Please type your question so I can assist you.';
+      const prompt = '🆘 Please type  your question so I can assist you.';
       return {
         nextSession: current,
         replies: [

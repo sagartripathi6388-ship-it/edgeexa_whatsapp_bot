@@ -305,7 +305,7 @@ export function buildDmAccessMissingDetailsReply({
       `⚠️ Please share your *professional / work email ID* — personal email addresses (like *${rejectedPersonalEmail}*) aren't accepted.`,
     );
   } else if (invalidEmail) {
-    lines.push(`⚠️ *${invalidEmail}* doesn't look like a valid email address. Please enter a valid work email (e.g. *name@company.com*).`);
+    lines.push(`⚠️ *${invalidEmail}* doesn't look like a valid email address. Please type a valid work email (e.g. *name@company.com*).`);
   } else if (ignoredWakeWord) {
     lines.push('ℹ️ All 3 details are required to submit your access request.');
   }
