@@ -178,7 +178,7 @@ function getSnapshotButtons({ totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZ
     buttons.push({ id: 'page_next', text: `➡️ Next ${info.nextCount}` });
   }
   if (info.totalCount > 1) {
-    buttons.push({ id: 'all', text: `📂 All Profiles (${info.totalCount})` });
+    buttons.push({ id: 'all', text: `📂 Detail All Profiles (${info.totalCount})` });
   }
   buttons.push({ id: '2', text: '🎯 List Specific Profiles' }, ...NAV_BUTTONS);
   return buttons;
