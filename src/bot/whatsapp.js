@@ -3055,8 +3055,8 @@ export class WhatsAppBotManager {
               type: 'text',
               text: [
                 emailAction.includeInterviewSlots
-                  ? `✅ Interview request submitted — I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''}, profile summary, and your preferred slots (*${slotSummary}*) ${recipientNote}.${calNote}${notesIncludedText} Our team will confirm a time shortly.${pdfNote}`
-                  : `✅ Done — I've sent the full CV${selectedCandidates.length > 1 ? 's' : ''} and profile summary ${recipientNote}.${notesIncludedText}${pdfNote}`,
+                  ? `✅ Interview(s) request submitted — I've sent the CV${selectedCandidates.length > 1 ? 's' : ''}, profile details, and your preferred slots (*${slotSummary}*) ${recipientNote}.${calNote}${notesIncludedText} Our team will confirm on timings shortly.${pdfNote}`
+                  : `✅ Done — I've sent the CV${selectedCandidates.length > 1 ? 's' : ''} and profile details ${recipientNote}.${notesIncludedText}${pdfNote}`,
                 '',
                 footer,
               ].join('\n'),
