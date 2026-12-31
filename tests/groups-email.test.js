@@ -68,10 +68,10 @@ describe('group 2-option flow & post-CV interview email flow', () => {
   it('opens dynamic 2-option GROUP_MENU with ServiceNow / Ivanti platform label', () => {
     const res = handleBotMessage({ session: null, text: '@bot', candidates, config: groupConfig });
     assert.equal(res.nextSession.state, 'GROUP_MENU');
-    assert.match(res.replies[0].text, /1\. 📋 \*All bench profiles\*/);
-    assert.match(res.replies[0].text, /2\. 🎯 \*List specific requirement\* _\(filter by modules, experience, or role\)_/);
-    assert.equal(res.replies[0].buttons[0].text, '📋 All bench profiles');
-    assert.equal(res.replies[0].buttons[1].text, '🎯 List specific requirement');
+    assert.match(res.replies[0].text, /1\. 📋 \*List All Bench Profiles\*/);
+    assert.match(res.replies[0].text, /2\. 🎯 \*List Specific Profiles\* _\(filter by modules, experience, or role\)_/);
+    assert.equal(res.replies[0].buttons[0].text, '📋 List All Bench Profiles');
+    assert.equal(res.replies[0].buttons[1].text, '🎯 List Specific Profiles');
     assert.doesNotMatch(res.replies[0].body, /Available:/i);
 
     const mixed = [
@@ -79,7 +79,7 @@ describe('group 2-option flow & post-CV interview email flow', () => {
       { candidateId: 'EMP-201', name: 'Ivanti Dev', platform: 'Ivanti', modules: ['ITSM'], experienceYearsMin: 6, active: true },
     ];
     const mixedRes = handleBotMessage({ session: null, text: '@bot', candidates: mixed, config: groupConfig });
-    assert.match(mixedRes.replies[0].text, /1\. 📋 \*All bench profiles\*/);
+    assert.match(mixedRes.replies[0].text, /1\. 📋 \*List All Bench Profiles\*/);
     assert.doesNotMatch(mixedRes.replies[0].body, /Available:/i);
   });
 
@@ -1144,12 +1144,12 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.equal(isLikelyGroupChatter('page_prev', 'AWAITING_NEXT_ACTION'), false);
     assert.equal(isLikelyGroupChatter('resume', 'AWAITING_NEXT_ACTION'), false);
     assert.equal(isLikelyGroupChatter('share query', 'AWAITING_NO_MATCH_ACTION'), false);
-    assert.equal(isLikelyGroupChatter('List specific requirement', 'AWAITING_NO_MATCH_ACTION'), false);
+    assert.equal(isLikelyGroupChatter('List Specific Profiles', 'AWAITING_NO_MATCH_ACTION'), false);
     assert.equal(isLikelyGroupChatter('specific requirement', 'AWAITING_NO_MATCH_ACTION'), false);
     assert.equal(isLikelyGroupChatter('specific need', 'AWAITING_NO_MATCH_ACTION'), false);
-    assert.equal(isLikelyGroupChatter('📋 All bench profiles', 'GROUP_MENU'), false);
+    assert.equal(isLikelyGroupChatter('📋 List All Bench Profiles', 'GROUP_MENU'), false);
     // Button display text with emojis must never falsely trigger group chatter warning.
-    for (const label of ['🎯 List specific requirement', '📂 All Profiles (9)', '➡️ Next 4', '⬅️ Prev 5', '🔙 Back', '📋 Main Menu', '❌ Exit', '↩️ Resume Step', '⏸️ Pause 10 min', '↩️ Resume Now', '🔄 Start Fresh']) {
+    for (const label of ['🎯 List Specific Profiles', '📂 All Profiles (9)', '➡️ Next 4', '⬅️ Prev 5', '🔙 Back', '📋 Main Menu', '❌ Exit', '↩️ Resume Step', '⏸️ Pause 10 min', '↩️ Resume Now', '🔄 Start Fresh']) {
       assert.equal(isLikelyGroupChatter(label, 'AWAITING_NEXT_ACTION'), false, `chatter flagged: ${label}`);
     }
     assert.equal(isLikelyGroupChatter('⏭️ Skip CC', 'AWAITING_EXTRA_EMAILS'), false);
@@ -1227,7 +1227,7 @@ describe('group interactive buttons, pagination, resume, and template reply pars
       candidates,
       config: groupConfig,
     });
-    assert.match(noMatchCheck.replies[0].buttons[0].text, /List specific requirement/);
+    assert.match(noMatchCheck.replies[0].buttons[0].text, /List Specific Profiles/);
     const singleSnap = handleBotMessage({
       session: { state: 'GROUP_MENU', requirement: {}, matchedCandidateIds: [] },
       text: '1',
@@ -1235,7 +1235,7 @@ describe('group interactive buttons, pagination, resume, and template reply pars
       config: groupConfig,
     });
     assert.equal(singleSnap.replies[1].buttons.some((b) => b.id === 'all'), false);
-    assert.ok(singleSnap.replies[1].buttons.some((b) => b.text.includes('List specific requirement')));
+    assert.ok(singleSnap.replies[1].buttons.some((b) => b.text.includes('List Specific Profiles')));
     assert.doesNotMatch(singleSnap.replies[1].body, /Reply \*all\*/i);
   });
 });

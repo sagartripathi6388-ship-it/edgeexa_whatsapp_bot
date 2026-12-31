@@ -110,7 +110,7 @@ const SLOT_DATE_TIME_RE =
 function getStepHintForChatter(state) {
   switch (state) {
     case 'GROUP_MENU':
-      return 'Reply 1 for All bench profiles or 2 for List specific requirement.';
+      return 'Reply 1 for List All Bench Profiles or 2 for List Specific Profiles.';
     case 'AWAITING_REQUIREMENT':
       return 'Share platform/module/experience (e.g. ServiceNow ITSM 5+ yrs), or end.';
     case 'AWAITING_NO_MATCH_ACTION':
@@ -1463,7 +1463,7 @@ export class WhatsAppBotManager {
               await sock.sendMessage(
                 targetJid,
                 {
-                  text: `${reply.heading || 'All Bench Profiles'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
+                  text: `${reply.heading || 'List All Bench Profiles'}\n\n${fallbackLines}\n\n${reply.caption || ''}`.trim(),
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,

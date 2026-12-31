@@ -118,13 +118,13 @@ const MAIN_MENU_BUTTONS = [
 ];
 
 const GROUP_MENU_BUTTONS = [
-  { id: '1', text: '📋 All bench profiles' },
-  { id: '2', text: '🎯 List specific requirement' },
+  { id: '1', text: '📋 List All Bench Profiles' },
+  { id: '2', text: '🎯 List Specific Profiles' },
   { id: 'end', text: '❌ Exit' },
 ];
 
 const NO_MATCH_BUTTONS = [
-  { id: '1', text: '🎯 List specific requirement' },
+  { id: '1', text: '🎯 List Specific Profiles' },
   { id: '2', text: '✉️ Share Requirement' },
   ...NAV_BUTTONS,
 ];
@@ -180,7 +180,7 @@ function getSnapshotButtons({ totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZ
   if (info.totalCount > 1) {
     buttons.push({ id: 'all', text: `📂 All Profiles (${info.totalCount})` });
   }
-  buttons.push({ id: '2', text: '🎯 List specific requirement' }, ...NAV_BUTTONS);
+  buttons.push({ id: '2', text: '🎯 List Specific Profiles' }, ...NAV_BUTTONS);
   return buttons;
 }
 
@@ -381,8 +381,8 @@ export function buildGroupMenuText(customText = '', candidates = [], greeting = 
   return [
     buildWelcomeLead(greeting),
     '',
-    '1. 📋 *All bench profiles*',
-    '2. 🎯 *List specific requirement* _(filter by modules, experience, or role)_',
+    '1. 📋 *List All Bench Profiles*',
+    '2. 🎯 *List Specific Profiles* _(filter by modules, experience, or role)_',
   ].join('\n');
 }
 
@@ -600,7 +600,7 @@ function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
     lines.push(
       '',
       '*Next steps:*',
-      '1. 🎯 *List specific requirement*',
+      '1. 🎯 *List Specific Profiles*',
       '2. ✉️ *Share requirement with our spokesperson* _(copied in CC • response within *2 hours*)_',
     );
   }
@@ -799,7 +799,7 @@ function buildSnapshotBody(
     if (count > 1) {
       lines.push(`• Reply *all* to view all ${count} Profiles`);
     }
-    lines.push('• Reply *2* for List specific requirement');
+    lines.push('• Reply *2* for List Specific Profiles');
     if (pageInfo.totalPages > 1) {
       const navHints = [];
       if (pageInfo.page + 1 < pageInfo.totalPages) navHints.push('*next*');
@@ -884,7 +884,7 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
     const effectiveList = listToShow.length > 0 ? listToShow : activeCandidates;
     const pageInfo = computeSnapshotPageInfo(effectiveList.length, session.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
     const platformLabel = formatPlatformLabel(effectiveList) || 'Tech';
-    const heading = 'All Bench Profiles';
+    const heading = 'List All Bench Profiles';
     const promptReply = makeSnapshotPromptReply(effectiveList, {
       requirement: session.requirement,
       page: pageInfo.page,
@@ -1947,7 +1947,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       !parseRequirementInput(text, { knownModules, knownOnly: true })
     ) {
       const idHint = config?.isGroupSession
-        ? '⚠️ Profile IDs can only be selected after viewing the bench profiles or search results. Please share your requirement below, or tap *Main Menu* and choose *All bench profiles*.'
+        ? '⚠️ Profile IDs can only be selected after viewing the bench profiles or search results. Please share your requirement below, or tap *Main Menu* and choose *List All Bench Profiles*.'
         : '⚠️ Profile IDs can only be selected after viewing matching profiles. Please share your requirement below first.';
       return {
         nextSession: current,
@@ -2181,7 +2181,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const retryLines = [
         `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view detailed Profile(s).`,
         ...(matchedList.length > 1 ? [`• *1* or *all* — view all ${matchedList.length} Profiles`] : []),
-        '• *2* — List specific requirement',
+        '• *2* — List Specific Profiles',
       ];
       return {
         nextSession: current,
@@ -2281,7 +2281,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const listToShow = matchedIds.map((id) => candidateMap.get(id.toUpperCase())).filter(Boolean);
       const pageInfo = computeSnapshotPageInfo(listToShow.length, current.snapshotPage || 0, SNAPSHOT_PAGE_SIZE);
       const platformLabel = formatPlatformLabel(listToShow) || 'Tech';
-      const heading = 'All Bench Profiles';
+      const heading = 'List All Bench Profiles';
       const pageLine =
         pageInfo.totalPages > 1
           ? `📄 Showing *${pageInfo.rangeStart}–${pageInfo.rangeEnd}* of *${listToShow.length}* _(Page ${pageInfo.page + 1}/${pageInfo.totalPages})_\n`
