@@ -110,7 +110,7 @@ const SLOT_DATE_TIME_RE =
 function getStepHintForChatter(state) {
   switch (state) {
     case 'GROUP_MENU':
-      return 'Reply 1 for All Bench Profiles or 2 for Specific Requirement.';
+      return 'Reply 1 for View Bench Profiles or 2 for Share Specific Requirement.';
     case 'AWAITING_REQUIREMENT':
       return 'Share platform/module/experience (e.g. ServiceNow ITSM 5+ yrs), or end.';
     case 'AWAITING_NO_MATCH_ACTION':
@@ -378,7 +378,7 @@ export function isLikelyGroupChatter(
   switch (state) {
     case 'GROUP_MENU':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|all|full(?:\s+list)?|list|snapshot|snapshots|all\s+bench(?:\s+profiles?)?|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+profiles?|\s+snapshot|\s+list)?|specific(?:\s+requirement|\s+need|\s+profile)?|requirement|need|search|filter|explore)$/i.test(
+      return !/^(?:1|2|all|full(?:\s+list)?|list|snapshot|snapshots|(?:view|all)\s+bench(?:\s+profiles?)?|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+profiles?|\s+snapshot|\s+list)?|(?:share\s+)?specific(?:\s+requirement|\s+need|\s+profile)?|requirement|need|search|filter|explore)$/i.test(
         stripped,
       );
 
@@ -406,13 +406,13 @@ export function isLikelyGroupChatter(
 
     case 'AWAITING_NO_MATCH_ACTION':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|specific(?:\s+requirement|\s+need)?|requirement|need|share(?:\s+query|\s+requirement)?|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
+      return !/^(?:1|2|try(?:\s+again)?|search(?:\s+again)?|refine|(?:share\s+)?specific(?:\s+requirement|\s+need)?|requirement|need|share(?:\s+query|\s+requirement)?|email(?:\s+requirement)?|send(?:\s+(?:over\s+)?email)?|assist|assistance|need\s+assistance|representative|rep|callback|help)$/i.test(
         stripped,
       );
 
     case 'AWAITING_NEXT_ACTION':
       if (hasCandidateId) return false;
-      return !/^(?:1|2|all|send\s+all|all\s+profiles?(?:\s*\(\d+\))?|all\s+snapshots?(?:\s*\(\d+\))?|show\s+all|get\s+all|request\s+cv|all\s+cv|cv|page_next|page_prev|next(?:\s+page|\s+\d+)?|prev(?:\s+page|\s+\d+)|previous\s+\d+|more|specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(
+      return !/^(?:1|2|all|send\s+all|all\s+profiles?(?:\s*\(\d+\))?|all\s+snapshots?(?:\s*\(\d+\))?|show\s+all|get\s+all|request\s+cv|all\s+cv|cv|page_next|page_prev|next(?:\s+page|\s+\d+)?|prev(?:\s+page|\s+\d+)|previous\s+\d+|more|(?:share\s+)?specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(
         stripped,
       );
 

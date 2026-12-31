@@ -118,13 +118,13 @@ const MAIN_MENU_BUTTONS = [
 ];
 
 const GROUP_MENU_BUTTONS = [
-  { id: '1', text: '📋 All Bench Profiles' },
-  { id: '2', text: '🎯 Specific Requirement' },
+  { id: '1', text: '📋 View Bench Profiles' },
+  { id: '2', text: '🎯 Share Specific Requirement' },
   { id: 'end', text: '❌ Exit' },
 ];
 
 const NO_MATCH_BUTTONS = [
-  { id: '1', text: '🎯 Specific Requirement' },
+  { id: '1', text: '🎯 Share Specific Requirement' },
   { id: '2', text: '✉️ Share Requirement' },
   ...NAV_BUTTONS,
 ];
@@ -180,7 +180,7 @@ function getSnapshotButtons({ totalCount, page = 0, pageSize = SNAPSHOT_PAGE_SIZ
   if (info.totalCount > 1) {
     buttons.push({ id: 'all', text: `📂 All Profiles (${info.totalCount})` });
   }
-  buttons.push({ id: '2', text: '🎯 Specific Requirement' }, ...NAV_BUTTONS);
+  buttons.push({ id: '2', text: '🎯 Share Specific Requirement' }, ...NAV_BUTTONS);
   return buttons;
 }
 
@@ -381,8 +381,8 @@ export function buildGroupMenuText(customText = '', candidates = [], greeting = 
   return [
     buildWelcomeLead(greeting),
     '',
-    '1. 📋 *All Bench Profiles*',
-    '2. 🎯 *Specific Requirement* _(filter by modules, experience, or role)_',
+    '1. 📋 *View Bench Profiles*',
+    '2. 🎯 *Share Specific Requirement* _(filter by modules, experience, or role)_',
   ].join('\n');
 }
 
@@ -600,7 +600,7 @@ function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
     lines.push(
       '',
       '*Next steps:*',
-      '1. 🎯 *Specific Requirement*',
+      '1. 🎯 *Share Specific Requirement*',
       '2. ✉️ *Share requirement with our spokesperson* _(copied in CC • response within *2 hours*)_',
     );
   }
@@ -799,7 +799,7 @@ function buildSnapshotBody(
     if (count > 1) {
       lines.push(`• Reply *all* to view all ${count} Profiles`);
     }
-    lines.push('• Reply *2* for Specific Requirement');
+    lines.push('• Reply *2* for Share Specific Requirement');
     if (pageInfo.totalPages > 1) {
       const navHints = [];
       if (pageInfo.page + 1 < pageInfo.totalPages) navHints.push('*next*');
@@ -1787,7 +1787,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
   if (current.state === 'GROUP_MENU') {
     if (
       menuChoice === '1' ||
-      /^(?:all|full(?:\s+list)?|list|snapshot|snapshots|all\s+bench(?:\s+profiles?)?|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+profiles?|\s+snapshot|\s+list)?)$/i.test(
+      /^(?:all|full(?:\s+list)?|list|snapshot|snapshots|(?:view|all)\s+bench(?:\s+profiles?)?|available(?:\s+profiles?|\s+list|\s+professionals?)?|bench(?:\s+profiles?|\s+snapshot|\s+list)?)$/i.test(
         lower,
       )
     ) {
@@ -1814,7 +1814,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     if (
       menuChoice === '2' ||
-      /^(?:specific(?:\s+requirement|\s+need|\s+profile)?|requirement|need|search|filter|explore)$/i.test(
+      /^(?:(?:share\s+)?specific(?:\s+requirement|\s+need|\s+profile)?|requirement|need|search|filter|explore)$/i.test(
         lower,
       )
     ) {
@@ -1947,7 +1947,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       !parseRequirementInput(text, { knownModules, knownOnly: true })
     ) {
       const idHint = config?.isGroupSession
-        ? '⚠️ Profile IDs can only be selected after viewing the bench profiles or search results. Please share your requirement below, or tap *Main Menu* and choose *All Bench Profiles*.'
+        ? '⚠️ Profile IDs can only be selected after viewing the bench profiles or search results. Please share your requirement below, or tap *Main Menu* and choose *View Bench Profiles*.'
         : '⚠️ Profile IDs can only be selected after viewing matching profiles. Please share your requirement below first.';
       return {
         nextSession: current,
@@ -2109,7 +2109,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     if (
       menuChoice === '2' ||
-      /^(?:specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(lower)
+      /^(?:(?:share\s+)?specific(?:\s+requirement|\s+need)?|requirement|need|refine|search|filter)$/i.test(lower)
     ) {
       return {
         nextSession: {
@@ -2181,7 +2181,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       const retryLines = [
         `Please reply with Profile ID(s) _(e.g. *${firstId}*)_ to view detailed Profile(s).`,
         ...(matchedList.length > 1 ? [`• *1* or *all* — view all ${matchedList.length} Profiles`] : []),
-        '• *2* — Specific Requirement',
+        '• *2* — Share Specific Requirement',
       ];
       return {
         nextSession: current,
