@@ -2894,7 +2894,7 @@ export class WhatsAppBotManager {
 
         const footer = effectiveGroupConfig
           ? '🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Tag me in this group anytime to reconnect._'
-          : `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to reconnect._`;
+          : `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${emailAction.primaryWakeWord || 'Hi'}* anytime to reconnect._`;
 
         const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
           ? effectiveGroupConfig.ccEmails

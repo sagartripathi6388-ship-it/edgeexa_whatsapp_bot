@@ -92,7 +92,7 @@ export function loadEnv(source = process.env) {
   const primaryWakeWord = wakeWords[0] || 'edgeexa';
   const sessionTimeoutMessage =
     data.SESSION_TIMEOUT_MESSAGE ||
-    `⏱️ This session has expired due to inactivity. Thank you for connecting with *EdgeExa*. Send *${primaryWakeWord}* (or tag me in a group) anytime to begin again.`;
+    `⏱️ This session has expired due to inactivity. Thank you for connecting with *EdgeExa*. Send *${primaryWakeWord}* anytime to begin again.`;
   const groupSessionTimeoutMessage =
     data.SESSION_TIMEOUT_MESSAGE ||
     '⏱️ This session has expired due to inactivity. Thank you for connecting with *EdgeExa*. Tag me in this group anytime to begin again.';
