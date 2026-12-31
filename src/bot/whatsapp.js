@@ -3040,7 +3040,7 @@ export class WhatsAppBotManager {
             outgoingReplies.push({
               type: 'text',
               text: [
-                `✅ Your requirement has been forwarded ${recipientNote}.${notesIncludedText} Since all profiles on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
+                `✅ Your requirement has been emailed ${recipientNote}.${notesIncludedText} Since all profiles on our current bench are immediately available and none match this requirement right now, our team will check upcoming availability and follow up within *2 hours*.`,
                 '',
                 footer,
               ].join('\n'),

@@ -125,8 +125,7 @@ const GROUP_MENU_BUTTONS = [
 ];
 
 const NO_MATCH_BUTTONS = [
-  { id: '1', text: '🎯 List Specific Profiles' },
-  { id: '2', text: '✉️ Share Requirement' },
+  { id: '1', text: '✉️ Email Requirement' },
   ...NAV_BUTTONS,
 ];
 
@@ -626,14 +625,13 @@ function hasRequirementData(req) {
 function buildNoMatchBody(requirement, { includeTextOptions = true } = {}) {
   const lines = [
     `I couldn't find a suitable match in our immediate bench for the required profile: *${formatRequirementSummary(requirement)}*.`,
-    `I can forward the requirement to our Account Associate to check upcoming availability and share an update within *2 hours*. You'll be kept in CC for updates.`,
+    `I can email the requirement to our Account Associate to check upcoming availability and share an update within *2 hours*. You'll be kept in CC for updates.`,
   ];
   if (includeTextOptions) {
     lines.push(
       '',
       '*Next steps:*',
-      '1. 🎯 *List Specific Profiles*',
-      '2. ✉️ *Share requirement with our Account Associate* _(copied in CC • response within *2 hours*)_',
+      '1. ✉️ *Email requirement to our Account Associate* _(copied in CC • response within *2 hours*)_',
     );
   }
   return lines.join('\n');
@@ -694,7 +692,7 @@ function buildEmailConfirmBody(targetIds, cleanSaved, requirement = null, { incl
   const lines = [];
   if (targetIds.length === 0) {
     lines.push(
-      `✉️ Should I forward your requirement (*${formatRequirementSummary(requirement)}*) to our spokesperson and copy *${cleanSaved}* in CC? _(Response within *2 hours*.)_`,
+      `✉️ Should I email your requirement (*${formatRequirementSummary(requirement)}*) to our spokesperson and copy *${cleanSaved}* in CC? _(Response within *2 hours*.)_`,
     );
   } else {
     lines.push(
@@ -721,7 +719,7 @@ function buildEmailPromptBody(
   requirement = null,
 ) {
   if (targetIds.length === 0) {
-    return `✉️ Please share your *business email address* so we can keep you in CC when forwarding *${formatRequirementSummary(requirement)}* to our spokesperson. Our team will respond within *2 hours*.`;
+    return `✉️ Please share your *business email address* so we can keep you in CC when emailing *${formatRequirementSummary(requirement)}* to our spokesperson. Our team will respond within *2 hours*.`;
   }
   if (includeInterviewSlots) {
     const slotPreview = String(preferredInterviewSlot || '').replace(/\n+/g, ' | ');
@@ -2111,25 +2109,11 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
   // No-match menu
   if (current.state === 'AWAITING_NO_MATCH_ACTION') {
-    if (menuChoice === '1' || matchesPositiveKeyword(lower, 'search|try|refine|specific|need')) {
-      return {
-        nextSession: {
-          ...emptySession(),
-          state: 'AWAITING_REQUIREMENT',
-          navHistory: pushHistory(current, 'AWAITING_REQUIREMENT'),
-        },
-        replies: [
-          makePromptReply({
-            body: buildRequirementPromptBody(),
-            text: buildRequirementPromptText(),
-            buttons: NAV_BUTTONS,
-            config,
-          }),
-        ],
-        lead: null,
-      };
-    }
-    if (menuChoice === '2' || matchesPositiveKeyword(lower, 'email|send|assist|assistance|share')) {
+    if (
+      menuChoice === '1' ||
+      menuChoice === '2' ||
+      matchesPositiveKeyword(lower, 'email|send|assist|assistance|share')
+    ) {
       return buildEmailStep({
         current: {
           ...current,
@@ -2151,7 +2135,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
         makePromptReply({
           body: buildNoMatchBody(current.requirement, { includeTextOptions: false }),
           text: withNav(
-            'Please reply with *1* to refine your search or *2* to share this query with our spokesperson _(you will be added in CC • revert within *2 hours*)_.',
+            'Please reply with *1* (or tap *Email Requirement*) to email this requirement to our Account Associate _(you will be added in CC • revert within *2 hours*)_.',
           ),
           buttons: NO_MATCH_BUTTONS,
           config,

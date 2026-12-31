@@ -915,8 +915,11 @@ describe('group interactive buttons, pagination, resume, and template reply pars
     assert.equal(noMatch.replies[0].type, 'reply_buttons');
     assert.deepEqual(
       noMatch.replies[0].buttons.map((b) => b.id),
-      ['1', '2', 'back', 'menu', 'end'],
+      ['1', 'back', 'menu', 'end'],
     );
+    assert.equal(noMatch.replies[0].buttons[0].text, '✉️ Email Requirement');
+    assert.match(noMatch.replies[0].body, /I can email the requirement/i);
+    assert.doesNotMatch(noMatch.replies[0].body, /forward/i);
     assert.match(noMatch.replies[0].body, /couldn't find a suitable match in our immediate bench/i);
     assert.match(noMatch.replies[0].body, /Account Associate/i);
     assert.match(noMatch.replies[0].body, /in CC/i);
