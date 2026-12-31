@@ -662,7 +662,7 @@ function buildInterviewTargetText(selectedIds, includeInterviewSlots) {
 function buildInterviewSlotPromptBody(targetIds) {
   return [
     `📅 I'd be happy to coordinate an interview for *${targetIds.join(', ')}*.`,
-    'Please share at least *2 preferred time slots* (date, time & time zone):',
+    'Please share *preferred time slots* (date, time & time zone):',
     '',
     '*Example:*',
     '1. Tomorrow, 3:00 PM IST',
@@ -2599,7 +2599,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
       }
       lines.push(
         '',
-        'Please share at least *2 future interview slots* (e.g. *Tomorrow 3 PM* and *Tomorrow 5 PM*, or include a timezone like *Today 3 PM EST*).',
+        'Please share *future interview slots* (e.g. *Tomorrow 3 PM* and *Tomorrow 5 PM*, or include a timezone like *Today 3 PM EST*).',
       );
       const pastBody = lines.join('\n');
       return {
@@ -2618,7 +2618,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     if (validSlots.length < 2) {
       const slotRetryBody = [
-        '⚠️ Please share at least *2 preferred interview slots* so we can coordinate smoothly.',
+        '⚠️ All shortlist*2 preferred interview slots* so we can coordinate smoothly.',
         '',
         '*Example:*',
         '1. Tomorrow 3:00 PM IST',
