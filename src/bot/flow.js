@@ -766,7 +766,7 @@ function buildSnapshotBody(
   const count = matchedList.length;
   const pageInfo = computeSnapshotPageInfo(count, page, pageSize);
   const visibleSlice = matchedList.slice(pageInfo.startIdx, pageInfo.endIdx);
-  const header = `📋 Here ${count === 1 ? 'is the' : 'are the'} available *${platformLabel}* profile${count === 1 ? '' : 's'}.`;
+  const header = `📋 Here ${count === 1 ? 'is the' : 'are all the'} available bench profile${count === 1 ? '' : 's'}.`;
   const pageLine =
     pageInfo.totalPages > 1
       ? `📄 Showing *${pageInfo.rangeStart}–${pageInfo.rangeEnd}* of *${count}* _(Page ${pageInfo.page + 1}/${pageInfo.totalPages})_`
