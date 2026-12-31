@@ -555,18 +555,15 @@ export function buildDmAccessQueryPromptReply({ alreadyPending = false } = {}) {
   return {
     type: 'text',
     text: [
-      '👋 Welcome to *EdgeExa*! Direct message access is enabled upon approval.',
+      '👋 Hi from *EdgeExa* virtual assistant !',
       '',
-      'To request access, please share below 3 required details:',
+      ' please provide the details below to generate your access request:',
       '• *Full Name*',
       '• *Official Email ID* (work email)',
       '• *Your Requirement / Query*',
       '',
       '_Example:_',
-      'Name: Rahul Sharma',
-      'Email: rahul@company.com',
-      'Query: Need 2 ServiceNow ITSM developers',
-      '_(Or comma-separated: Rahul Sharma, rahul@company.com, Need 2 ITSM devs)_',
+      '_(Rahul Sharma, rahul@domain.com, Need 2 ITSM devs)_',
     ].join('\n'),
   };
 }
@@ -588,7 +585,7 @@ export function buildDmBlockedReply() {
 export function buildDmQuerySubmittedReply() {
   return {
     type: 'text',
-    text: "✅ Thank you! I've shared your query with our team. Once your access is approved, you can message me anytime to explore our bench profiles.",
+    text: "Thank you for sharing the details your request has been sent for approval !",
   };
 }
 

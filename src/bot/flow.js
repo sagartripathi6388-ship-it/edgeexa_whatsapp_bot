@@ -393,11 +393,11 @@ function buildGroupMenuButtonBody(customText = '', candidates = [], greeting = '
   return buildWelcomeLead(greeting);
 }
 
-function buildClosingFooter(primaryWakeWord = 'edgeexa', config = {}) {
+function buildClosingFooter(primaryWakeWord = 'hi', config = {}) {
   if (config?.isGroupSession) {
-    return '🙏 _Thank you for connecting with *EdgeExa*. Tag me in this group anytime to reconnect._';
+    return '🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Tag me in this group anytime to reconnect._';
   }
-  return `🙏 _Thank you for connecting with *EdgeExa*. Send *${primaryWakeWord}* (or tag me in a group) anytime to reconnect._`;
+  return `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${primaryWakeWord}*  anytime to reconnect._`;
 }
 
 function buildRequirementPromptBody() {
@@ -1172,7 +1172,7 @@ function buildCvDeliveryResult({
 
     const hint = config?.isGroupSession
       ? '_Tag me in this group to explore our bench profiles._'
-      : `_Send *${primaryWakeWord}* (or tag me in a group) to explore our bench profiles._`;
+      : `_Send *${primaryWakeWord}*) to explore our bench profiles._`;
     return {
       found: false,
       replies: [
@@ -1543,8 +1543,8 @@ export function handleBotMessage({ session, text, candidates, config }) {
   const wakeWords =
     Array.isArray(config?.wakeWords) && config.wakeWords.length > 0
       ? config.wakeWords
-      : ['edgeexa', 'edgexa'];
-  const primaryWakeWord = wakeWords[0] || 'edgeexa';
+      : ['hi', 'edgeexa', 'edgexa'];
+  const primaryWakeWord = wakeWords[0] ;
   const knownModules = collectKnownModules(candidates);
   const hasWakeWord = matchesWakeWord(clean, wakeWords);
   const activeCandidates = (Array.isArray(candidates) ? candidates : []).filter(

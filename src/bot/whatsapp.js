@@ -2318,7 +2318,7 @@ export class WhatsAppBotManager {
               replies: [
                 {
                   type: 'text',
-                  text: `🙏 _Thank you for connecting with *EdgeExa*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
+                  text: `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
                 },
               ],
               quotedMsg: null,
@@ -2465,7 +2465,7 @@ export class WhatsAppBotManager {
               replies: [
                 {
                   type: 'text',
-                  text: `🙏 _Thank you for connecting with *EdgeExa*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
+                  text: `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
                 },
               ],
               quotedMsg: null,
@@ -2893,8 +2893,8 @@ export class WhatsAppBotManager {
           .filter(Boolean);
 
         const footer = effectiveGroupConfig
-          ? '🙏 _Thank you for connecting with *EdgeExa*. Tag me in this group anytime to reconnect._'
-          : `🙏 _Thank you for connecting with *EdgeExa*. Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to reconnect._`;
+          ? '🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Tag me in this group anytime to reconnect._'
+          : `🙏 _Thank you for connecting with *EdgeExa Virtual Assitant*. Send *${emailAction.primaryWakeWord || 'edgeexa'}* (or tag me in a group) anytime to reconnect._`;
 
         const ccEmails = Array.isArray(effectiveGroupConfig?.ccEmails)
           ? effectiveGroupConfig.ccEmails
