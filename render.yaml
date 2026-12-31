@@ -57,16 +57,16 @@ services:
       - key: REP_HOURS
         value: "Mon-Fri, 9:30 AM - 6:30 PM IST"
       - key: SMTP_HOST
-        value: smtp.gmail.com
+        value: smtp.hostinger.com
       - key: SMTP_PORT
         value: "465"
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS
         sync: false
-      - key: GMAIL_BRIDGE_URL
+      - key: EMAIL_RELAY_URL
         sync: false
-      - key: GMAIL_BRIDGE_SECRET
+      - key: EMAIL_RELAY_SECRET
         sync: false
       - key: GEMINI_API_KEY
         sync: false

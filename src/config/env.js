@@ -34,10 +34,12 @@ const envSchema = z.object({
   REP_PHONE: z.string().trim().default('+91-XXXXXXXXXX'),
   REP_EMAIL: z.string().trim().default('contact@edgeexa.example'),
   REP_HOURS: z.string().trim().default('Mon-Fri, 9:30 AM - 6:30 PM IST'),
-  SMTP_HOST: z.string().trim().default('smtp.gmail.com'),
+  SMTP_HOST: z.string().trim().default('smtp.hostinger.com'),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
   SMTP_USER: z.string().trim().default(''),
   SMTP_PASS: z.string().default(''),
+  EMAIL_RELAY_URL: z.string().trim().default(''),
+  EMAIL_RELAY_SECRET: z.string().default(''),
   GMAIL_BRIDGE_URL: z.string().trim().default(''),
   GMAIL_BRIDGE_SECRET: z.string().default(''),
   GEMINI_API_KEY: z.string().trim().default(''),
@@ -63,11 +65,18 @@ export function loadEnv(source = process.env) {
     throw new Error('SESSION_SECRET must be set (at least 32 characters) when NODE_ENV=production.');
   }
 
-  if (Boolean(data.GMAIL_BRIDGE_URL) !== Boolean(data.GMAIL_BRIDGE_SECRET)) {
+  const hasNewRelay = Boolean(data.EMAIL_RELAY_URL || data.EMAIL_RELAY_SECRET);
+  if (hasNewRelay && Boolean(data.EMAIL_RELAY_URL) !== Boolean(data.EMAIL_RELAY_SECRET)) {
+    throw new Error('Set both EMAIL_RELAY_URL and EMAIL_RELAY_SECRET together (or leave both empty).');
+  }
+  if (!hasNewRelay && Boolean(data.GMAIL_BRIDGE_URL) !== Boolean(data.GMAIL_BRIDGE_SECRET)) {
     throw new Error('Set both GMAIL_BRIDGE_URL and GMAIL_BRIDGE_SECRET together (or leave both empty).');
   }
-  if (data.GMAIL_BRIDGE_URL && !data.GMAIL_BRIDGE_URL.startsWith('https://')) {
-    throw new Error('GMAIL_BRIDGE_URL must use https://.');
+  const relayUrl = hasNewRelay ? data.EMAIL_RELAY_URL : data.GMAIL_BRIDGE_URL;
+  const relaySecret = hasNewRelay ? data.EMAIL_RELAY_SECRET : data.GMAIL_BRIDGE_SECRET;
+  const relayUrlVar = hasNewRelay ? 'EMAIL_RELAY_URL' : 'GMAIL_BRIDGE_URL';
+  if (relayUrl && !relayUrl.startsWith('https://')) {
+    throw new Error(`${relayUrlVar} must use https://.`);
   }
 
   // Generate an ephemeral CSPRNG secret in non-production when SESSION_SECRET is unset
@@ -120,9 +129,9 @@ export function loadEnv(source = process.env) {
       user: data.SMTP_USER,
       pass: data.SMTP_PASS,
     },
-    gmailBridge: {
-      url: data.GMAIL_BRIDGE_URL,
-      secret: data.GMAIL_BRIDGE_SECRET,
+    emailRelay: {
+      url: relayUrl,
+      secret: relaySecret,
     },
     gemini: {
       apiKey: data.GEMINI_API_KEY,

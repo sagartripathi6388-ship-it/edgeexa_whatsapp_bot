@@ -1695,6 +1695,34 @@ describe('P0/P1/P2 audit regression tests', () => {
 
     assert.ok(Lead.schema.path('requirement.platform'));
 
+    const defaultEnv = loadEnv({ NODE_ENV: 'development' });
+    assert.equal(defaultEnv.smtp.host, 'smtp.hostinger.com');
+    assert.equal(defaultEnv.smtp.port, 465);
+
+    const relayEnv = loadEnv({
+      NODE_ENV: 'development',
+      EMAIL_RELAY_URL: 'https://mail-relay.edgeexa.com/send',
+      EMAIL_RELAY_SECRET: 'relay-secret',
+    });
+    assert.deepEqual(relayEnv.emailRelay, {
+      url: 'https://mail-relay.edgeexa.com/send',
+      secret: 'relay-secret',
+    });
+
+    assert.throws(
+      () => loadEnv({ NODE_ENV: 'development', EMAIL_RELAY_URL: 'https://mail-relay.edgeexa.com/send' }),
+      /together/i,
+    );
+    assert.throws(
+      () =>
+        loadEnv({
+          NODE_ENV: 'development',
+          EMAIL_RELAY_URL: 'http://insecure.example/send',
+          EMAIL_RELAY_SECRET: 'secret',
+        }),
+      /https:\/\//i,
+    );
+
     assert.throws(
       () => loadEnv({ NODE_ENV: 'development', GMAIL_BRIDGE_URL: 'https://script.google.com/macros/s/x/exec' }),
       /together/i,

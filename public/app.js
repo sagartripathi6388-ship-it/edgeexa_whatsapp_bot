@@ -1680,7 +1680,7 @@
     }
     if (!data.mailerConfigured) {
       warnings.push(
-        'Email sending is not configured yet (set GMAIL_BRIDGE_URL & GMAIL_BRIDGE_SECRET, or SMTP_USER & SMTP_PASS).',
+        'Email sending is not configured yet (set EMAIL_RELAY_URL & EMAIL_RELAY_SECRET, or Hostinger SMTP_USER & SMTP_PASS).',
       );
     }
     if (data.fetchError) {

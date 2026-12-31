@@ -11,6 +11,8 @@ export const logger = pino({
       'ADMIN_PASSWORD',
       'SESSION_SECRET',
       'SMTP_PASS',
+      'EMAIL_RELAY_URL',
+      'EMAIL_RELAY_SECRET',
       'GMAIL_BRIDGE_URL',
       'GMAIL_BRIDGE_SECRET',
       'req.headers.authorization',

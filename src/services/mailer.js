@@ -12,13 +12,22 @@ import { renderCandidateMaskedPdfBuffer } from './maskedCvPdf.js';
 const MAX_CV_FETCH_BYTES = 10 * 1024 * 1024;
 const MAX_FETCH_REDIRECTS = 3;
 const CV_FETCH_TIMEOUT_MS = 12_000;
-const BRIDGE_TIMEOUT_MS = 25_000;
+const RELAY_TIMEOUT_MS = 25_000;
 const EDGEEXA_LOGO_URL =
   'https://res.cloudinary.com/o2u475xg/image/upload/v1798092546/edgeexa/brand/edgeexa-logo.png';
 
 let transporter = null;
 let smtpUser = '';
-let bridgeConfig = null;
+let relayConfig = null;
+
+function formatMailError(err) {
+  if (!err) return 'Unknown email error';
+  if (err.message) return err.message;
+  if (Array.isArray(err.errors) && err.errors.length > 0) {
+    return err.errors.map((e) => e?.message || e?.code || String(e)).join('; ');
+  }
+  return err.code || String(err);
+}
 
 export function isValidEmail(value) {
   if (typeof value !== 'string') return false;
@@ -78,37 +87,44 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-export function configureMailer(smtpConfig, gmailBridgeConfig) {
-  bridgeConfig = null;
+export function configureMailer(smtpConfig, emailRelayConfig) {
+  relayConfig = null;
   transporter = null;
   smtpUser = '';
 
-  if (gmailBridgeConfig?.url && gmailBridgeConfig?.secret) {
+  if (emailRelayConfig?.url && emailRelayConfig?.secret) {
     let parsed;
     try {
-      parsed = new URL(gmailBridgeConfig.url);
+      parsed = new URL(emailRelayConfig.url);
     } catch {
-      throw new Error('GMAIL_BRIDGE_URL must be a valid https:// URL.');
+      throw new Error('EMAIL_RELAY_URL must be a valid https:// URL.');
     }
     if (parsed.protocol !== 'https:') {
-      throw new Error('GMAIL_BRIDGE_URL must use https://.');
+      throw new Error('EMAIL_RELAY_URL must use https://.');
     }
-    bridgeConfig = {
-      url: gmailBridgeConfig.url.trim(),
-      secret: gmailBridgeConfig.secret,
+    relayConfig = {
+      url: emailRelayConfig.url.trim(),
+      secret: emailRelayConfig.secret,
     };
-    logger.info('Configured Google Apps Script HTTPS email bridge (port 443)');
+    logger.info('Configured Hostinger HTTPS email relay (port 443)');
     return true;
   }
 
   if (!smtpConfig?.user || !smtpConfig?.pass) {
-    logger.warn('Neither GMAIL_BRIDGE_URL/SECRET nor SMTP_USER/SMTP_PASS is set. Email sending is disabled.');
+    logger.warn('Neither EMAIL_RELAY_URL/EMAIL_RELAY_SECRET nor SMTP_USER/SMTP_PASS is set. Email sending is disabled.');
     return false;
   }
 
+  const host = String(smtpConfig.host || 'smtp.hostinger.com').trim();
   const port = Number(smtpConfig.port) || 465;
+  if (host.toLowerCase().includes('hostinger') && port === 443) {
+    logger.warn(
+      { host, port },
+      'Hostinger SMTP does not support port 443. Use SMTP_PORT=465 (SSL/TLS) on an SMTP-capable host, or set EMAIL_RELAY_URL & EMAIL_RELAY_SECRET (HTTPS port 443) on Render Free.',
+    );
+  }
   transporter = nodemailer.createTransport({
-    host: smtpConfig.host || 'smtp.gmail.com',
+    host,
     port,
     secure: port === 465,
     connectionTimeout: 10_000,
@@ -124,7 +140,7 @@ export function configureMailer(smtpConfig, gmailBridgeConfig) {
 }
 
 export function isMailerConfigured() {
-  return Boolean(bridgeConfig || (transporter && smtpUser));
+  return Boolean(relayConfig || (transporter && smtpUser));
 }
 
 async function fetchUrlBuffer(url, maxBytes) {
@@ -578,14 +594,14 @@ async function sendPreparedEmail({
   failedPdfIds = [],
   logLabel = 'Sent email',
 }) {
-  if (bridgeConfig) {
+  if (relayConfig) {
     try {
-      const res = await fetch(bridgeConfig.url, {
+      const res = await fetch(relayConfig.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
+        signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
         body: JSON.stringify({
-          secret: bridgeConfig.secret,
+          secret: relayConfig.secret,
           to: routed.to,
           cc: routed.cc,
           subject,
@@ -603,19 +619,20 @@ async function sendPreparedEmail({
       try {
         payload = JSON.parse(rawBody);
       } catch {
-        throw new Error(`Unexpected response from email bridge (HTTP ${res.status})`);
+        throw new Error(`Unexpected response from email relay (HTTP ${res.status})`);
       }
       if (!res.ok || payload?.ok !== true) {
-        throw new Error(payload?.error || `Email bridge failed (HTTP ${res.status})`);
+        throw new Error(payload?.error || `Email relay failed (HTTP ${res.status})`);
       }
       logger.info(
-        { to: routed.to, ccCount: routed.cc.length, attachmentCount: attachments.length, via: 'apps-script' },
+        { to: routed.to, ccCount: routed.cc.length, attachmentCount: attachments.length, via: 'email-relay' },
         logLabel,
       );
       return { status: 'SENT', toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
     } catch (err) {
-      logger.error({ err: err.message, to: routed.to, via: 'apps-script' }, `Failed: ${logLabel}`);
-      return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
+      const errMsg = formatMailError(err);
+      logger.error({ err: errMsg, to: routed.to, via: 'email-relay' }, `Failed: ${logLabel}`);
+      return { status: 'FAILED', error: errMsg, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
     }
   }
 
@@ -635,8 +652,9 @@ async function sendPreparedEmail({
     );
     return { status: 'SENT', messageId: info.messageId, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
   } catch (err) {
-    logger.error({ err: err.message, to: routed.to, via: 'smtp' }, `Failed: ${logLabel}`);
-    return { status: 'FAILED', error: err.message, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
+    const errMsg = formatMailError(err);
+    logger.error({ err: errMsg, to: routed.to, via: 'smtp' }, `Failed: ${logLabel}`);
+    return { status: 'FAILED', error: errMsg, toEmails: [routed.to], ccEmails: routed.cc, failedPdfIds };
   }
 }
 
@@ -655,7 +673,7 @@ export async function sendRequirementEmail({
   specificInstructions = '',
 }) {
   if (!isMailerConfigured()) {
-    return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
+    return { status: 'NOT_CONFIGURED', error: 'Email relay / SMTP not configured' };
   }
 
   const routed = resolveEmailRecipients({
@@ -707,7 +725,7 @@ export async function sendCandidateProfileEmail({
   marketMaskPolicy = null,
 }) {
   if (!isMailerConfigured()) {
-    return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
+    return { status: 'NOT_CONFIGURED', error: 'Email relay / SMTP not configured' };
   }
 
   const routed = resolveEmailRecipients({
@@ -737,7 +755,7 @@ export async function sendCandidateProfileEmail({
     const att = await fetchCvAttachment(c, cid, { policy });
     if (att) {
       attachments.push(att);
-      if (att.kind === 'image' && !bridgeConfig) {
+      if (att.kind === 'image' && !relayConfig) {
         attachmentCids.set(String(c.candidateId).toUpperCase(), cid);
       }
     } else if (isSafeHttpsUrl(c.cvPdfUrl)) {
@@ -856,7 +874,7 @@ export async function sendDmAccessRequestEmail({
   queryText = '',
 }) {
   if (!isMailerConfigured()) {
-    return { status: 'NOT_CONFIGURED', error: 'Email bridge / SMTP not configured' };
+    return { status: 'NOT_CONFIGURED', error: 'Email relay / SMTP not configured' };
   }
   const cleanTo = String(to || '').trim().toLowerCase();
   if (!isValidEmail(cleanTo)) {
