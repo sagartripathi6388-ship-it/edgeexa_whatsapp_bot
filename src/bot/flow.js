@@ -163,7 +163,7 @@ function getPostCvButtons(matchedIds) {
     { id: '2', text: '✉️ Email CV(s) only' },
   ];
   if (Array.isArray(matchedIds) && matchedIds.length > 0) {
-    buttons.push({ id: '3', text: '🔁 Back to Profiles' });
+    buttons.push({ id: '3', text: '🔙 Back' });
   }
   buttons.push({ id: 'menu', text: '📋 Main Menu' }, { id: 'end', text: '❌ Exit' });
   return buttons;
@@ -754,7 +754,7 @@ function buildExtraEmailsPromptText(clientEmail) {
 
 function buildSpecificInstructionsBody({ includeTextOptions = true } = {}) {
   const lines = [
-    "📝 Any specific instructions or additional notes you'd like to share with our team?",
+    "📝 Please type if there are any specific instructions or additional notes you'd like to convey to our team?",
   ];
   if (includeTextOptions) {
     lines.push('• Type your note below', '• Or reply *none* to send now');
