@@ -557,13 +557,13 @@ export function buildDmAccessQueryPromptReply({ alreadyPending = false } = {}) {
     text: [
       '👋 Hi from *EdgeExa* virtual assistant !',
       '',
-      ' please provide the details below to generate your access request:',
+      ' Please provide the details below to generate your access request:',
       '• *Full Name*',
       '• *Official Email ID* (work email)',
       '• *Your Requirement / Query*',
       '',
       '_Example:_',
-      '_(Rahul Sharma, rahul@domain.com, Need 2 ITSM devs)_',
+      '_Rahul Sharma, rahul@domain.com, Need 2 ITSM devs_',
     ].join('\n'),
   };
 }
