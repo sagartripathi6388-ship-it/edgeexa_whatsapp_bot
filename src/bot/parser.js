@@ -247,6 +247,19 @@ export function matchesWakeWord(text, wakeWords = ['edgeexa', 'edgexa']) {
   return false;
 }
 
+const DM_GREETING_WAKE_RE = /^(?:hi+|hello+|hey+)(?:[\s,!.:;?]+|$)/i;
+
+/**
+ * Checks whether a direct message should wake the bot: either a configured wake word
+ * (anywhere in the message) or a leading greeting ("hi", "hello", "hey").
+ * Group chats continue to use matchesWakeWord / @mentions strictly.
+ */
+export function matchesDmWakeWord(text, wakeWords = ['edgeexa', 'edgexa']) {
+  const clean = normalizeText(text);
+  if (!clean) return false;
+  return matchesWakeWord(clean, wakeWords) || DM_GREETING_WAKE_RE.test(clean);
+}
+
 /**
  * Removes an optional greeting + wake-up phrase (e.g. "hi edgeexa, ...") so
  * single-line queries like "hi edgexa i need itsm 5+ years" parse cleanly.

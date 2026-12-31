@@ -1552,7 +1552,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
   );
 
   // When no session is active, silently ignore un-triggered messages.
-  if (current.state === 'NEW' && !config?.groupTriggered && !hasWakeWord) {
+  if (current.state === 'NEW' && !config?.groupTriggered && !config?.dmTriggered && !hasWakeWord) {
     return {
       ignore: true,
       nextSession: null,
@@ -1734,7 +1734,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
   const isWakeReentryInDm =
     current.state !== 'NEW' &&
     !config?.isGroupSession &&
-    hasWakeWord &&
+    (hasWakeWord || isSimpleGreeting(clean)) &&
     current.state !== 'AWAITING_SUPPORT_QUERY' &&
     current.state !== 'AWAITING_SPECIFIC_INSTRUCTIONS' &&
     current.state !== 'AWAITING_INTERVIEW_SLOT' &&

@@ -17,6 +17,8 @@ import {
   resolveDmAccess,
   resolveDmNotifyRecipients,
 } from '../src/bot/dmGate.js';
+import { handleBotMessage } from '../src/bot/flow.js';
+import { matchesDmWakeWord, matchesWakeWord } from '../src/bot/parser.js';
 import { dmSettingsSchema } from '../src/config/settings.js';
 import { DmAccess } from '../src/models/DmAccess.js';
 import { Lead } from '../src/models/Lead.js';
@@ -340,5 +342,39 @@ describe('DM access gating & edge cases', () => {
     assert.deepEqual(csvPartial.missing, ['query']);
     assert.equal(csvPartial.draft.name, 'Rahul Sharma');
     assert.equal(csvPartial.draft.email, 'rahul@company.com');
+  });
+
+  it('wakes DM on hi, hello, hey, and edgeexa without loosening group wake matching', () => {
+    for (const msg of ['hi', 'Hi!', 'hii', 'hello', 'hey', 'hey there', 'hi I need ITSM 5 years', 'edgeexa', 'hi edgeexa']) {
+      assert.equal(matchesDmWakeWord(msg, ['edgeexa', 'edgexa']), true, `expected DM wake: ${msg}`);
+    }
+    for (const msg of ['high', 'this', 'which', 'they', 'ok', 'bhai kahan ho', 'EMP-103', '']) {
+      assert.equal(matchesDmWakeWord(msg, ['edgeexa', 'edgexa']), false, `expected DM ignore: ${msg}`);
+    }
+    // Groups must keep ignoring bare greetings.
+    for (const msg of ['hi', 'hello', 'hey']) {
+      assert.equal(matchesWakeWord(msg, ['edgeexa', 'edgexa']), false, `expected group ignore: ${msg}`);
+    }
+
+    const menuRes = handleBotMessage({
+      session: null,
+      text: 'hi',
+      candidates: [],
+      config: { wakeWords: ['edgeexa', 'edgexa'], dmTriggered: true, isGroupSession: false },
+    });
+    assert.equal(menuRes.ignore, undefined);
+    assert.equal(menuRes.nextSession.state, 'MAIN_MENU');
+
+    const pausedRes = handleBotMessage({
+      session: {
+        state: 'AWAITING_REQUIREMENT',
+        pausedUntil: new Date(Date.now() + 60_000),
+      },
+      text: 'hello',
+      candidates: [],
+      config: { wakeWords: ['edgeexa', 'edgexa'], isGroupSession: false },
+    });
+    assert.equal(pausedRes.nextSession.state, 'AWAITING_REQUIREMENT');
+    assert.match(pausedRes.replies[0].text, /Welcome back/i);
   });
 });

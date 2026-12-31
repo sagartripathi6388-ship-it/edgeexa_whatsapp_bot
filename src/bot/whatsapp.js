@@ -71,6 +71,7 @@ import {
   extractCandidateIds,
   extractEmails,
   isGreetingOrReset,
+  matchesDmWakeWord,
   matchesWakeWord,
   normalizeText,
   parseExtendCommand,
@@ -1876,7 +1877,7 @@ export class WhatsAppBotManager {
 
     // In groups, ignore silently when DB is offline (never spam unconfigured groups).
     if (!getDbStatus().connected) {
-      if (!fromMe && !fromGroup && matchesWakeWord(text, this.config.wakeWords)) {
+      if (!fromMe && !fromGroup && matchesDmWakeWord(text, this.config.wakeWords)) {
         await sock.sendMessage(remoteJid, {
           text: 'Our service is temporarily unavailable. Please try again in a moment.',
         });
@@ -2202,6 +2203,7 @@ export class WhatsAppBotManager {
       let dmScopeOverride = null;
       let dmDefaultSpokespersonId = null;
       let dmGroupEntryTrigger = explicitlyTriggeredInGroup;
+      let dmWakeTriggered = false;
       let effectiveActiveSession = activeSession;
       let effectiveInputText = text;
 
@@ -2282,7 +2284,7 @@ export class WhatsAppBotManager {
               },
             );
           }
-          if (activeSession || matchesWakeWord(text, this.config.wakeWords)) {
+          if (activeSession || matchesDmWakeWord(text, this.config.wakeWords)) {
             await sendRateLimitedQueueReply();
           }
           return;
@@ -2511,8 +2513,8 @@ export class WhatsAppBotManager {
             mode: { $ne: 'intake' },
           }).lean();
         } else if (!activeSession) {
-          // Only trigger DM access gate when the sender uses a wake word (ignores casual personal chats).
-          if (!matchesWakeWord(text, this.config.wakeWords)) {
+          // Trigger DM flow on configured wake words or greetings (hi/hello/hey) only.
+          if (!matchesDmWakeWord(text, this.config.wakeWords)) {
             return;
           }
           const matchingGroups = ownerPhone
@@ -2634,6 +2636,7 @@ export class WhatsAppBotManager {
             effectiveGroupConfig = access.groupConfig;
             dmGroupEntryTrigger = true;
           } else if (access.mode === 'approved') {
+            dmWakeTriggered = true;
             dmScopeOverride = {
               showAllCandidates: access.dmAccessDoc.showAllCandidates !== false,
               assignedCandidateIds: access.dmAccessDoc.assignedCandidateIds || [],
@@ -2688,6 +2691,7 @@ export class WhatsAppBotManager {
           maxProfilesPerSearch: this.config.maxProfilesPerSearch,
           savedClientEmail: savedClient?.email || '',
           groupTriggered: dmGroupEntryTrigger,
+          dmTriggered: dmWakeTriggered,
           isGroupSession: Boolean(effectiveGroupConfig),
           groupName: effectiveGroupConfig?.name || '',
           groupMenuMessage,
