@@ -1,4 +1,5 @@
-import { responseForDmApprovalStatus } from "../src/bot/dmGate";
+
+
 (() => {
   'use strict';
 
@@ -1275,7 +1276,7 @@ import { responseForDmApprovalStatus } from "../src/bot/dmGate";
           try {
             await api(`/api/candidates/${encodeURIComponent(c._id)}/approve`, { method: 'POST' });
             showToast(`Approved ${c.candidateId} — now Active`);
-            await responseForDmApprovalStatus(c._id); // Refresh approval status for this candidate
+           // await responseForDmApprovalStatus(c._id); // Refresh approval status for this candidate
             await refreshCandidates();
           } catch (err) {
             showToast(err.message, true);

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
+import { responseForDmApprovalStatus } from "../bot/dmGate.js";
 import { z } from 'zod';
 import {
   getIstDateKey,
@@ -172,7 +173,11 @@ export function createDmSettingsRouter() {
         },
         { upsert: true, returnDocument: 'after', runValidators: true },
       ).lean();
+      if (saved.status === 'APPROVED') {
+        await responseForDmApprovalStatus(saved._id,false);
+      }
       return res.status(201).json({ entry: saved });
+      
     } catch (err) {
       if (err?.statusCode === 400) {
         return res.status(400).json({ error: err.message });
@@ -228,6 +233,7 @@ export function createDmSettingsRouter() {
         updates.sourceGroupNames = [];
         updates.sourceGroupJids = [];
       }
+
       if (parsed.data.status !== undefined) {
         const existing = await DmAccess.findById(id).select('status').lean();
         if (!existing) {
@@ -244,6 +250,7 @@ export function createDmSettingsRouter() {
         { $set: updates },
         { returnDocument: 'after', runValidators: true },
       ).lean();
+      
       if (!updated) {
         return res.status(404).json({ error: 'DM access entry not found.' });
       }
