@@ -24,11 +24,13 @@ import {
 import { Candidate } from '../models/Candidate.js';
 import { Client } from '../models/Client.js';
 import { DmAccess } from '../models/DmAccess.js';
+import { EmailOtp } from '../models/EmailOtp.js';
 import { GroupConfig } from '../models/GroupConfig.js';
 import { Lead } from '../models/Lead.js';
 import { Session } from '../models/Session.js';
 import { Settings } from '../models/Settings.js';
 import { Spokesperson } from '../models/Spokesperson.js';
+import { VerifiedEmail } from '../models/VerifiedEmail.js';
 import { WhatsAppAuth } from '../models/WhatsAppAuth.js';
 import { maskCandidateForMarket } from '../services/candidateMasker.js';
 import { prepareWhatsAppImage } from '../services/imagePrep.js';
@@ -38,8 +40,22 @@ import { formatDuplicateMessage } from '../services/cvDedupe.js';
 import { MAX_CV_BYTES } from '../services/cvExtractor.js';
 import { ingestCvForNewCandidate } from '../services/cvIngest.js';
 import {
+  OTP_MAX_ATTEMPTS,
+  OTP_TTL_MINUTES,
+  OTP_TTL_MS,
+  evaluateOtpSendLimit,
+  extractOtpCode,
+  generateOtpCode,
+  generateOtpSalt,
+  hashOtp,
+  verifyOtpHash,
+} from '../services/emailOtp.js';
+import { validateEmailForOtp } from '../services/emailValidator.js';
+import {
+  isMailerConfigured,
   sendCandidateProfileEmail,
   sendDmAccessRequestEmail,
+  sendOtpEmail,
   sendRequirementEmail,
 } from '../services/mailer.js';
 import {
@@ -50,6 +66,7 @@ import {
   buildDmQuerySubmittedReply,
   buildDmQueueReply,
   buildDmStatusLimitBlockedReply,
+  buildEmailOtpPromptReply,
   evaluateDmStatusCheck,
   parseDmAccessRequestInput,
   pickDmGroupOption,
@@ -57,7 +74,11 @@ import {
   resolveDmNotifyRecipients,
 } from './dmGate.js';
 import {
+  EXTRA_EMAILS_BUTTONS,
   MAX_DM_SESSION_EXTENSIONS,
+  NAV_BUTTONS,
+  buildExtraEmailsPromptBody,
+  buildExtraEmailsPromptText,
   computeReplyDelayMs,
   computeSessionExpiresAt,
   handleBotMessage,
@@ -108,6 +129,7 @@ const STRUCTURED_GROUP_STATES = new Set([
   'AWAITING_CALENDAR_INVITE',
   'AWAITING_EMAIL_CONFIRM',
   'AWAITING_EMAIL',
+  'AWAITING_EMAIL_OTP',
   'AWAITING_EXTRA_EMAILS',
 ]);
 
@@ -137,7 +159,9 @@ function getStepHintForChatter(state) {
     case 'AWAITING_EMAIL_CONFIRM':
       return 'Reply 1 to confirm your saved email, 2 to change it, or 3 to close.';
     case 'AWAITING_EMAIL':
-      return 'Enter your business email address (e.g. name@company.com).';
+      return 'Enter your email address (e.g. name@domain.com).';
+    case 'AWAITING_EMAIL_OTP':
+      return 'Reply with the 6-digit OTP sent to your email, resend, change email, or end.';
     case 'AWAITING_EXTRA_EMAILS':
       return 'Enter extra CC email(s) separated by commas, or reply no.';
     case 'AWAITING_SPECIFIC_INSTRUCTIONS':
@@ -471,6 +495,10 @@ export function isLikelyGroupChatter(
     case 'AWAITING_EMAIL':
       if (/^(?:no|cancel|skip)$/i.test(stripped)) return false;
       return !clean.includes('@');
+
+    case 'AWAITING_EMAIL_OTP':
+      if (extractOtpCode(clean)) return false;
+      return !/^(?:resend(?:\s+otp)?|change(?:\s+email)?|new(?:\s+email)?|edit)$/i.test(stripped);
 
     case 'AWAITING_EXTRA_EMAILS':
       if (/^(?:skip|skip\s+cc|no|no\s+cc\s*\/\s*skip|no\s+cc|none|na|n\/a|nope|no\s+thanks|nothing)$/i.test(stripped)) return false;
@@ -847,6 +875,238 @@ export class WhatsAppBotManager {
     });
   }
 
+  async _isEmailVerified(ownerKey, email) {
+    const cleanOwner = String(ownerKey || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanOwner || !cleanEmail) return false;
+    const hit = await VerifiedEmail.exists({ phoneDigits: cleanOwner, email: cleanEmail });
+    return Boolean(hit);
+  }
+
+  async _markEmailVerified(ownerKey, email) {
+    const cleanOwner = String(ownerKey || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanOwner || !cleanEmail) return;
+    await VerifiedEmail.findOneAndUpdate(
+      { phoneDigits: cleanOwner, email: cleanEmail },
+      { $set: { verifiedAt: new Date() } },
+      { upsert: true },
+    );
+  }
+
+  async _issueAndSendEmailOtp({ ownerKey, email, purpose = 'primary' }) {
+    const cleanOwner = String(ownerKey || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanOwner || !cleanEmail) {
+      return { sent: false, error: '⚠️ Could not determine email or sender identity for OTP verification.' };
+    }
+    if (!isMailerConfigured()) {
+      return {
+        sent: false,
+        error: '⚠️ Email verification is temporarily unavailable. Please try again later.',
+      };
+    }
+
+    const nowMs = Date.now();
+    const existing = await EmailOtp.findOne({ phoneDigits: cleanOwner, email: cleanEmail }).lean();
+    const limit = evaluateOtpSendLimit(existing, nowMs);
+    if (!limit.allowed) {
+      return {
+        sent: false,
+        reason: limit.reason,
+        error:
+          limit.reason === 'cooldown'
+            ? `⏳ Please wait *${limit.waitSeconds} seconds* before requesting another OTP for *${cleanEmail}*.`
+            : `⛔ Too many OTP requests for *${cleanEmail}*. Please try again in about *${limit.waitMinutes} minute${limit.waitMinutes === 1 ? '' : 's'}*.`,
+      };
+    }
+
+    const otp = generateOtpCode();
+    const salt = generateOtpSalt();
+    const otpHash = hashOtp(otp, salt, this.config.sessionSecret);
+    const sendResult = await sendOtpEmail({ to: cleanEmail, otp, expiresMinutes: OTP_TTL_MINUTES });
+    if (sendResult.status !== 'SENT') {
+      logger.warn(
+        { email: cleanEmail, status: sendResult.status, err: sendResult.error },
+        'Failed to deliver email OTP',
+      );
+      return {
+        sent: false,
+        error:
+          '⚠️ I could not send the verification code to that email right now. Please try again later or enter a different email address.',
+      };
+    }
+
+    const nextSendTimestamps = [...limit.recentTimestamps, nowMs].map((ts) => new Date(ts));
+    await EmailOtp.findOneAndUpdate(
+      { phoneDigits: cleanOwner, email: cleanEmail },
+      {
+        $set: {
+          otpHash,
+          salt,
+          attempts: 0,
+          sendTimestamps: nextSendTimestamps,
+          lastSentAt: new Date(nowMs),
+          expiresAt: new Date(nowMs + OTP_TTL_MS),
+          cleanupAt: new Date(nowMs + 60 * 60 * 1000),
+        },
+      },
+      { upsert: true },
+    );
+
+    return {
+      sent: true,
+      reply: buildEmailOtpPromptReply({
+        email: cleanEmail,
+        purpose,
+        expiresMinutes: OTP_TTL_MINUTES,
+      }),
+    };
+  }
+
+  async _verifyEmailOtp(ownerKey, email, rawCode) {
+    const cleanOwner = String(ownerKey || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const now = new Date();
+    const doc = await EmailOtp.findOne({ phoneDigits: cleanOwner, email: cleanEmail }).lean();
+    if (!doc || !doc.expiresAt || new Date(doc.expiresAt).getTime() <= now.getTime()) {
+      return {
+        ok: false,
+        message: '⚠️ That verification code has expired. Tap *Resend OTP* to receive a new code.',
+      };
+    }
+    if ((doc.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+      return {
+        ok: false,
+        message: '⚠️ Too many incorrect attempts. Tap *Resend OTP* to receive a new code.',
+      };
+    }
+    if (verifyOtpHash(rawCode, doc.salt, doc.otpHash, this.config.sessionSecret)) {
+      await EmailOtp.deleteOne({ _id: doc._id });
+      await this._markEmailVerified(cleanOwner, cleanEmail);
+      return { ok: true };
+    }
+
+    const updated = await EmailOtp.findOneAndUpdate(
+      { _id: doc._id },
+      { $inc: { attempts: 1 } },
+      { returnDocument: 'after' },
+    ).lean();
+    const attemptsUsed = Number(updated?.attempts || doc.attempts + 1);
+    if (attemptsUsed >= OTP_MAX_ATTEMPTS) {
+      await EmailOtp.updateOne({ _id: doc._id }, { $set: { expiresAt: new Date(0) } });
+      return {
+        ok: false,
+        message: '⚠️ Too many incorrect attempts — that code is now invalid. Tap *Resend OTP* for a new code.',
+      };
+    }
+    const left = Math.max(1, OTP_MAX_ATTEMPTS - attemptsUsed);
+    return {
+      ok: false,
+      message: `⚠️ Incorrect OTP. Please try again _(${left} attempt${left === 1 ? '' : 's'} remaining)_.`,
+    };
+  }
+
+  async _finalizeDmAccessRequest({
+    sock,
+    sessionKey,
+    targetReplyJid,
+    phone,
+    phoneDigits,
+    senderJid,
+    pushName,
+    reqName,
+    reqEmail,
+    cleanQuery,
+    dmSettings,
+    repForDm,
+    now,
+    cleanupMs,
+  }) {
+    await Session.findOneAndUpdate(
+      { jid: sessionKey },
+      {
+        $set: {
+          state: 'NEW',
+          targetJid: '',
+          mentionJid: '',
+          sourceGroupJid: '',
+          dmGroupOptionJids: [],
+          dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
+          pendingOtpEmail: '',
+          extendCount: 0,
+          warnedAt: null,
+          expiresAt: new Date(now),
+          cleanupAt: new Date(now + cleanupMs),
+        },
+      },
+    );
+
+    if (phoneDigits) {
+      await DmAccess.findOneAndUpdate(
+        { phoneDigits },
+        {
+          $set: {
+            phoneDigits,
+            phone: formatPhoneDisplay(phoneDigits),
+            name: reqName,
+            email: reqEmail,
+            lastQuery: cleanQuery,
+            approvalSource: 'REQUEST',
+            sourceGroupNames: [],
+            sourceGroupJids: [],
+          },
+          $setOnInsert: {
+            status: 'PENDING',
+            showAllCandidates: true,
+          },
+        },
+        { upsert: true },
+      );
+    }
+
+    const spDoc = dmSettings.dmSpokespersonId
+      ? await Spokesperson.findOne({ _id: dmSettings.dmSpokespersonId, active: true }).lean()
+      : null;
+    const notify = resolveDmNotifyRecipients({
+      spokespersonEmail: spDoc?.email || '',
+      dmNotifyEmail: dmSettings.dmNotifyEmail || '',
+      repEmail: repForDm?.email || '',
+    });
+    const mailResult = await sendDmAccessRequestEmail({
+      to: notify.to,
+      ccEmails: notify.ccEmails,
+      requesterPhone: phone,
+      requesterName: reqName,
+      requesterEmail: reqEmail,
+      queryText: cleanQuery,
+    });
+    await Lead.create({
+      type: 'DM_ACCESS_REQUEST',
+      phone,
+      jid: senderJid,
+      pushName: reqName || pushName,
+      email: reqEmail,
+      toEmails: mailResult.toEmails || (notify.to ? [notify.to] : []),
+      ccEmails: mailResult.ccEmails || notify.ccEmails,
+      spokespersonId: spDoc?._id || null,
+      spokespersonEmail: spDoc?.email || '',
+      emailStatus: mailResult.status,
+      requirement: EMPTY_REQUIREMENT,
+      candidateIds: [],
+      queryText: cleanQuery.slice(0, 2000),
+      status: 'NEW',
+    });
+    await this._sendReplies({
+      sock,
+      targetJid: targetReplyJid,
+      replies: [buildDmQuerySubmittedReply()],
+      quotedMsg: null,
+      mentionJid: null,
+      candidates: [],
+    });
+  }
+
   async fetchGroupMembers(groupJid) {
     if (this.status !== 'connected' || !this.sock) {
       throw new Error('WhatsApp is not connected. Scan the QR code first.');
@@ -1124,6 +1384,7 @@ export class WhatsAppBotManager {
                 pausedUntil: null,
                 pendingResumeChoice: false,
                 extendCount: 0,
+                pendingOtpEmail: '',
                 warnedAt: null,
                 cleanupAt: new Date(claimNow.getTime() + cleanupMs),
               },
@@ -1996,9 +2257,9 @@ export class WhatsAppBotManager {
         return;
       }
 
-      // Groups are strictly @tag-only (no wake-up word trigger in groups).
+      // Groups are strictly @tag-only and always reply inside the group.
       explicitlyTriggeredInGroup = mentioned;
-      replyMode = groupConfig.replyMode === 'group' ? 'group' : 'dm';
+      replyMode = 'group';
 
       if (replyMode === 'dm') {
         if (!explicitlyTriggeredInGroup) {
@@ -2348,6 +2609,7 @@ export class WhatsAppBotManager {
                   pausedUntil: null,
                   pendingResumeChoice: false,
                   extendCount: 0,
+                  pendingOtpEmail: '',
                   warnedAt: null,
                   expiresAt: new Date(now),
                   cleanupAt: new Date(now + cleanupMs),
@@ -2425,85 +2687,250 @@ export class WhatsAppBotManager {
           }
 
           const { name: reqName, email: reqEmail, query: cleanQuery } = parsedAccess.draft;
+          const otpOwnerKey = phoneDigits || senderJid;
+
+          const dnsCheck = await validateEmailForOtp(reqEmail);
+          if (!dnsCheck.ok) {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  dmAccessDraft: { name: reqName, email: '', query: cleanQuery },
+                  warnedAt: null,
+                  expiresAt: new Date(now + timeoutMs),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [
+                buildDmAccessMissingDetailsReply({
+                  draft: { name: reqName, email: '', query: cleanQuery },
+                  missing: ['email'],
+                  rejectedEmailMessage: dnsCheck.message,
+                }),
+              ],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          if (await this._isEmailVerified(otpOwnerKey, dnsCheck.email)) {
+            await this._finalizeDmAccessRequest({
+              sock,
+              sessionKey,
+              targetReplyJid,
+              phone,
+              phoneDigits,
+              senderJid,
+              pushName,
+              reqName,
+              reqEmail: dnsCheck.email,
+              cleanQuery,
+              dmSettings,
+              repForDm,
+              now,
+              cleanupMs,
+            });
+            return;
+          }
+
+          const otpIssue = await this._issueAndSendEmailOtp({
+            ownerKey: otpOwnerKey,
+            email: dnsCheck.email,
+            purpose: 'dm_access',
+          });
+          if (!otpIssue.sent) {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  dmAccessDraft: { name: reqName, email: dnsCheck.email, query: cleanQuery },
+                  warnedAt: null,
+                  expiresAt: new Date(now + timeoutMs),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [{ type: 'text', text: otpIssue.error }],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
           await Session.findOneAndUpdate(
             { jid: sessionKey },
             {
               $set: {
-                state: 'NEW',
-                targetJid: '',
-                mentionJid: '',
-                sourceGroupJid: '',
-                dmGroupOptionJids: [],
-                dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
+                state: 'AWAITING_DM_ACCESS_OTP',
+                dmAccessDraft: { name: reqName, email: dnsCheck.email, query: cleanQuery },
+                pendingOtpEmail: dnsCheck.email,
                 warnedAt: null,
-                expiresAt: new Date(now),
+                expiresAt: new Date(now + OTP_TTL_MS),
                 cleanupAt: new Date(now + cleanupMs),
               },
             },
           );
-
-          if (phoneDigits) {
-            await DmAccess.findOneAndUpdate(
-              { phoneDigits },
-              {
-                $set: {
-                  phoneDigits,
-                  phone: formatPhoneDisplay(phoneDigits),
-                  name: reqName,
-                  email: reqEmail,
-                  lastQuery: cleanQuery,
-                  approvalSource: 'REQUEST',
-                  sourceGroupNames: [],
-                  sourceGroupJids: [],
-                },
-                $setOnInsert: {
-                  status: 'PENDING',
-                  showAllCandidates: true,
-                },
-              },
-              { upsert: true },
-            );
-          }
-
-          const spDoc = dmSettings.dmSpokespersonId
-            ? await Spokesperson.findOne({ _id: dmSettings.dmSpokespersonId, active: true }).lean()
-            : null;
-          const notify = resolveDmNotifyRecipients({
-            spokespersonEmail: spDoc?.email || '',
-            dmNotifyEmail: dmSettings.dmNotifyEmail || '',
-            repEmail: repForDm?.email || '',
-          });
-          const mailResult = await sendDmAccessRequestEmail({
-            to: notify.to,
-            ccEmails: notify.ccEmails,
-            requesterPhone: phone,
-            requesterName: reqName,
-            requesterEmail: reqEmail,
-            queryText: cleanQuery,
-          });
-          await Lead.create({
-            type: 'DM_ACCESS_REQUEST',
-            phone,
-            jid: senderJid,
-            pushName: reqName || pushName,
-            email: reqEmail,
-            toEmails: mailResult.toEmails || (notify.to ? [notify.to] : []),
-            ccEmails: mailResult.ccEmails || notify.ccEmails,
-            spokespersonId: spDoc?._id || null,
-            spokespersonEmail: spDoc?.email || '',
-            emailStatus: mailResult.status,
-            requirement: EMPTY_REQUIREMENT,
-            candidateIds: [],
-            queryText: cleanQuery.slice(0, 2000),
-            status: 'NEW',
-          });
           await this._sendReplies({
             sock,
             targetJid: targetReplyJid,
-            replies: [buildDmQuerySubmittedReply()],
+            replies: [otpIssue.reply],
             quotedMsg: null,
             mentionJid: null,
             candidates: [],
+          });
+          return;
+        }
+
+        // Edge Case 1 OTP verification: finalize DM access request only after email OTP succeeds.
+        if (activeSession?.state === 'AWAITING_DM_ACCESS_OTP') {
+          const lowerOtpInput = text.trim().toLowerCase();
+          const isAbort =
+            parseExtendCommand(text, { allowBareMinutes: false, allowBareZeroClose: true })
+              ?.action === 'close';
+          if (isAbort) {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: 'NEW',
+                  targetJid: '',
+                  mentionJid: '',
+                  sourceGroupJid: '',
+                  dmGroupOptionJids: [],
+                  dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
+                  pendingOtpEmail: '',
+                  extendCount: 0,
+                  warnedAt: null,
+                  expiresAt: new Date(now),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [
+                {
+                  type: 'text',
+                  text: `🙏 _Thank you for connecting with *EdgeExa Virtual Assistant*. Send *${this.config.wakeWords?.[0] || 'edgeexa'}* anytime to reconnect._`,
+                },
+              ],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          const draft = activeSession.dmAccessDraft || EMPTY_DM_ACCESS_DRAFT;
+          const otpEmail = String(activeSession.pendingOtpEmail || draft.email || '').trim().toLowerCase();
+          const otpOwnerKey = phoneDigits || senderJid;
+
+          if (lowerOtpInput === 'change' || lowerOtpInput === 'change email' || lowerOtpInput === 'edit' || lowerOtpInput === 'back') {
+            const nextDraft = { name: draft.name || '', email: '', query: draft.query || '' };
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: 'AWAITING_DM_ACCESS_QUERY',
+                  dmAccessDraft: nextDraft,
+                  pendingOtpEmail: '',
+                  warnedAt: null,
+                  expiresAt: new Date(now + timeoutMs),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [buildDmAccessMissingDetailsReply({ draft: nextDraft, missing: ['email'] })],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          if (lowerOtpInput === 'resend' || lowerOtpInput === 'resend otp') {
+            const resent = await this._issueAndSendEmailOtp({
+              ownerKey: otpOwnerKey,
+              email: otpEmail,
+              purpose: 'dm_access',
+            });
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [resent.sent ? resent.reply : { type: 'text', text: resent.error }],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          const otpCode = extractOtpCode(text);
+          if (!otpCode) {
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [buildEmailOtpPromptReply({ email: otpEmail, purpose: 'dm_access' })],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          const verified = await this._verifyEmailOtp(otpOwnerKey, otpEmail, otpCode);
+          if (!verified.ok) {
+            await this._sendReplies({
+              sock,
+              targetJid: targetReplyJid,
+              replies: [
+                {
+                  type: 'reply_buttons',
+                  body: verified.message,
+                  text: `${verified.message}\n\n• *resend* — Resend OTP\n• *change* — Change Email\n• *end* — Exit`,
+                  buttons: [
+                    { id: 'resend', text: '🔄 Resend OTP' },
+                    { id: 'change', text: '✏️ Change Email' },
+                    { id: 'end', text: '❌ Exit' },
+                  ],
+                },
+              ],
+              quotedMsg: null,
+              mentionJid: null,
+              candidates: [],
+            });
+            return;
+          }
+
+          await this._finalizeDmAccessRequest({
+            sock,
+            sessionKey,
+            targetReplyJid,
+            phone,
+            phoneDigits,
+            senderJid,
+            pushName,
+            reqName: draft.name || '',
+            reqEmail: otpEmail,
+            cleanQuery: draft.query || '',
+            dmSettings,
+            repForDm,
+            now,
+            cleanupMs,
           });
           return;
         }
@@ -2740,11 +3167,182 @@ export class WhatsAppBotManager {
 
       // All client-facing WhatsApp messages & generated snapshots strictly use Market-masked views.
       const clientCandidates = candidates.map((c) => maskCandidateForMarket(c, marketMaskPolicy));
+      const otpOwnerKey = phoneDigits || senderJid;
+
+      // Handle active primary Email OTP verification for BOTH Group and DM flows before handleBotMessage.
+      if (effectiveActiveSession?.state === 'AWAITING_EMAIL_OTP') {
+        const lowerOtp = effectiveInputText.trim().toLowerCase();
+        const quoted = fromGroup && replyMode === 'group' ? msg : null;
+        const mention =
+          fromGroup && replyMode === 'group' && senderJid.endsWith('@s.whatsapp.net')
+            ? senderJid
+            : null;
+        const sendOtpReplies = async (list) => {
+          await this._sendReplies({
+            sock,
+            targetJid: targetReplyJid,
+            replies: list,
+            quotedMsg: quoted,
+            mentionJid: mention,
+            candidates: clientCandidates,
+          });
+        };
+
+        const isAbort =
+          parseExtendCommand(effectiveInputText, { allowBareMinutes: false, allowBareZeroClose: true })
+            ?.action === 'close';
+        if (isAbort || lowerOtp === 'menu' || lowerOtp === 'main menu') {
+          const delegated = handleBotMessage({
+            session: { ...effectiveActiveSession, state: 'AWAITING_EMAIL' },
+            text: isAbort ? 'end' : 'menu',
+            candidates: clientCandidates,
+            config: {
+              rep,
+              wakeWords: this.config.wakeWords,
+              showNameInSummary: this.config.showNameInSummary,
+              maxProfilesPerSearch: this.config.maxProfilesPerSearch,
+              savedClientEmail: savedClient?.email || '',
+              groupTriggered: dmGroupEntryTrigger,
+              dmTriggered: dmWakeTriggered,
+              isGroupSession: Boolean(effectiveGroupConfig),
+              groupName: effectiveGroupConfig?.name || '',
+              groupMenuMessage,
+              senderPhone: phoneDigits,
+              nowMs: now,
+            },
+          });
+          if (delegated.nextSession.state === 'NEW') {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: 'NEW',
+                  targetJid: '',
+                  mentionJid: '',
+                  sourceGroupJid: '',
+                  dmGroupOptionJids: [],
+                  dmAccessDraft: EMPTY_DM_ACCESS_DRAFT,
+                  pendingOtpEmail: '',
+                  extendCount: 0,
+                  warnedAt: null,
+                  expiresAt: new Date(now),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+          } else {
+            await Session.findOneAndUpdate(
+              { jid: sessionKey },
+              {
+                $set: {
+                  state: delegated.nextSession.state,
+                  pendingOtpEmail: '',
+                  navHistory: delegated.nextSession.navHistory || [],
+                  warnedAt: null,
+                  expiresAt: new Date(now + timeoutMs),
+                  cleanupAt: new Date(now + cleanupMs),
+                },
+              },
+            );
+          }
+          await sendOtpReplies(delegated.replies);
+          return;
+        }
+
+        const pendingEmail = String(effectiveActiveSession.pendingOtpEmail || '').trim().toLowerCase();
+
+        if (lowerOtp === 'back' || lowerOtp === 'change' || lowerOtp === 'change email' || lowerOtp === 'edit') {
+          await Session.findOneAndUpdate(
+            { jid: sessionKey },
+            {
+              $set: {
+                state: 'AWAITING_EMAIL',
+                pendingOtpEmail: '',
+                savedEmail: '',
+                warnedAt: null,
+                expiresAt: new Date(now + timeoutMs),
+                cleanupAt: new Date(now + cleanupMs),
+              },
+            },
+          );
+          await sendOtpReplies([
+            {
+              type: 'reply_buttons',
+              body: "✏️ Please type the email address you'd like me to use.",
+              text: "✏️ Please type the email address you'd like me to use.\n\n• *back* — Back\n• *menu* — Main Menu\n• *end* — End Session",
+              buttons: NAV_BUTTONS,
+            },
+          ]);
+          return;
+        }
+
+        if (lowerOtp === 'resend' || lowerOtp === 'resend otp') {
+          const resent = await this._issueAndSendEmailOtp({
+            ownerKey: otpOwnerKey,
+            email: pendingEmail,
+            purpose: 'primary',
+          });
+          await sendOtpReplies([resent.sent ? resent.reply : { type: 'text', text: resent.error }]);
+          return;
+        }
+
+        const otpCode = extractOtpCode(effectiveInputText);
+        if (!otpCode) {
+          await sendOtpReplies([
+            buildEmailOtpPromptReply({ email: pendingEmail, purpose: 'primary' }),
+          ]);
+          return;
+        }
+
+        const verified = await this._verifyEmailOtp(otpOwnerKey, pendingEmail, otpCode);
+        if (!verified.ok) {
+          await sendOtpReplies([
+            {
+              type: 'reply_buttons',
+              body: verified.message,
+              text: `${verified.message}\n\n• *resend* — Resend OTP\n• *change* — Change Email\n• *back* — Back\n• *menu* — Main Menu\n• *end* — Exit`,
+              buttons: [
+                { id: 'resend', text: '🔄 Resend OTP' },
+                { id: 'change', text: '✏️ Change Email' },
+                { id: 'back', text: '🔙 Back' },
+                { id: 'menu', text: '📋 Main Menu' },
+                { id: 'end', text: '❌ Exit' },
+              ],
+            },
+          ]);
+          return;
+        }
+
+        await Session.findOneAndUpdate(
+          { jid: sessionKey },
+          {
+            $set: {
+              state: 'AWAITING_EXTRA_EMAILS',
+              savedEmail: pendingEmail,
+              pendingOtpEmail: '',
+              extraEmails: [],
+              warnedAt: null,
+              expiresAt: new Date(now + timeoutMs),
+              cleanupAt: new Date(now + cleanupMs),
+            },
+          },
+        );
+        const verifiedHeader = `✅ Email *${pendingEmail}* verified!`;
+        await sendOtpReplies([
+          {
+            type: 'reply_buttons',
+            body: `${verifiedHeader}\n\n${buildExtraEmailsPromptBody(pendingEmail, { includeTextOptions: false })}`,
+            text: `${verifiedHeader}\n\n${buildExtraEmailsPromptText(pendingEmail)}`,
+            buttons: EXTRA_EMAILS_BUTTONS,
+          },
+        ]);
+        return;
+      }
 
       const {
         ignore,
-        nextSession,
-        replies,
+        nextSession: rawNextSession,
+        replies: rawReplies,
         lead,
         emailAction,
         extendSessionMinutes,
@@ -2801,6 +3399,107 @@ export class WhatsAppBotManager {
         return;
       }
 
+      let nextSession = rawNextSession;
+      let replies = rawReplies;
+
+      // Enforce DNS dead-domain check + Email OTP on every unverified primary email.
+      if (
+        (effectiveActiveSession?.state === 'AWAITING_EMAIL' ||
+          effectiveActiveSession?.state === 'AWAITING_EMAIL_CONFIRM') &&
+        nextSession.state === 'AWAITING_EXTRA_EMAILS' &&
+        nextSession.savedEmail
+      ) {
+        const primaryCheck = await validateEmailForOtp(nextSession.savedEmail);
+        if (!primaryCheck.ok) {
+          nextSession = {
+            ...nextSession,
+            state: 'AWAITING_EMAIL',
+            savedEmail: '',
+            pendingOtpEmail: '',
+          };
+          replies = [
+            {
+              type: 'reply_buttons',
+              body: `⚠️ ${primaryCheck.message}`,
+              text: `⚠️ ${primaryCheck.message}\n\n• *back* — Back\n• *menu* — Main Menu\n• *end* — End Session`,
+              buttons: NAV_BUTTONS,
+            },
+          ];
+        } else if (!(await this._isEmailVerified(otpOwnerKey, primaryCheck.email))) {
+          const otpIssue = await this._issueAndSendEmailOtp({
+            ownerKey: otpOwnerKey,
+            email: primaryCheck.email,
+            purpose: 'primary',
+          });
+          if (!otpIssue.sent) {
+            nextSession = {
+              ...nextSession,
+              state: 'AWAITING_EMAIL',
+              savedEmail: '',
+              pendingOtpEmail: '',
+            };
+            replies = [
+              {
+                type: 'reply_buttons',
+                body: otpIssue.error,
+                text: `${otpIssue.error}\n\n• *back* — Back\n• *menu* — Main Menu\n• *end* — End Session`,
+                buttons: NAV_BUTTONS,
+              },
+            ];
+          } else {
+            nextSession = {
+              ...nextSession,
+              state: 'AWAITING_EMAIL_OTP',
+              savedEmail: primaryCheck.email,
+              pendingOtpEmail: primaryCheck.email,
+            };
+            replies = [otpIssue.reply];
+          }
+        } else {
+          nextSession = {
+            ...nextSession,
+            savedEmail: primaryCheck.email,
+            pendingOtpEmail: '',
+          };
+        }
+      }
+
+      // Enforce full validation (syntax, fake, disposable, dead DNS) on CC emails — no OTP required for CC.
+      if (
+        effectiveActiveSession?.state === 'AWAITING_EXTRA_EMAILS' &&
+        nextSession.state === 'AWAITING_SPECIFIC_INSTRUCTIONS' &&
+        Array.isArray(nextSession.extraEmails) &&
+        nextSession.extraEmails.length > 0
+      ) {
+        const checks = await Promise.all(
+          nextSession.extraEmails.map((cc) => validateEmailForOtp(cc)),
+        );
+        const badChecks = checks.filter((c) => !c.ok);
+        if (badChecks.length > 0) {
+          const badMsg = badChecks.map((b) => `⚠️ ${b.message}`).join('\n');
+          nextSession = {
+            ...nextSession,
+            state: 'AWAITING_EXTRA_EMAILS',
+            extraEmails: [],
+            pendingOtpEmail: '',
+          };
+          replies = [
+            {
+              type: 'reply_buttons',
+              body: `${badMsg}\nPlease enter valid email address(es) separated by commas, or tap *Skip CC*.`,
+              text: `${badMsg}\nPlease enter valid email address(es) separated by commas, or reply *no*.\n\n• *back* — Back\n• *menu* — Main Menu\n• *end* — End Session`,
+              buttons: EXTRA_EMAILS_BUTTONS,
+            },
+          ];
+        } else {
+          nextSession = {
+            ...nextSession,
+            extraEmails: checks.map((c) => c.email),
+            pendingOtpEmail: '',
+          };
+        }
+      }
+
       const sourceGroupJid = effectiveGroupConfig?.jid || '';
       const groupName = effectiveGroupConfig?.name || '';
       const finalReplyMode = fromGroup ? replyMode : activeSession?.replyMode || 'dm';
@@ -2839,6 +3538,7 @@ export class WhatsAppBotManager {
                 pausedUntil: null,
                 pendingResumeChoice: false,
                 extendCount: 0,
+                pendingOtpEmail: '',
                 warnedAt: null,
                 expiresAt: new Date(now),
                 cleanupAt: new Date(now + cleanupMs),
@@ -2873,6 +3573,7 @@ export class WhatsAppBotManager {
                   ? nextSession.wantsCalendarInvite
                   : null,
               extraEmails: Array.isArray(nextSession.extraEmails) ? nextSession.extraEmails : [],
+              pendingOtpEmail: nextSession.pendingOtpEmail || '',
               savedEmail: nextSession.savedEmail || '',
               navHistory: Array.isArray(nextSession.navHistory) ? nextSession.navHistory : [],
               pausedUntil: pauseSessionMinutes
@@ -2887,7 +3588,8 @@ export class WhatsAppBotManager {
                   ? new Date(existingExpiresAt)
                   : computeSessionExpiresAt({
                       nowMs: now,
-                      timeoutMs,
+                      timeoutMs:
+                        nextSession.state === 'AWAITING_EMAIL_OTP' ? OTP_TTL_MS : timeoutMs,
                       extendMinutes: extendSessionMinutes || 0,
                       existingExpiresAt,
                       graceMs: DELAY_GRACE_MS,
@@ -3184,7 +3886,8 @@ export class WhatsAppBotManager {
             ? new Date(existingExpiresAt)
             : computeSessionExpiresAt({
                 nowMs: sentAt,
-                timeoutMs,
+                timeoutMs:
+                  nextSession.state === 'AWAITING_EMAIL_OTP' ? OTP_TTL_MS : timeoutMs,
                 extendMinutes: extendSessionMinutes || 0,
                 existingExpiresAt,
                 graceMs: 0,

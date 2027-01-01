@@ -300,7 +300,7 @@ export function buildCandidateEmailContent({
     '',
     'Hello,',
     '',
-    `Please find the requested candidate profile${list.length > 1 ? 's' : ''} and full CV${list.length > 1 ? 's' : ''} from EdgeExa.`,
+    `Please find the requested candidate profile${list.length > 1 ? 's' : ''} and CV(s) from EdgeExa.`,
     '',
   ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
 
@@ -318,7 +318,7 @@ export function buildCandidateEmailContent({
       c.certifications?.length ? `Certifications: ${c.certifications.join(', ')}` : '',
       c.summary ? `Summary: ${c.summary}` : '',
       hasPdf
-        ? `Full CV (${cvFormatLabel}): ${c.cvPdfUrl}`
+        ? `CV (${cvFormatLabel}): ${c.cvPdfUrl}`
         : c._isMasked
           ? `Masked Profile PDF: Attached (${c.cvPdfFilename || `${c.candidateId}-EdgeExa-Profile.pdf`})`
           : c.cvImageUrl
@@ -352,11 +352,11 @@ export function buildCandidateEmailContent({
       const cid = hasPdf ? null : attachmentCids.get(String(c.candidateId).toUpperCase());
       const expLabel = escapeHtml(c.serviceNowExperience || `${c.experienceYearsMin ?? 0}+ Years`);
       const cvBlock = hasPdf
-        ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvPdfUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">Download Full CV (${cvFormatLabel}) &rarr;</a></div>`
+        ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvPdfUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">Download CV (${cvFormatLabel}) &rarr;</a></div>`
         : cid
           ? `<div style="margin-top:14px;"><img src="cid:${escapeHtml(cid)}" alt="${escapeHtml(c.candidateId)} CV" style="max-width:100%;height:auto;border:1px solid #e2e2dc;border-radius:8px;display:block;" /></div>`
           : isSafeHttpsUrl(c.cvImageUrl)
-            ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvImageUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">View Full CV &rarr;</a></div>`
+            ? `<div style="margin-top:14px;"><a href="${escapeHtml(c.cvImageUrl)}" style="display:inline-block;background:#212121;color:#ffe320;text-decoration:none;font-weight:700;font-size:13px;padding:9px 18px;border-radius:6px;">View CV &rarr;</a></div>`
             : c._isMasked
               ? `<p style="margin:12px 0 0;color:#475569;font-size:13px;"><strong>Attached:</strong> ${escapeHtml(c.cvPdfFilename || `${c.candidateId}-EdgeExa-Profile.pdf`)} (Masked EdgeExa Profile)</p>`
               : '<p style="margin:12px 0 0;color:#616161;font-size:13px;">Our representative will share the CV file shortly.</p>';
@@ -410,7 +410,7 @@ export function buildCandidateEmailContent({
             <tr>
               ${headerLogoCell}
               <td valign="middle" style="border-left:4px solid #ffe320;padding-left:14px;">
-                <h2 style="margin:0;font-size:22px;color:#212121;line-height:1.25;">Candidate Profile${list.length > 1 ? 's' : ''} &amp; Full CV${list.length > 1 ? 's' : ''}</h2>
+                <h2 style="margin:0;font-size:22px;color:#212121;line-height:1.25;">Candidate Profile${list.length > 1 ? 's' : ''} &amp; CV(s)</h2>
                 <p style="margin:4px 0 0;font-size:13px;color:#616161;">EdgeExa &bull; Swiftly. Rightly.</p>
               </td>
             </tr>
@@ -418,7 +418,7 @@ export function buildCandidateEmailContent({
         </div>
         <div style="padding:18px 24px 8px;">
           <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Hello,</p>
-          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Please find the requested candidate profile${list.length > 1 ? 's' : ''} and full CV${list.length > 1 ? 's' : ''} below.</p>
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Please find the requested candidate profile${list.length > 1 ? 's' : ''} and CV(s) below.</p>
           ${candidateHtmlBlocks}
           ${slotHtml}
           ${buildNotesEmailHtml(notesText)}
@@ -896,5 +896,93 @@ export async function sendDmAccessRequestEmail({
     text,
     html,
     logLabel: 'Sent DM access request email',
+  });
+}
+
+/**
+ * Builds the branded 6-digit Email OTP verification template.
+ */
+export function buildOtpEmailContent({
+  otp = '',
+  expiresMinutes = 10,
+  logoUrl = EDGEEXA_LOGO_URL,
+}) {
+  const cleanOtp = String(otp || '').replace(/\D+/g, '').slice(0, 6);
+  const spacedOtp = cleanOtp.length === 6 ? `${cleanOtp.slice(0, 3)} ${cleanOtp.slice(3)}` : cleanOtp;
+  const subject = `EdgeExa Verification Code: ${cleanOtp}`;
+
+  const text = [
+    'EdgeExa — Swiftly. Rightly.',
+    '',
+    'Hello,',
+    '',
+    `Your verification code is: ${cleanOtp}`,
+    '',
+    `This code expires in ${expiresMinutes} minutes. Please reply with this 6-digit code on WhatsApp to verify your email address.`,
+    '',
+    "If you didn't request this verification code, you can safely ignore this email.",
+    '',
+    'Best regards,',
+    'EdgeExa Team',
+    'Swiftly. Rightly.',
+  ].join('\n');
+
+  const safeLogoUrl = isSafeHttpsUrl(logoUrl) ? logoUrl : '';
+  const headerLogoCell = safeLogoUrl
+    ? `<td width="82" valign="middle" style="padding-right:14px;"><img src="${escapeHtml(safeLogoUrl)}" alt="EdgeExa" width="70" height="67" style="display:block;border:0;outline:none;text-decoration:none;" /></td>`
+    : '';
+
+  const html = `
+    <div style="background:#f7f7f5;padding:20px 12px;font-family:Arial,Helvetica,sans-serif;color:#212121;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e2dc;border-radius:12px;overflow:hidden;">
+        <div style="height:6px;background:#212121;"></div>
+        <div style="height:4px;background:#ffe320;"></div>
+        <div style="padding:20px 24px 16px;border-bottom:1px solid #e2e2dc;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+            <tr>
+              ${headerLogoCell}
+              <td valign="middle" style="border-left:4px solid #ffe320;padding-left:14px;">
+                <h2 style="margin:0;font-size:21px;color:#212121;line-height:1.25;">Email Verification Code</h2>
+                <p style="margin:4px 0 0;font-size:13px;color:#616161;">EdgeExa &bull; Swiftly. Rightly.</p>
+              </td>
+            </tr>
+          </table>
+        </div>
+        <div style="padding:22px 24px 16px;">
+          <p style="margin:0 0 12px;font-size:14px;color:#333333;line-height:1.5;">Hello,</p>
+          <p style="margin:0 0 16px;font-size:14px;color:#333333;line-height:1.5;">Use the verification code below to confirm this email address on WhatsApp:</p>
+          <div style="background:#fff8cc;border:1px solid #e5d866;border-left:4px solid #ffe320;border-radius:8px;padding:18px;text-align:center;margin:16px 0;">
+            <span style="font-family:'Courier New',Courier,monospace;font-size:32px;font-weight:700;letter-spacing:6px;color:#212121;">${escapeHtml(spacedOtp)}</span>
+          </div>
+          <p style="margin:14px 0 8px;font-size:13px;color:#333333;line-height:1.5;">This code expires in <strong>${escapeHtml(String(expiresMinutes))} minutes</strong>. Please do not share it with anyone else.</p>
+          <p style="margin:8px 0 18px;font-size:12px;color:#616161;line-height:1.5;">If you didn't request this code, you can safely ignore this email.</p>
+          <p style="margin:16px 0 4px;font-size:14px;color:#333333;line-height:1.5;">Best regards,<br/><strong>EdgeExa Team</strong></p>
+        </div>
+        <div style="background:#212121;padding:12px 24px;text-align:center;">
+          <span style="color:#ffe320;font-weight:700;font-size:13px;">EdgeExa</span>
+          <span style="color:#d4d4ce;font-size:12px;"> &nbsp;&bull;&nbsp; Swiftly. Rightly.</span>
+        </div>
+      </div>
+    </div>`;
+
+  return { subject, text, html };
+}
+
+export async function sendOtpEmail({ to, otp, expiresMinutes = 10 }) {
+  if (!isMailerConfigured()) {
+    return { status: 'NOT_CONFIGURED', error: 'Email relay / SMTP not configured' };
+  }
+  const cleanTo = String(to || '').trim().toLowerCase();
+  if (!isValidEmail(cleanTo)) {
+    return { status: 'FAILED', error: 'Invalid recipient email address', toEmails: [], ccEmails: [] };
+  }
+  const routed = { to: cleanTo, cc: [] };
+  const { subject, text, html } = buildOtpEmailContent({ otp, expiresMinutes });
+  return sendPreparedEmail({
+    routed,
+    subject,
+    text,
+    html,
+    logLabel: 'Sent email OTP verification code',
   });
 }

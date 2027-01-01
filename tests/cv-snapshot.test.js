@@ -340,8 +340,8 @@ describe('snapshotImage & DOCX email routing', () => {
         },
       ],
     });
-    assert.match(docxEmail.html, /Download Full CV \(DOCX\)/);
-    assert.match(docxEmail.text, /Full CV \(DOCX\):/);
-    assert.doesNotMatch(docxEmail.html, /View Full CV/);
+    assert.match(docxEmail.html, /Download CV \(DOCX\)/);
+    assert.match(docxEmail.text, /CV \(DOCX\):/);
+    assert.doesNotMatch(docxEmail.html, /View CV/);
   });
 });

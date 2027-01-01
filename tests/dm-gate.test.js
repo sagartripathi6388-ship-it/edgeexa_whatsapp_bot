@@ -41,9 +41,9 @@ describe('DM access gating & edge cases', () => {
     );
     const freshPrompt = buildDmAccessQueryPromptReply({ alreadyPending: false });
     assert.match(freshPrompt.text, /Full Name/i);
-    assert.match(freshPrompt.text, /(?:Professional|Official) Email ID/i);
+    assert.match(freshPrompt.text, /Email ID/i);
     assert.match(freshPrompt.text, /Requirement \/ Query/i);
-    assert.match(freshPrompt.text, /comma-separated/i);
+    assert.match(freshPrompt.text, /Rahul Sharma,\s*rahul@domain\.com/i);
     assert.doesNotMatch(freshPrompt.text, /Explore Bench Profiles/i);
 
     const pendingPrompt = buildDmAccessQueryPromptReply({ alreadyPending: true });
@@ -272,16 +272,22 @@ describe('DM access gating & edge cases', () => {
     assert.equal(unlabeled.draft.email, 'amit@infotech.co');
     assert.equal(unlabeled.draft.query, 'Looking for 3 HRSD devs');
 
-    // 4. Rejects personal Gmail while preserving valid name & query
+    // 4. Accepts valid personal Gmail (verified via OTP) and rejects disposable/fake emails preserving name & query
     const personal = parseDmAccessRequestInput(
       'Name: Rahul Sharma\nEmail: rahul@gmail.com\nQuery: Need ITSM dev',
     );
-    assert.equal(personal.complete, false);
-    assert.deepEqual(personal.missing, ['email']);
-    assert.equal(personal.rejectedPersonalEmail, 'rahul@gmail.com');
-    const personalReply = buildDmAccessMissingDetailsReply(personal);
-    assert.match(personalReply.text, /professional \/ work email ID/i);
-    assert.match(personalReply.text, /rahul@gmail\.com/);
+    assert.equal(personal.complete, true);
+    assert.equal(personal.draft.email, 'rahul@gmail.com');
+
+    const disposable = parseDmAccessRequestInput(
+      'Name: Rahul Sharma\nEmail: rahul@mailinator.com\nQuery: Need ITSM dev',
+    );
+    assert.equal(disposable.complete, false);
+    assert.deepEqual(disposable.missing, ['email']);
+    assert.equal(disposable.rejectedEmailReason, 'disposable');
+    const disposableReply = buildDmAccessMissingDetailsReply(disposable);
+    assert.match(disposableReply.text, /Temporary\/disposable/i);
+    assert.match(disposableReply.text, /rahul@mailinator\.com/);
 
     // 5. Ignores repeated wake-word greeting instead of saving as name/query
     const wake = parseDmAccessRequestInput('hi edgeexa');
@@ -329,14 +335,14 @@ describe('DM access gating & edge cases', () => {
     assert.equal(csvQueryFirst.draft.email, 'rahul@company.com');
     assert.equal(csvQueryFirst.draft.query, 'Need 2 ITSM developers');
 
-    const csvPersonal = parseDmAccessRequestInput(
-      'Rahul Sharma, rahul@gmail.com, Need 2 ITSM developers',
+    const csvDisposable = parseDmAccessRequestInput(
+      'Rahul Sharma, rahul@yopmail.com, Need 2 ITSM developers',
     );
-    assert.equal(csvPersonal.complete, false);
-    assert.deepEqual(csvPersonal.missing, ['email']);
-    assert.equal(csvPersonal.draft.name, 'Rahul Sharma');
-    assert.equal(csvPersonal.draft.query, 'Need 2 ITSM developers');
-    assert.equal(csvPersonal.rejectedPersonalEmail, 'rahul@gmail.com');
+    assert.equal(csvDisposable.complete, false);
+    assert.deepEqual(csvDisposable.missing, ['email']);
+    assert.equal(csvDisposable.draft.name, 'Rahul Sharma');
+    assert.equal(csvDisposable.draft.query, 'Need 2 ITSM developers');
+    assert.equal(csvDisposable.rejectedEmailReason, 'disposable');
 
     const csvPartial = parseDmAccessRequestInput('Rahul Sharma, rahul@company.com');
     assert.equal(csvPartial.complete, false);

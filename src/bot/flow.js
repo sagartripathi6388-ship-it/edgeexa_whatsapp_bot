@@ -13,6 +13,8 @@ import {
   validateInterviewSlots,
 } from './parser.js';
 import { matchCandidates } from './matcher.js';
+import { buildEmailOtpPromptReply } from './dmGate.js';
+import { checkEmailSync } from '../services/emailValidator.js';
 import { computeSnapshotPageInfo, SNAPSHOT_PAGE_SIZE } from '../services/listImage.js';
 
 export const SHORT_REPLY_DELAY_MS = 5000;
@@ -34,6 +36,7 @@ const STEP_DISPLAY_LABELS = {
   AWAITING_CALENDAR_INVITE: 'Calendar Invite',
   AWAITING_EMAIL_CONFIRM: 'Email Confirmation',
   AWAITING_EMAIL: 'Email Entry',
+  AWAITING_EMAIL_OTP: 'Email OTP Verification',
   AWAITING_EXTRA_EMAILS: 'CC Emails',
   AWAITING_SPECIFIC_INSTRUCTIONS: 'Specific Instructions',
   AWAITING_SUPPORT_QUERY: 'Support Query',
@@ -105,7 +108,7 @@ const NAV_FOOTER = [
   '• *end* — End Session',
 ].join('\n');
 
-const NAV_BUTTONS = [
+export const NAV_BUTTONS = [
   { id: 'back', text: '🔙 Back' },
   { id: 'menu', text: '📋 Main Menu' },
   { id: 'end', text: '❌ Exit' },
@@ -146,12 +149,12 @@ const EMAIL_CONFIRM_BUTTONS = [
   ...NAV_BUTTONS,
 ];
 
-const EXTRA_EMAILS_BUTTONS = [
+export const EXTRA_EMAILS_BUTTONS = [
   { id: 'no', text: '⏭️ Skip CC' },
   ...NAV_BUTTONS,
 ];
 
-const SPECIFIC_INSTRUCTIONS_BUTTONS = [
+export const SPECIFIC_INSTRUCTIONS_BUTTONS = [
   { id: 'skip', text: '⏭️ None / Send Now' },
   ...NAV_BUTTONS,
 ];
@@ -471,6 +474,7 @@ function emptySession() {
     preferredInterviewSlot: '',
     wantsCalendarInvite: null,
     extraEmails: [],
+    pendingOtpEmail: '',
     savedEmail: '',
     navHistory: [],
     pausedUntil: null,
@@ -739,7 +743,7 @@ function buildEmailPromptText(
   );
 }
 
-function buildExtraEmailsPromptBody(clientEmail, { includeTextOptions = true } = {}) {
+export function buildExtraEmailsPromptBody(clientEmail, { includeTextOptions = true } = {}) {
   const lines = [
     `➕ Would you like to CC any colleagues in addition to *${clientEmail}*?`,
     '• Type email address(es) separated by commas.',
@@ -750,11 +754,11 @@ function buildExtraEmailsPromptBody(clientEmail, { includeTextOptions = true } =
   return lines.join('\n');
 }
 
-function buildExtraEmailsPromptText(clientEmail) {
+export function buildExtraEmailsPromptText(clientEmail) {
   return withNav(buildExtraEmailsPromptBody(clientEmail, { includeTextOptions: true }));
 }
 
-function buildSpecificInstructionsBody({ includeTextOptions = true } = {}) {
+export function buildSpecificInstructionsBody({ includeTextOptions = true } = {}) {
   const lines = [
     "📝 Please type if there are any specific instructions or additional notes you'd like to convey to our account associate?",
   ];
@@ -764,7 +768,7 @@ function buildSpecificInstructionsBody({ includeTextOptions = true } = {}) {
   return lines.join('\n');
 }
 
-function buildSpecificInstructionsText() {
+export function buildSpecificInstructionsText() {
   return withNav(buildSpecificInstructionsBody({ includeTextOptions: true }));
 }
 
@@ -1033,6 +1037,14 @@ export function renderStateReplies(session, activeCandidates, config, { includeI
         ),
         buttons: NAV_BUTTONS,
         config,
+      }),
+    ];
+  }
+  if (state === 'AWAITING_EMAIL_OTP') {
+    return [
+      buildEmailOtpPromptReply({
+        email: session.pendingOtpEmail || session.savedEmail || '',
+        purpose: 'primary',
       }),
     ];
   }
@@ -1773,6 +1785,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
     current.state !== 'AWAITING_CALENDAR_INVITE' &&
     current.state !== 'AWAITING_EMAIL_CONFIRM' &&
     current.state !== 'AWAITING_EMAIL' &&
+    current.state !== 'AWAITING_EMAIL_OTP' &&
     current.state !== 'AWAITING_EXTRA_EMAILS';
 
   const strippedForGroupCheck = hasWakeWord ? stripWakePhrase(clean, wakeWords) : clean;
@@ -2733,7 +2746,23 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     const typedNewEmail = extractEmail(clean);
     if (typedNewEmail) {
-      return buildExtraEmailsStep({ current, clientEmail: typedNewEmail, targetIds, config });
+      const check = checkEmailSync(typedNewEmail);
+      if (!check.ok) {
+        const badBody = `⚠️ ${check.message}`;
+        return {
+          nextSession: current,
+          replies: [
+            makePromptReply({
+              body: badBody,
+              text: withNav(badBody),
+              buttons: EMAIL_CONFIRM_BUTTONS,
+              config,
+            }),
+          ],
+          lead: null,
+        };
+      }
+      return buildExtraEmailsStep({ current, clientEmail: check.email, targetIds, config });
     }
 
     if (
@@ -2807,7 +2836,24 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     const email = extractEmail(clean);
     if (!email) {
-      const badEmailBody = '⚠️ Please type a valid email address _(e.g. `name@company.com`)_.';
+      const badEmailBody = '⚠️ Please type a valid email address _(e.g. `name@domain.com`)_.';
+      return {
+        nextSession: current,
+        replies: [
+          makePromptReply({
+            body: badEmailBody,
+            text: withNav(badEmailBody),
+            buttons: NAV_BUTTONS,
+            config,
+          }),
+        ],
+        lead: null,
+      };
+    }
+
+    const emailCheck = checkEmailSync(email);
+    if (!emailCheck.ok) {
+      const badEmailBody = `⚠️ ${emailCheck.message}`;
       return {
         nextSession: current,
         replies: [
@@ -2824,7 +2870,7 @@ export function handleBotMessage({ session, text, candidates, config }) {
 
     return buildExtraEmailsStep({
       current,
-      clientEmail: email,
+      clientEmail: emailCheck.email,
       targetIds: getEffectiveTargetIds(current),
       config,
     });
@@ -2907,6 +2953,26 @@ export function handleBotMessage({ session, text, candidates, config }) {
         };
       }
       extraEmails = parsedEmails;
+      const blockedExtras = extraEmails
+        .map((e) => checkEmailSync(e))
+        .filter((res) => !res.ok);
+      if (blockedExtras.length > 0) {
+        const msgText = blockedExtras.map((b) => `⚠️ ${b.message}`).join('\n');
+        return {
+          nextSession: current,
+          replies: [
+            makePromptReply({
+              body: `${msgText}\nPlease enter valid email address(es) separated by commas, or tap *Skip CC*.`,
+              text: withNav(
+                `${msgText}\nPlease enter valid email address(es) separated by commas, or reply *no*.`,
+              ),
+              buttons: EXTRA_EMAILS_BUTTONS,
+              config,
+            }),
+          ],
+          lead: null,
+        };
+      }
     }
 
     return {

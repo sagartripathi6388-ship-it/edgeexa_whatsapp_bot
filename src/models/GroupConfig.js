@@ -10,7 +10,7 @@ const groupConfigSchema = new mongoose.Schema(
     name: { type: String, default: '', trim: true, maxlength: 200 },
     mode: { type: String, enum: GROUP_MODES, default: 'client', index: true },
     enabled: { type: Boolean, default: false, index: true },
-    replyMode: { type: String, enum: GROUP_REPLY_MODES, default: 'dm' },
+    replyMode: { type: String, enum: GROUP_REPLY_MODES, default: 'group' },
     showAllCandidates: { type: Boolean, default: true },
     assignedCandidateIds: { type: [String], default: [] },
     ccEmails: { type: [String], default: [] },

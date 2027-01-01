@@ -735,9 +735,9 @@ describe('email parser & mailer helpers', () => {
       candidates: [{ ...candidates[0], cvPdfUrl: 'https://res.cloudinary.com/demo/raw/upload/emp-101.pdf' }],
       includeInterviewSlots: false,
     });
-    assert.match(pdfEmail.html, /Download Full CV \(PDF\)/);
-    assert.doesNotMatch(pdfEmail.html, /View Full CV/);
-    assert.match(pdfEmail.text, /Full CV \(PDF\):/);
+    assert.match(pdfEmail.html, /Download CV \(PDF\)/);
+    assert.doesNotMatch(pdfEmail.html, /View CV/);
+    assert.match(pdfEmail.text, /CV \(PDF\):/);
     assert.doesNotMatch(pdfEmail.text, /CV Link:/);
   });
 

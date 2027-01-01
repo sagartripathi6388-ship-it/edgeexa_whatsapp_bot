@@ -1736,11 +1736,6 @@
         controls.appendChild(el('span', 'pill pill-muted', 'Saved (offline)'));
       }
 
-      const modePill = el(
-        'span',
-        'pill pill-muted',
-        (g.replyMode || 'dm') === 'group' ? 'Reply: Group' : 'Reply: DM',
-      );
       const formatScopePill = (isAll, count) =>
         isAll ? 'All Employees' : `${count} Employee${count === 1 ? '' : 's'}`;
       const scopePill = el(
@@ -1749,7 +1744,6 @@
         formatScopePill(g.showAllCandidates !== false, selectedIds.length),
       );
       const headUnsaved = el('span', 'unsaved-badge hidden', 'Unsaved');
-      controls.appendChild(modePill);
       controls.appendChild(scopePill);
       controls.appendChild(headUnsaved);
 
@@ -1787,20 +1781,6 @@
 
       const formGrid = el('div', 'form-grid');
 
-      const replyModeLabel = el('label', '', 'Where to send replies');
-      const replyModeSelect = el('select', 'select');
-      for (const [val, txt] of [
-        ['dm', 'Send in DM to sender (Private)'],
-        ['group', 'Reply inside Group'],
-      ]) {
-        const opt = el('option', '', txt);
-        opt.value = val;
-        if ((g.replyMode || 'dm') === val) opt.selected = true;
-        replyModeSelect.appendChild(opt);
-      }
-      replyModeLabel.appendChild(replyModeSelect);
-      formGrid.appendChild(replyModeLabel);
-
       const scopeLabel = el('label', '', 'Employee Pool');
       const scopeSelect = el('select', 'select');
       for (const [val, txt] of [
@@ -1832,11 +1812,6 @@
 
       enabledCheckbox.addEventListener('change', () => {
         enabledText.textContent = enabledCheckbox.checked ? 'ON' : 'OFF';
-        markDirty();
-      });
-
-      replyModeSelect.addEventListener('change', () => {
-        modePill.textContent = replyModeSelect.value === 'group' ? 'Reply: Group' : 'Reply: DM';
         markDirty();
       });
 
@@ -1912,7 +1887,7 @@
             name: g.name || '',
             mode: 'client',
             enabled: enabledCheckbox.checked,
-            replyMode: replyModeSelect.value,
+            replyMode: 'group',
             showAllCandidates: scopeSelect.value === 'all',
             assignedCandidateIds: selectedIds,
             ccEmails,

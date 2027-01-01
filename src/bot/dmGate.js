@@ -1,6 +1,7 @@
 /**
  * Pure DM access gating & multi-group selection helpers (zero DB / socket I/O).
  */
+import { checkEmailSync } from '../services/emailValidator.js';
 import { isValidEmail } from '../services/mailer.js';
 import { extractEmails, matchesWakeWord } from './parser.js';
 
@@ -109,6 +110,8 @@ export function parseDmAccessRequestInput(
   };
 
   let rejectedPersonalEmail = '';
+  let rejectedEmailReason = '';
+  let rejectedEmailMessage = '';
   let invalidEmail = '';
   let ignoredWakeWord = false;
 
@@ -143,16 +146,20 @@ export function parseDmAccessRequestInput(
     const extracted = extractEmails(rawCandidate);
     if (extracted.length > 0) {
       const candidate = extracted[0].toLowerCase();
-      if (isWorkEmail(candidate)) {
-        draft.email = candidate;
+      const check = checkEmailSync(candidate);
+      if (check.ok) {
+        draft.email = check.email;
         return true;
       }
-      rejectedPersonalEmail = candidate;
+      invalidEmail = candidate;
+      rejectedEmailReason = check.reason;
+      rejectedEmailMessage = check.message;
       return false;
     }
     const token = String(rawCandidate || '').trim().split(/\s+/)[0] || '';
     if (token.includes('@')) {
       invalidEmail = token.slice(0, 120);
+      rejectedEmailReason = 'invalid';
     }
     return false;
   };
@@ -333,6 +340,8 @@ export function parseDmAccessRequestInput(
     missing,
     complete: missing.length === 0,
     rejectedPersonalEmail,
+    rejectedEmailReason,
+    rejectedEmailMessage,
     invalidEmail,
     ignoredWakeWord,
   };
@@ -348,7 +357,7 @@ export function getMissingDmAccessFields(draft = EMPTY_DM_ACCESS_DRAFT) {
 
 const DM_FIELD_LABELS = {
   name: '*Full Name*',
-  email: '*Professional Email ID* (work email)',
+  email: '*Email ID* (verified via OTP)',
   query: '*Your Requirement / Query*',
 };
 
@@ -356,16 +365,19 @@ export function buildDmAccessMissingDetailsReply({
   draft = EMPTY_DM_ACCESS_DRAFT,
   missing = [],
   rejectedPersonalEmail = '',
+  rejectedEmailMessage = '',
   invalidEmail = '',
   ignoredWakeWord = false,
 } = {}) {
   const lines = [];
-  if (rejectedPersonalEmail) {
+  if (rejectedEmailMessage) {
+    lines.push(`⚠️ ${rejectedEmailMessage}`);
+  } else if (rejectedPersonalEmail) {
     lines.push(
-      `⚠️ Please share your *professional / work email ID* — personal email addresses (like *${rejectedPersonalEmail}*) aren't accepted.`,
+      `⚠️ Please share a valid email address — *${rejectedPersonalEmail}* wasn't accepted.`,
     );
   } else if (invalidEmail) {
-    lines.push(`⚠️ *${invalidEmail}* doesn't look like a valid email address. Please type a valid work email (e.g. *name@company.com*).`);
+    lines.push(`⚠️ *${invalidEmail}* doesn't look like a valid email address. Please type a valid email (e.g. *name@domain.com*).`);
   } else if (ignoredWakeWord) {
     lines.push('ℹ️ All 3 details are required to submit your access request.');
   }
@@ -383,7 +395,7 @@ export function buildDmAccessMissingDetailsReply({
       '',
       'Please share all 3 required details:',
       '• *Full Name*',
-      '• *Professional Email ID* (work email)',
+      '• *Email ID* (verified via OTP)',
       '• *Your Requirement / Query*',
       '',
       '_Example:_',
@@ -559,7 +571,7 @@ export function buildDmAccessQueryPromptReply({ alreadyPending = false } = {}) {
       '',
       ' Please provide the details below to generate your access request:',
       '• *Full Name*',
-      '• *Official Email ID* (work email)',
+      '• *Email ID* (verified via OTP)',
       '• *Your Requirement / Query*',
       '',
       '_Example:_',
@@ -586,6 +598,51 @@ export function buildDmQuerySubmittedReply() {
   return {
     type: 'text',
     text: "Thank you for sharing the details your request has been sent for approval !",
+  };
+}
+
+export function buildEmailOtpPromptReply({
+  email = '',
+  purpose = 'primary', // 'dm_access' | 'primary'
+  expiresMinutes = 10,
+} = {}) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const body = [
+    `📧 I've sent a 6-digit verification code to *${cleanEmail}*.`,
+    `Please reply with the *6-digit OTP* to verify this email _(expires in ${expiresMinutes} minutes)_.`,
+    '',
+    '_Didn\'t receive it? Check spam/junk or tap *Resend OTP*._',
+  ].join('\n');
+
+  const buttons =
+    purpose === 'dm_access'
+      ? [
+          { id: 'resend', text: '🔄 Resend OTP' },
+          { id: 'change', text: '✏️ Change Email' },
+          { id: 'end', text: '❌ Exit' },
+        ]
+      : [
+          { id: 'resend', text: '🔄 Resend OTP' },
+          { id: 'change', text: '✏️ Change Email' },
+          { id: 'back', text: '🔙 Back' },
+          { id: 'menu', text: '📋 Main Menu' },
+          { id: 'end', text: '❌ Exit' },
+        ];
+
+  const fallbackLines = [
+    body,
+    '',
+    '• *resend* — Resend OTP',
+    '• *change* — Change Email',
+    ...(purpose === 'dm_access' ? [] : ['• *back* — Back', '• *menu* — Main Menu']),
+    '• *end* — Exit',
+  ];
+
+  return {
+    type: 'reply_buttons',
+    body,
+    text: fallbackLines.join('\n'),
+    buttons,
   };
 }
 
