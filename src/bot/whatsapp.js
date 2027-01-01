@@ -1882,6 +1882,7 @@ export class WhatsAppBotManager {
           }
         } else if (reply.type === 'reply_buttons' && (reply.body || reply.text)) {
           const bodyText = String(reply.body || reply.text);
+          const fallbackText = String(reply.text || bodyText);
           const buttons = Array.isArray(reply.buttons)
             ? reply.buttons
                 .filter((b) => b && b.id && b.text)
@@ -1915,7 +1916,7 @@ export class WhatsAppBotManager {
               await sock.sendMessage(
                 targetJid,
                 {
-                  text: String(reply.text || bodyText),
+                  text: fallbackText,
                   ...(mentionList ? { mentions: mentionList } : {}),
                 },
                 baseOptions,
