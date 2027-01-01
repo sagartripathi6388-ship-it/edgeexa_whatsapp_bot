@@ -2218,7 +2218,8 @@ export class WhatsAppBotManager {
 
     let groupConfig = null;
     let sessionKey = senderJid;
-    let targetReplyJid = remoteJid;
+    // Prefer PN JID (@s.whatsapp.net) for direct DMs instead of raw @lid (matches group->DM redirect and avoids LID ack 473).
+    let targetReplyJid = fromGroup ? remoteJid : senderJid;
     let replyMode = 'dm';
     let sendDmRedirectNotice = false;
     let explicitlyTriggeredInGroup = false;
