@@ -611,25 +611,10 @@ export function buildEmailOtpPromptReply({
     `📧 OTP has been emailed to *${cleanEmail}*.`,
     `Please type your *6-digit OTP* to verify this email _(valid for *${expiresMinutes} minutes* only)_.`,
     '',
-    '_Didn\'t receive it? Check spam/junk or tap *Resend OTP*._',
+    '_Didn\'t receive it? Check spam/junk or reply *resend*._',
   ].join('\n');
 
-  const buttons =
-    purpose === 'dm_access'
-      ? [
-          { id: 'resend', text: '🔄 Resend OTP' },
-          { id: 'change', text: '✏️ Change Email' },
-          { id: 'end', text: '❌ Exit' },
-        ]
-      : [
-          { id: 'resend', text: '🔄 Resend OTP' },
-          { id: 'change', text: '✏️ Change Email' },
-          { id: 'back', text: '🔙 Back' },
-          { id: 'menu', text: '📋 Main Menu' },
-          { id: 'end', text: '❌ Exit' },
-        ];
-
-  const fallbackLines = [
+  const lines = [
     body,
     '',
     '• *resend* — Resend OTP',
@@ -638,11 +623,10 @@ export function buildEmailOtpPromptReply({
     '• *end* — Exit',
   ];
 
+  // Use plain text for OTP prompts so every WhatsApp client (@lid / Web / mobile) renders them reliably.
   return {
-    type: 'reply_buttons',
-    body,
-    text: fallbackLines.join('\n'),
-    buttons,
+    type: 'text',
+    text: lines.join('\n'),
   };
 }
 

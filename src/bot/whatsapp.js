@@ -2788,6 +2788,10 @@ export class WhatsAppBotManager {
             mentionJid: null,
             candidates: [],
           });
+          logger.info(
+            { jid: targetReplyJid, phoneDigits, email: dnsCheck.email },
+            'Sent DM access OTP prompt on WhatsApp',
+          );
           return;
         }
 
@@ -2899,14 +2903,8 @@ export class WhatsAppBotManager {
               targetJid: targetReplyJid,
               replies: [
                 {
-                  type: 'reply_buttons',
-                  body: verified.message,
+                  type: 'text',
                   text: `${verified.message}\n\n• *resend* — Resend OTP\n• *change* — Change Email\n• *end* — Exit`,
-                  buttons: [
-                    { id: 'resend', text: '🔄 Resend OTP' },
-                    { id: 'change', text: '✏️ Change Email' },
-                    { id: 'end', text: '❌ Exit' },
-                  ],
                 },
               ],
               quotedMsg: null,
@@ -3298,16 +3296,8 @@ export class WhatsAppBotManager {
         if (!verified.ok) {
           await sendOtpReplies([
             {
-              type: 'reply_buttons',
-              body: verified.message,
+              type: 'text',
               text: `${verified.message}\n\n• *resend* — Resend OTP\n• *change* — Change Email\n• *back* — Back\n• *menu* — Main Menu\n• *end* — Exit`,
-              buttons: [
-                { id: 'resend', text: '🔄 Resend OTP' },
-                { id: 'change', text: '✏️ Change Email' },
-                { id: 'back', text: '🔙 Back' },
-                { id: 'menu', text: '📋 Main Menu' },
-                { id: 'end', text: '❌ Exit' },
-              ],
             },
           ]);
           return;

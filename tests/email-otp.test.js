@@ -226,17 +226,18 @@ describe('emailOtp generation, hashing, extraction, and rate limits', () => {
     assert.match(mail.html, /<strong>10 minutes<\/strong>/);
 
     const dmPrompt = buildEmailOtpPromptReply({ email: 'sagar@gmail.com', purpose: 'dm_access' });
-    assert.match(dmPrompt.body, /OTP has been emailed to/i);
-    assert.match(dmPrompt.body, /valid for \*10 minutes\* only/i);
-    assert.deepEqual(
-      dmPrompt.buttons.map((b) => b.id),
-      ['resend', 'change', 'end'],
-    );
+    assert.equal(dmPrompt.type, 'text');
+    assert.match(dmPrompt.text, /OTP has been emailed to/i);
+    assert.match(dmPrompt.text, /valid for \*10 minutes\* only/i);
+    assert.match(dmPrompt.text, /\*resend\*/i);
+    assert.match(dmPrompt.text, /\*change\*/i);
+    assert.match(dmPrompt.text, /\*end\*/i);
+    assert.doesNotMatch(dmPrompt.text, /\*back\*/i);
+
     const primaryPrompt = buildEmailOtpPromptReply({ email: 'hr@acme.com', purpose: 'primary' });
-    assert.deepEqual(
-      primaryPrompt.buttons.map((b) => b.id),
-      ['resend', 'change', 'back', 'menu', 'end'],
-    );
+    assert.equal(primaryPrompt.type, 'text');
+    assert.match(primaryPrompt.text, /\*back\*/i);
+    assert.match(primaryPrompt.text, /\*menu\*/i);
   });
 
   it('blocks fake and disposable emails directly in flow email steps while allowing valid Gmail', () => {
