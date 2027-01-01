@@ -221,10 +221,13 @@ describe('emailOtp generation, hashing, extraction, and rate limits', () => {
     const mail = buildOtpEmailContent({ otp: '482910', expiresMinutes: 10 });
     assert.match(mail.subject, /482910/);
     assert.match(mail.text, /482910/);
+    assert.match(mail.text, /10 minutes/);
     assert.match(mail.html, /482 910/);
     assert.match(mail.html, /<strong>10 minutes<\/strong>/);
 
     const dmPrompt = buildEmailOtpPromptReply({ email: 'sagar@gmail.com', purpose: 'dm_access' });
+    assert.match(dmPrompt.body, /OTP has been emailed to/i);
+    assert.match(dmPrompt.body, /valid for \*10 minutes\* only/i);
     assert.deepEqual(
       dmPrompt.buttons.map((b) => b.id),
       ['resend', 'change', 'end'],

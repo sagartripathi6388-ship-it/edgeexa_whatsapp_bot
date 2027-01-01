@@ -608,8 +608,8 @@ export function buildEmailOtpPromptReply({
 } = {}) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const body = [
-    `📧 I've sent a 6-digit verification code to *${cleanEmail}*.`,
-    `Please reply with the *6-digit OTP* to verify this email _(expires in ${expiresMinutes} minutes)_.`,
+    `📧 OTP has been emailed to *${cleanEmail}*.`,
+    `Please type your *6-digit OTP* to verify this email _(valid for *${expiresMinutes} minutes* only)_.`,
     '',
     '_Didn\'t receive it? Check spam/junk or tap *Resend OTP*._',
   ].join('\n');
